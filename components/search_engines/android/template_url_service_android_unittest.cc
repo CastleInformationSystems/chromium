@@ -12,6 +12,8 @@
 #include "base/command_line.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/regional_capabilities/regional_capabilities_switches.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_utils.h"
 #include "components/search_engines/search_engines_pref_names.h"
@@ -20,6 +22,7 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_service_client.h"
 #include "components/search_engines/template_url_service_test_util.h"
+#include "components/search_engines/template_url_starter_pack_data.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -378,6 +381,47 @@ TEST_F(TemplateUrlServiceAndroidUnitTest, FilterTemplateUrlsByCategory) {
     EXPECT_EQ(result[0], t_extension);
   }
 }
+
+// --- JATTER(omnibox-ask): @jatter's place in Site search follows its feature,
+// as on desktop. ---
+TEST_F(TemplateUrlServiceAndroidUnitTest, JatterSiteSearchFollowsItsFeature) {
+  using Category = TemplateUrlServiceAndroid::TemplateUrlCategory;
+  using template_url_starter_pack_data::StarterPackId;
+
+  TemplateURL* t_jatter =
+      template_url_service().FindStarterPackTemplateURL(StarterPackId::kJatter);
+  if (!t_jatter) {
+    for (auto& data : template_url_starter_pack_data::GetStarterPackEngines()) {
+      if (data->starter_pack_id == static_cast<int>(StarterPackId::kJatter)) {
+        t_jatter =
+            template_url_service().Add(std::make_unique<TemplateURL>(*data));
+      }
+    }
+  }
+  ASSERT_TRUE(t_jatter);
+  ASSERT_EQ(t_jatter->is_active(), TemplateURLData::ActiveStatus::kTrue);
+  std::vector<raw_ptr<TemplateURL, VectorExperimental>> input_urls = {t_jatter};
+
+  {
+    base::test::ScopedFeatureList features(jatter::kJatterOmniboxAskRow);
+    auto result = template_url_service_android().FilterTemplateUrlsByCategory(
+        input_urls, Category::kActiveSiteSearch);
+    ASSERT_EQ(result.size(), 1u);
+    EXPECT_EQ(result[0], t_jatter);
+  }
+  {
+    base::test::ScopedFeatureList features;
+    features.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+    for (Category category :
+         {Category::kDefault, Category::kActiveSiteSearch,
+          Category::kInactiveSiteSearch, Category::kExtension}) {
+      EXPECT_TRUE(template_url_service_android()
+                      .FilterTemplateUrlsByCategory(input_urls, category)
+                      .empty());
+    }
+  }
+}
+// --- JATTER END ---
 
 TEST_F(TemplateUrlServiceAndroidUnitTest, ActivateAndDeactivateSearchEngine) {
   const std::u16string keyword = u"chromium";

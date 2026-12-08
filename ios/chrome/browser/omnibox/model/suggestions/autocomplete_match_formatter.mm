@@ -17,6 +17,7 @@
 #import "components/omnibox/browser/actions/omnibox_action_in_suggest.h"
 #import "components/omnibox/browser/autocomplete_match.h"
 #import "components/omnibox/browser/autocomplete_provider.h"
+#import "components/omnibox/browser/jatter/jatter_provider.h"  // JATTER(omnibox-ask)
 #import "components/omnibox/browser/omnibox_field_trial.h"
 #import "components/omnibox/browser/suggestion_answer.h"
 #import "components/omnibox/common/omnibox_feature_configs.h"
@@ -133,6 +134,9 @@ BOOL IsShareableURL(GURL URL) {
     if (self.isURL) {
       detailText = base::SysUTF16ToNSString(_match.contents);
     } else if (_match.type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY) {
+      detailText = base::SysUTF16ToNSString(_match.description);
+    } else if (JatterProvider::IsAskJatterMatch(_match)) {
+      // JATTER(omnibox-ask): "Ask Jatter", so the row doesn't read as a search.
       detailText = base::SysUTF16ToNSString(_match.description);
     } else if (_match.suggest_template &&
                _match.suggest_template->has_secondary_text()) {
@@ -417,6 +421,10 @@ BOOL IsShareableURL(GURL URL) {
 }
 
 - (UIImage*)matchTypeIcon {
+  // JATTER(omnibox-ask)
+  if (JatterProvider::IsAskJatterMatch(_match)) {
+    return GetOmniboxSuggestionIcon(OmniboxSuggestionIconType::kJatter);
+  }
   if (_match.suggest_template && _match.suggest_template->has_type_icon()) {
     return GetOmniboxSuggestionIconForSuggestTemplateInfoIconType(
         _match.suggest_template->type_icon());

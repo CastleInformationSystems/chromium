@@ -17,6 +17,7 @@
 #include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/page_action/page_action_controller.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/omnibox_triggered_feature_service.h"
 #include "components/omnibox/browser/page_classification_functions.h"
@@ -88,7 +89,10 @@ bool AiModePageActionController::ShouldShowPageAction(
 
   const auto* aim_eligibility_service =
       AimEligibilityServiceFactory::GetForProfile(profile);
-  if (!OmniboxFieldTrial::IsAimOmniboxEntrypointEnabled(
+  // JATTER(omnibox-ask): the button asks Jatter, so AI Mode's checks don't
+  // apply.
+  if (!jatter::IsOmniboxAskRowEnabled() &&
+      !OmniboxFieldTrial::IsAimOmniboxEntrypointEnabled(
           aim_eligibility_service)) {
     return false;
   }

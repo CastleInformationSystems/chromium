@@ -15,6 +15,7 @@
 #include "components/omnibox/browser/actions/omnibox_action.h"
 #include "components/omnibox/browser/actions/omnibox_action_factory_android.h"
 #include "components/omnibox/browser/clipboard_provider.h"
+#include "components/omnibox/browser/jatter/jatter_provider.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/search_suggestion_parser.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/saved_tab_groups/public/android/tab_group_sync_conversions_bridge.h"
@@ -134,6 +135,13 @@ ScopedJavaLocalRef<jobject> AutocompleteMatch::GetOrCreateJavaObject(
               env, matching_tab_group_uuid.value_or(base::Uuid())),
           ConvertUTF16ToJavaString(env, associated_keyword),
           j_suggest_template));
+
+  // --- JATTER(omnibox-ask): tell the Java UI which row is Ask Jatter. A setter
+  // rather than a build() argument keeps the upstream signature unchanged. ---
+  if (JatterProvider::IsAskJatterMatch(*this)) {
+    Java_AutocompleteMatch_setIsJatterAsk(env, *java_match_, true);
+  }
+  // --- JATTER END ---
 
   return ScopedJavaLocalRef<jobject>(*java_match_);
 }

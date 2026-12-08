@@ -137,6 +137,8 @@ import java.util.Map;
 @DisableFeatures({
     ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_CUSTOMIZATION_V2,
     AccessibilityFeatureMap.ANDROID_ZOOM_INDICATOR,
+    // JATTER(omnibox-ask): Ask Jatter, on by default, turns the composeplate off.
+    ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW,
 })
 @EnableFeatures(ChromeFeatureList.TOOLBAR_TABLET_RESIZE_REFACTOR)
 public class LocationBarMediatorTest {

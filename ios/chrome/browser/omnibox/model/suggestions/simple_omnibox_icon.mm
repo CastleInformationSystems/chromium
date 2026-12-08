@@ -63,6 +63,7 @@
     case OmniboxSuggestionIconType::kSearchTrend:
     case OmniboxSuggestionIconType::kSearchWithSparkle:
     case OmniboxSuggestionIconType::kNotesSpark:
+    case OmniboxSuggestionIconType::kJatter:  // JATTER(omnibox-ask)
       return NO;
     case OmniboxSuggestionIconType::kCalculator:
     case OmniboxSuggestionIconType::kConversion:

@@ -113,6 +113,7 @@
   "incognito-screenshot",
   "instant-tethering",
   "ios-breadcrumbs",
+  "jatter-omnibox-ask-row",  // JATTER(omnibox-ask): the kill switch.
   "list-all-display-modes",
   "lite-video-force-override-decision",
   "media-router-cast-allow-all-ips",

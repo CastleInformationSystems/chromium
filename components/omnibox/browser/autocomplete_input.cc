@@ -762,7 +762,10 @@ const TemplateURL* AutocompleteInput::GetSubstitutingTemplateURLForInput(
 
   const TemplateURL* template_url = model->GetTemplateURLForKeyword(keyword);
   if (template_url &&
-      template_url->SupportsReplacement(model->search_terms_data())) {
+      template_url->SupportsReplacement(model->search_terms_data()) &&
+      // JATTER(omnibox-ask): "@jatter" isn't a keyword if its feature is off.
+      !template_url_starter_pack_data::IsDisabledByJatterFeature(
+          template_url->starter_pack_id())) {
     // Adjust cursor position iff it was set before, otherwise leave it as is.
     size_t cursor_position = std::u16string::npos;
     // The adjustment assumes that the keyword was stripped from the beginning

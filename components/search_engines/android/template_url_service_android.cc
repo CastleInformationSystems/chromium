@@ -627,6 +627,11 @@ TemplateUrlServiceAndroid::FilterTemplateUrlsByCategory(
     TemplateUrlServiceAndroid::TemplateUrlCategory category) {
   std::vector<const TemplateURL*> result;
   for (TemplateURL* turl : template_urls) {
+    // JATTER(omnibox-ask): no @jatter in Site search while its feature is off.
+    if (template_url_starter_pack_data::IsDisabledByJatterFeature(
+            turl->starter_pack_id())) {
+      continue;
+    }
     bool is_default = template_url_service_->ShowInDefaultList(turl);
     bool is_extension = turl->type() == TemplateURL::OMNIBOX_API_EXTENSION;
     bool is_active = template_url_service_->ShowInActivesList(turl);

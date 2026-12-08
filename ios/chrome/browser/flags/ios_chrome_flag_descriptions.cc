@@ -948,6 +948,13 @@ const char kInvalidateSearchEngineChoiceOnDeviceRestoreDetectionDescription[] =
     "be considered valid on the restored device, leading to the choice screen "
     "potentially retriggering.";
 
+// --- JATTER(omnibox-ask) ---
+const char kJatterOmniboxAskRowName[] = "Ask Jatter in the omnibox";
+const char kJatterOmniboxAskRowDescription[] =
+    "Adds an \"Ask Jatter\" suggestion for typed text that isn't a URL, and "
+    "the @jatter keyword. Turns off the composebox.";
+// --- JATTER END ---
+
 const char kLensBlockFetchObjectsInteractionRPCsOnSeparateHandshakeName[] =
     "Lens blocks fetch objects interaction RPCs on separate handshake";
 const char

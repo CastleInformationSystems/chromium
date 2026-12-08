@@ -2648,9 +2648,12 @@ TEST_F(TemplateURLServiceTest, ActiveTemplateURLsOnStartupHistogram) {
 
   // We have one active and one inactive "non-builtin" search engine. Check that
   // those histograms are emitted correctly.
+  // --- JATTER(omnibox-ask): the @jatter starter pack has no builtin engine
+  // type of its own, so it counts as a second active non-builtin engine. ---
   histogram_tester.ExpectBucketCount(
       "Omnibox.KeywordModeUsageByEngineType.ActiveOnStartup",
-      BuiltinEngineType::KEYWORD_MODE_NON_BUILT_IN, 1);
+      BuiltinEngineType::KEYWORD_MODE_NON_BUILT_IN, 2);
+  // --- JATTER END ---
   histogram_tester.ExpectBucketCount(
       "Omnibox.KeywordModeUsageByEngineType.InactiveOnStartup",
       BuiltinEngineType::KEYWORD_MODE_NON_BUILT_IN, 1);
@@ -2766,7 +2769,7 @@ TEST_F(TemplateURLServiceTest, TemplateURLCountsOnStartupHistogram) {
   test_util()->ResetModel(true);
   VerifyTemplateUrlCountsHistograms(
       histogram_tester,
-      {{".StarterPack", 6},
+      {{".StarterPack", 7},  // JATTER(omnibox-ask): 6 upstream, plus @jatter.
        {".Prepopulated", 5},
        {".SearchEngineSetByExtension", 0},
        {".NonFeaturedSiteSearchSetByPolicy", 1},

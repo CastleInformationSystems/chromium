@@ -51,6 +51,7 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/lens/lens_features.h"
 #include "components/omnibox/browser/autocomplete_match.h"
@@ -1505,6 +1506,13 @@ IN_PROC_BROWSER_TEST_F(OmniboxViewViewsOnFocusZpsTest,
 
 class OmniboxViewViewsAIMBrowserTest : public OmniboxViewViewsTest {
  public:
+  // --- JATTER(omnibox-ask): these tests check upstream's AI Mode button and
+  // hint, which Ask Jatter (on by default) replaces. ---
+  OmniboxViewViewsAIMBrowserTest() {
+    jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+  }
+  // --- JATTER END ---
+
   void SetUpOnMainThread() override {
     ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
   }
@@ -1549,6 +1557,7 @@ class OmniboxViewViewsAIMBrowserTest : public OmniboxViewViewsTest {
 
   PrefService* prefs() { return browser()->profile()->GetPrefs(); }
 
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 

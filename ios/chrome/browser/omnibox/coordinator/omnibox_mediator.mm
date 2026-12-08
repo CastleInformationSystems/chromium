@@ -8,6 +8,7 @@
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
 #import "components/feature_engagement/public/tracker.h"
+#import "components/omnibox/browser/jatter/jatter_provider.h"  // JATTER(omnibox-ask)
 #import "components/open_from_clipboard/clipboard_recent_content.h"
 #import "ios/chrome/browser/default_browser/model/default_browser_interest_signals.h"
 #import "ios/chrome/browser/favicon/model/favicon_loader.h"
@@ -17,6 +18,7 @@
 #import "ios/chrome/browser/omnibox/model/omnibox_text_controller.h"
 #import "ios/chrome/browser/omnibox/model/placeholder_service/placeholder_service.h"
 #import "ios/chrome/browser/omnibox/model/placeholder_service/placeholder_service_observer_bridge.h"
+#import "ios/chrome/browser/omnibox/model/suggestions/autocomplete_match_formatter.h"  // JATTER(omnibox-ask)
 #import "ios/chrome/browser/omnibox/model/suggestions/autocomplete_suggestion.h"
 #import "ios/chrome/browser/omnibox/public/omnibox_constants.h"
 #import "ios/chrome/browser/omnibox/public/omnibox_suggestion_icon_util.h"
@@ -406,6 +408,16 @@ using base::UserMetricsAction;
   [self.consumer updateAutocompleteIcon:suggestion.matchTypeIcon
             withAccessibilityIdentifier:
                 kOmniboxLeadingImageSuggestionImageAccessibilityIdentifier];
+
+  // --- JATTER(omnibox-ask): Ask Jatter keeps its own icon. It's a search type,
+  // so the branch below would show the default search engine's favicon.
+  AutocompleteMatchFormatter* formatter =
+      base::apple::ObjCCast<AutocompleteMatchFormatter>(suggestion);
+  if (formatter &&
+      JatterProvider::IsAskJatterMatch([formatter autocompleteMatch])) {
+    return;
+  }
+  // --- JATTER END ---
 
   __weak OmniboxMediator* weakSelf = self;
   if ([suggestion isMatchTypeSearch]) {

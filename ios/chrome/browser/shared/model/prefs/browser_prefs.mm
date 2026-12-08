@@ -35,6 +35,7 @@
 #import "components/history/core/common/pref_names.h"
 #import "components/image_fetcher/core/cache/image_cache.h"
 #import "components/invalidation/impl/per_user_topic_subscription_manager.h"
+#import "components/jatter/core/jatter_prefs.h"  // JATTER(omnibox-ask)
 #import "components/language/core/browser/language_prefs.h"
 #import "components/language/core/browser/pref_names.h"
 #import "components/lens/lens_overlay_permission_utils.h"
@@ -1045,6 +1046,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   // Jatter AI Settings (Personalization pref is registered by RagIngestionServiceFactory)
   registry->RegisterBooleanPref(prefs::kJatterShowPlusUpgradeOnStartup, false);
   registry->RegisterBooleanPref(prefs::kJatterIsPlusSubscriber, false);
+  jatter::RegisterProfilePrefs(registry);  // JATTER(omnibox-ask)
 }
 
 // This method should be periodically pruned of year+ old migrations.

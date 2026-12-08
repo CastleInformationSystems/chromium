@@ -68,6 +68,7 @@
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_features.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
@@ -2088,6 +2089,12 @@ bool OmniboxViewViews::HandleKeyEvent(views::Textfield* textfield,
       }
       base::UmaHistogramEnumeration(kOpenMatchWithKeyboardModifiersMetricName,
                                     metric_value);
+      // --- JATTER(omnibox-ask): the Ask Jatter shortcut. ---
+      if (OmniboxEditModel::IsAskJatterShortcut(shift, control, alt, command) &&
+          controller()->edit_model()->AskJatter(event.time_stamp())) {
+        return true;
+      }
+      // --- JATTER END ---
       if (controller()->IsPopupOpen() && !control) {
         // Normal case of pressing <return> when the popup is open.
         controller()->edit_model()->OpenCurrentSelection(event.time_stamp(),
@@ -2399,7 +2406,9 @@ void OmniboxViewViews::UpdateContextMenu(ui::SimpleMenuModel* menu_contents) {
   if (omnibox::ShouldShowAimContextMenuOption(location_bar_view_->profile())) {
     menu_contents->AddCheckItemWithStringId(
         IDC_SHOW_AI_MODE_OMNIBOX_BUTTON,
-        IDS_CONTEXT_MENU_SHOW_AI_MODE_OMNIBOX_BUTTON);
+        jatter::IsOmniboxAskRowEnabled()  // JATTER(omnibox-ask)
+            ? IDS_JATTER_CONTEXT_MENU_SHOW_OMNIBOX_BUTTON
+            : IDS_CONTEXT_MENU_SHOW_AI_MODE_OMNIBOX_BUTTON);
   }
 
   if (omnibox_feature_configs::Toolbelt::Get().enabled) {
@@ -2652,6 +2661,11 @@ bool OmniboxViewViews::AreAimHintImpressionLimitsReached() const {
 bool OmniboxViewViews::ShouldInstallAimPlaceholderText() const {
   // `location_bar_view_` can be null in tests.
   if (!location_bar_view_) {
+    return false;
+  }
+
+  // JATTER(omnibox-ask): no "ask AI Mode" hint; the button asks Jatter.
+  if (jatter::IsOmniboxAskRowEnabled()) {
     return false;
   }
 

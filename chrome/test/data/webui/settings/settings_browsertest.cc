@@ -239,6 +239,11 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, AiPage) {
   RunTest("settings/ai_page_test.js", "runMochaSuite('AiPage')");
 }
 
+// JATTER(omnibox-ask): "Pressing Enter in the address bar".
+IN_PROC_BROWSER_TEST_F(SettingsTest, JatterAiPage) {
+  RunTest("settings/jatter_ai_page_test.js", "mocha.run()");
+}
+
 IN_PROC_BROWSER_TEST_F(SettingsTest, AiInfoCard) {
   RunTest("settings/ai_info_card_test.js", "mocha.run()");
 }

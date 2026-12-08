@@ -27,6 +27,7 @@ enum class OmniboxSuggestionIconType {
   // The FALLBACK_ANSWER icon is used for all answers that don't have special
   // icons above.
   kFallbackAnswer,
+  kJatter,  // JATTER(omnibox-ask): the Ask Jatter row; the Jatter brand image.
   kCount,
 };
 

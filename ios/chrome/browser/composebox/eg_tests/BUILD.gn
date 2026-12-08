@@ -11,6 +11,7 @@ source_set("eg2_tests") {
     "//base",
     "//base:i18n",
     "//base/test:test_support",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/omnibox/browser:aim_eligibility_service_features",
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/composebox/coordinator:constants",

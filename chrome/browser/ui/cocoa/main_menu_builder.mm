@@ -20,6 +20,7 @@
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/dom_distiller/core/dom_distiller_features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/accelerators/platform_accelerator_cocoa.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -305,7 +306,13 @@ NSMenuItem* BuildViewMenu(NSApplication* nsapp,
               Item(IDS_CONTEXT_MENU_SHOW_GOOGLE_LENS_SHORTCUT)
                   .command_id(IDC_SHOW_GOOGLE_LENS_SHORTCUT),
               Item(IDS_CONTEXT_MENU_SHOW_AI_MODE_OMNIBOX_BUTTON)
-                  .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON),
+                  .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON)
+                  // JATTER(omnibox-ask): replaced by the item below.
+                  .remove_if(jatter::IsOmniboxAskRowEnabled()),
+              // JATTER(omnibox-ask): the same item, for the Ask Jatter button.
+              Item(IDS_JATTER_CONTEXT_MENU_SHOW_OMNIBOX_BUTTON)
+                  .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON)
+                  .remove_if(!jatter::IsOmniboxAskRowEnabled()),
               Item(IDS_CONTEXT_MENU_SHOW_SEARCH_TOOLS)
                   .command_id(IDC_SHOW_SEARCH_TOOLS),
               Item(IDS_SWITCH_TO_VERTICAL_TAB)

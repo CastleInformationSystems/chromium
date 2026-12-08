@@ -33,6 +33,11 @@ enum class StarterPackId {
   kPage = 5,
   kAiMode = 6,
 
+  // --- JATTER(omnibox-ask): the @jatter keyword. Far above upstream's IDs so
+  // that upstream's next entries never take it; IDs are stored in profiles.
+  kJatter = 100,
+  // --- JATTER END ---
+
   kMaxStarterPackId
 };
 
@@ -56,6 +61,7 @@ extern const StarterPackEngine tabs;
 extern const StarterPackEngine gemini;
 extern const StarterPackEngine page;
 extern const StarterPackEngine ai_mode;
+extern const StarterPackEngine jatter;  // JATTER(omnibox-ask)
 
 // Returns the current version of the starterpack data, so callers can know when
 // they need to re-merge.
@@ -71,6 +77,15 @@ std::vector<std::unique_ptr<TemplateURLData>> GetStarterPackEngines();
 // Returns the destination url for the starter pack engine associated with a
 // given starter pack id.
 std::u16string GetDestinationUrlForStarterPackId(StarterPackId id);
+
+// --- JATTER(omnibox-ask): @jatter follows the Ask Jatter omnibox feature. ---
+// Whether the engine `id` is switched off: @jatter while the feature or its
+// keyword parameter is off. The engine stays in the keyword table either way,
+// because starter pack data merges only when kCurrentDataVersion changes, not
+// when a flag does. So each place that offers or substitutes a starter pack
+// keyword checks this.
+bool IsDisabledByJatterFeature(StarterPackId id);
+// --- JATTER END ---
 
 }  // namespace template_url_starter_pack_data
 

@@ -9,4 +9,14 @@
         android:summary="Jatter can automatically learn from the sites you sign into as you browse to provide personalized assistance. If this option is disabled, Jatter will ask for permission for each site."
         app:allowDividerBelow="false" />
 
+    <!-- JATTER(omnibox-ask): "Pressing Enter in the address bar". Shown and
+         filled in by JatterAiPreferenceFragment while Ask Jatter is in the
+         omnibox; stored in the profile's prefs, not in SharedPreferences. -->
+    <ListPreference
+        android:key="jatter_omnibox_enter_default"
+        android:title="@string/jatter_omnibox_enter_default_title"
+        android:dialogTitle="@string/jatter_omnibox_enter_default_title"
+        android:persistent="false"
+        app:isPreferenceVisible="false" />
+
 </PreferenceScreen>

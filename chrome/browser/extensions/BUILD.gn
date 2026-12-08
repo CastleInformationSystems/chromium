@@ -1005,6 +1005,7 @@ source_set("extensions") {
       "//components/gcm_driver",
       "//components/history/core/browser",
       "//components/history/core/common",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/javascript_dialogs",
       "//components/keyed_service/content",
       "//components/language/core/browser",

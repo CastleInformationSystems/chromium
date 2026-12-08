@@ -852,6 +852,9 @@ class TemplateURL {
                template_url_starter_pack_data::StarterPackId::kGemini ||
            starter_pack_id() ==
                template_url_starter_pack_data::StarterPackId::kAiMode ||
+           // JATTER(omnibox-ask): "Ask Jatter".
+           starter_pack_id() ==
+               template_url_starter_pack_data::StarterPackId::kJatter ||
            policy_origin() == TemplateURLData::PolicyOrigin::kSearchAggregator;
   }
 

@@ -82,6 +82,7 @@
 #include "components/dom_distiller/core/dom_distiller_features.h"
 #include "components/google/core/common/google_util.h"
 #include "components/history/core/common/pref_names.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/password_manager/core/browser/leak_detection_dialog_utils.h"
 #include "components/password_manager/core/browser/manage_passwords_referrer.h"
 #include "components/password_manager/core/common/password_manager_features.h"
@@ -485,6 +486,29 @@ void AddAiStrings(content::WebUIDataSource* html_source) {
                          chrome::kTabOrganizationLearnMorePageManagedURL);
   html_source->AddString("passwordChangeSettingsUrl",
                          chrome::kChromeUiPasswordChangeUrl);
+
+  // --- JATTER(omnibox-ask): "Pressing Enter in the address bar". ---
+  static constexpr webui::LocalizedString kJatterOmniboxStrings[] = {
+      {"jatterOmniboxEnterDefaultTitle",
+       IDS_JATTER_OMNIBOX_ENTER_DEFAULT_TITLE},
+      {"jatterOmniboxEnterDefaultDescription",
+       IDS_JATTER_OMNIBOX_ENTER_DEFAULT_DESCRIPTION},
+      {"jatterOmniboxEnterDefaultAuto", IDS_JATTER_OMNIBOX_ENTER_DEFAULT_AUTO},
+      {"jatterOmniboxEnterDefaultAutoDescription",
+       IDS_JATTER_OMNIBOX_ENTER_DEFAULT_AUTO_DESCRIPTION},
+      {"jatterOmniboxEnterDefaultSearch",
+       IDS_JATTER_OMNIBOX_ENTER_DEFAULT_SEARCH},
+      {"jatterOmniboxEnterDefaultSearchDescription",
+       IDS_JATTER_OMNIBOX_ENTER_DEFAULT_SEARCH_DESCRIPTION},
+      {"jatterOmniboxEnterDefaultJatter",
+       IDS_JATTER_OMNIBOX_ENTER_DEFAULT_JATTER},
+      {"jatterOmniboxEnterDefaultJatterDescription",
+       IDS_JATTER_OMNIBOX_ENTER_DEFAULT_JATTER_DESCRIPTION},
+  };
+  html_source->AddLocalizedStrings(kJatterOmniboxStrings);
+  html_source->AddBoolean("showJatterOmniboxEnterDefault",
+                          jatter::IsOmniboxAskRowEnabled());
+  // --- JATTER END ---
 }
 
 void AddAppearanceStrings(content::WebUIDataSource* html_source,

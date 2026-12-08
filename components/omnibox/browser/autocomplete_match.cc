@@ -585,6 +585,12 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
           provider->type() == AutocompleteProvider::TYPE_UNSCOPED_EXTENSION) {
         return omnibox::kExtensionAppIcon;
       }
+      // --- JATTER(omnibox-ask): the Ask Jatter row. ---
+      if (provider != nullptr &&
+          provider->type() == AutocompleteProvider::TYPE_JATTER) {
+        return omnibox::kJatterIcon;
+      }
+      // --- JATTER END ---
       return vector_icons::kSearchChromeRefreshIcon;
 
     case Type::SEARCH_WHAT_YOU_TYPED:
@@ -662,6 +668,12 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
       return omnibox::kJourneysChromeRefreshIcon;
 
     case Type::STARTER_PACK:
+      // --- JATTER(omnibox-ask): the @jatter row in the "@" list. ---
+      if (turl && turl->starter_pack_id() ==
+                      template_url_starter_pack_data::StarterPackId::kJatter) {
+        return omnibox::kJatterIcon;
+      }
+      // --- JATTER END ---
       if (turl) {
         switch (turl->GetBuiltinEngineType()) {
           case KEYWORD_MODE_STARTER_PACK_BOOKMARKS:
@@ -1366,6 +1378,8 @@ std::u16string AutocompleteMatch::GetKeywordPlaceholder(
       message_id = IDS_OMNIBOX_PAGE_SCOPE_PLACEHOLDER_TEXT;
       break;
     case template_url_starter_pack_data::StarterPackId::kAiMode:
+    // JATTER(omnibox-ask): @jatter shares AI Mode's "Ask anything".
+    case template_url_starter_pack_data::StarterPackId::kJatter:
       message_id = IDS_OMNIBOX_AI_MODE_SCOPE_PLACEHOLDER_TEXT;
       break;
     default:

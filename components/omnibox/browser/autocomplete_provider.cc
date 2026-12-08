@@ -91,6 +91,8 @@ const char* AutocompleteProvider::TypeToString(Type type) {
       return "ContextualSearch";
     case TYPE_TAB_GROUP:
       return "TabGroup";
+    case TYPE_JATTER:  // JATTER(omnibox-ask)
+      return "Jatter";
     default:
       DUMP_WILL_BE_NOTREACHED()
           << "Unhandled AutocompleteProvider::Type " << type;
@@ -204,6 +206,10 @@ AutocompleteProvider::AsOmniboxEventProviderType() const {
       return metrics::OmniboxEventProto::CONTEXTUAL_SEARCH_PROVIDER;
     case TYPE_TAB_GROUP:
       return metrics::OmniboxEventProto::TAB_GROUP_PROVIDER;
+    // JATTER(omnibox-ask): the proto has no Jatter value, and isn't ours to
+    // add to.
+    case TYPE_JATTER:
+      return metrics::OmniboxEventProto::UNKNOWN_PROVIDER;
     default:
       // TODO(crbug.com/40940012) This was a NOTREACHED that we converted to
       //   help debug crbug.com/1499235 since NOTREACHED's don't log their

@@ -26,6 +26,11 @@
 // Base class for omnibox browser and ui tests.
 class OmniboxPopupViewViewsTest : public InProcessBrowserTest {
  public:
+  // --- JATTER(omnibox-ask): defined in the .cc. ---
+  OmniboxPopupViewViewsTest();
+  ~OmniboxPopupViewViewsTest() override;
+  // --- JATTER END ---
+
   // Helper to wait for theme changes. The wait is triggered when an instance of
   // this class goes out of scope.
   class ThemeChangeWaiter {
@@ -99,6 +104,7 @@ class OmniboxPopupViewViewsTest : public InProcessBrowserTest {
   }
 
  private:
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
   ui::MockOsSettingsProvider os_settings_provider_;
   OmniboxTriggeredFeatureService triggered_feature_service_;
 };

@@ -11,6 +11,7 @@
 #import "base/metrics/field_trial_params.h"
 #import "base/strings/string_split.h"
 #import "components/country_codes/country_codes.h"
+#import "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #import "components/segmentation_platform/public/features.h"
 #import "components/sync/base/features.h"
 #import "components/sync_preferences/features.h"
@@ -994,6 +995,12 @@ bool IsComposeboxIOSEnabled() {
   if (!base::FeatureList::IsEnabled(kComposeboxIOS)) {
     return false;
   }
+  // --- JATTER(omnibox-ask): Ask Jatter replaces AI Mode, which the composebox
+  // is built around; use the classic omnibox, where the Ask Jatter row shows.
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    return false;
+  }
+  // --- JATTER END ---
   if (ui::GetDeviceFormFactor() != ui::DEVICE_FORM_FACTOR_PHONE) {
     return IsComposeboxIpadEnabled();
   }

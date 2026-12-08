@@ -82,6 +82,7 @@ static_library("search_engines") {
     "//components/crash/core/common:crash_key",
     "//components/database_utils",
     "//components/infobars/core",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/lens:features",
     "//components/lens:lens_url_utils",
     "//components/lens:mime_type",
@@ -286,6 +287,7 @@ source_set("unit_tests") {
   if (is_android) {
     sources += [ "android/template_url_service_android_unittest.cc" ]
     deps += [ "//components/search_engines/android:jni_headers" ]
+    deps += [ "//components/jatter/core" ]  # JATTER(omnibox-ask)
   }
 
   # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and

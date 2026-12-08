@@ -344,6 +344,7 @@ test("ios_chrome_unittests") {
     "//ios/chrome/browser/intelligence/proto_wrappers:unit_tests",
     "//ios/chrome/browser/intents/model:unit_tests",
     "//ios/chrome/browser/itunes_urls/model:unit_tests",
+    "//ios/chrome/browser/jatter/settings:unit_tests",  # JATTER(omnibox-ask)
     "//ios/chrome/browser/keyboard/ui_bundled:unit_tests",
     "//ios/chrome/browser/language/model:unit_tests",
     "//ios/chrome/browser/lens/model:unit_tests",
@@ -375,6 +376,7 @@ test("ios_chrome_unittests") {
     "//ios/chrome/browser/omnibox/model:unit_tests",
     "//ios/chrome/browser/omnibox/model/placeholder_service:unit_tests",
     "//ios/chrome/browser/omnibox/model/suggestions:unit_tests",
+    "//ios/chrome/browser/omnibox/model/suggestions/jatter:unit_tests",  # JATTER(omnibox-ask)
     "//ios/chrome/browser/omnibox/ui:unit_tests",
     "//ios/chrome/browser/omnibox/ui/popup:unit_tests",
     "//ios/chrome/browser/omnibox/ui/popup/carousel:unit_tests",

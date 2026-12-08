@@ -61,6 +61,7 @@ aggregate_vector_icons("omnibox_vector_icons") {
     "http_chrome_refresh.icon",
     "incognito_cr2023.icon",
     "install_desktop.icon",
+    "jatter.icon",  # JATTER(omnibox-ask)
     "journeys.icon",
     "journeys_chrome_refresh.icon",
     "notes_spark.icon",
@@ -214,6 +215,14 @@ static_library("browser") {
     "inline_autocompletion_util.h",
     "intranet_redirector_state.cc",
     "intranet_redirector_state.h",
+
+    # --- JATTER(omnibox-ask): the Ask Jatter row. ---
+    "jatter/jatter_match_placement.cc",
+    "jatter/jatter_match_placement.h",
+    "jatter/jatter_provider.cc",
+    "jatter/jatter_provider.h",
+
+    # --- JATTER END ---
     "keyword_extensions_delegate.cc",
     "keyword_extensions_delegate.h",
     "keyword_provider.cc",
@@ -347,6 +356,7 @@ static_library("browser") {
     "//components/favicon_base",
     "//components/history_clusters/core",
     "//components/history_embeddings/core",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/keyed_service/core",
     "//components/metrics",
     "//components/navigation_metrics",
@@ -752,6 +762,7 @@ static_library("test_support") {
     "//components/history/core/browser",
     "//components/history/core/test",
     "//components/history_embeddings/core",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/prefs:test_support",
@@ -847,6 +858,13 @@ source_set("unit_tests") {
     "in_memory_url_index_types_unittest.cc",
     "in_memory_url_index_unittest.cc",
     "inline_autocompletion_util_unittest.cc",
+
+    # --- JATTER(omnibox-ask) ---
+    "jatter/jatter_match_placement_unittest.cc",
+    "jatter/jatter_provider_unittest.cc",
+    "jatter/jatter_starter_pack_unittest.cc",
+
+    # --- JATTER END ---
     "keyword_provider_unittest.cc",
     "local_history_zero_suggest_provider_unittest.cc",
     "location_bar_model_impl_unittest.cc",
@@ -895,6 +913,7 @@ source_set("unit_tests") {
     "//components/favicon/core/test:test_support",
     "//components/history/core/test",
     "//components/history_embeddings/core",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/ntp_tiles",
     "//components/omnibox/common",
     "//components/open_from_clipboard:test_support",

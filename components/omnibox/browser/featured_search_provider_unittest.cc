@@ -19,6 +19,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "components/history_embeddings/core/history_embeddings_features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
@@ -59,6 +60,9 @@ const std::string kPageUrl =
     template_url_starter_pack_data::page.destination_url;
 const std::string kAiModeUrl =
     template_url_starter_pack_data::ai_mode.destination_url;
+// JATTER(omnibox-ask)
+const std::string kJatterUrl =
+    template_url_starter_pack_data::jatter.destination_url;
 
 struct TestData {
   const std::u16string input;
@@ -93,6 +97,9 @@ class FeaturedSearchProviderTest : public testing::Test {
   ~FeaturedSearchProviderTest() override = default;
 
   void SetUp() override {
+    // JATTER(omnibox-ask): these cases test upstream's "@" list, without
+    // @jatter (see jatter_provider_unittest.cc). Tests can still turn it on.
+    jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     toolbelt_scoped_config_.Get().enabled = true;
     client_ = std::make_unique<FakeAutocompleteProviderClient>();
 
@@ -196,6 +203,7 @@ class FeaturedSearchProviderTest : public testing::Test {
   }
 
   base::test::TaskEnvironment task_environment_;
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
   omnibox_feature_configs::ScopedConfigForTesting<
       omnibox_feature_configs::Toolbelt>
       toolbelt_scoped_config_;
@@ -321,7 +329,9 @@ TEST_F(FeaturedSearchProviderTest, StarterPackExpansion) {
 TEST_F(FeaturedSearchProviderTest, StarterPackExpansionRelevance) {
   base::test::ScopedFeatureList features;
   features.InitWithFeatures(
-      {omnibox::kStarterPackExpansion, omnibox::kAiModeStartPack}, {});
+      {omnibox::kStarterPackExpansion, omnibox::kAiModeStartPack,
+       jatter::kJatterOmniboxAskRow},  // JATTER(omnibox-ask)
+      {});
   omnibox_feature_configs::ScopedConfigForTesting<
       omnibox_feature_configs::ContextualSearch>
       scoped_config;
@@ -345,6 +355,7 @@ TEST_F(FeaturedSearchProviderTest, StarterPackExpansionRelevance) {
   });
 
   auto expected_match_order = std::vector<std::string>{
+      kJatterUrl,  // JATTER(omnibox-ask)
       kAiModeUrl, kGeminiUrl, kHistoryUrl, kBookmarksUrl, kPageUrl, kTabsUrl,
   };
   ASSERT_EQ(matches.size(), expected_match_order.size());

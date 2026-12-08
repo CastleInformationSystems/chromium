@@ -1,9 +1,7 @@
 #include "chrome/browser/ui/views/rag_ingestion/rag_ingestion_bubble_view.h"
 
-#include "base/strings/escape.h"
 #include "base/i18n/time_formatting.h"
 #include "chrome/app/vector_icons/vector_icons.h" // For kSettingsIcon
-#include "chrome/browser/jatter/jatter_environment.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -16,6 +14,7 @@
 #include "chrome/browser/ui/rag_ingestion/rag_ingestion_page_action_controller.h"
 #include "chrome/browser/rag_ingestion/grit/rag_ingestion_strings.h"
 #include "chrome/common/pref_names.h"
+#include "components/jatter/core/jatter_prompt_url.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h" // Sometimes needed for generic icons
@@ -37,6 +36,7 @@
 #include "ui/views/layout/box_layout.h" // [NEW] For vertical stacking
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/view_class_properties.h"
+#include "url/gurl.h"
 
 
 // Define the Brand Purple Color (matches your icon file)
@@ -407,28 +407,14 @@ bool RagIngestionBubbleView::HandleKeyEvent(views::Textfield* sender,
   if (key_event.type() == ui::EventType::kKeyPressed &&
       key_event.key_code() == ui::VKEY_RETURN) {
       
-    std::u16string_view query = sender->GetText();
-    if (!query.empty() && web_contents_) {
-      
-      // A. URL-encode the user input
-      std::string escaped_query = base::EscapeQueryParamValue(
-          base::UTF16ToUTF8(query), true);
-
-      // B. Truncate to 512 characters max
-      if (escaped_query.length() > 512) {
-          escaped_query = escaped_query.substr(0, 512);
-      }
-
-      // C. Construct the URL (Using production host as default)
-      // Note: In a full implementation, you would read the {jatter-host} from a build flag 
-      // or command line switch as requested in 7a.
-      std::string url_str = jatter::kAppPromptUrl + escaped_query;
-
-      // D. Open in a new tab
-      content::OpenURLParams params(
-          GURL(url_str), content::Referrer(),
-          WindowOpenDisposition::NEW_FOREGROUND_TAB,
-          ui::PAGE_TRANSITION_GENERATED, false);
+    // The same prompt URL as Ask Jatter in the omnibox: trimmed, cut to 512
+    // characters without splitting one, then escaped. Blank text gives none.
+    const GURL prompt_url = jatter::BuildPromptUrl(sender->GetText());
+    if (prompt_url.is_valid() && web_contents_) {
+      // Open in a new tab
+      content::OpenURLParams params(prompt_url, content::Referrer(),
+                                    WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                                    ui::PAGE_TRANSITION_GENERATED, false);
       
       web_contents_->OpenURL(params, /*navigation_handle_callback=*/{});
     }

@@ -23,6 +23,7 @@
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "content/public/browser/browser_accessibility_state.h"
@@ -229,7 +230,13 @@ IN_PROC_BROWSER_TEST_F(OmniboxWebUiInteractiveTest, AimEntryPointHidden) {
 class OmniboxAimWebUiInteractiveTestBase
     : public PageActionInteractiveTestMixin<OmniboxWebUiInteractiveTestBase> {
  public:
-  OmniboxAimWebUiInteractiveTestBase() = default;
+  // --- JATTER(omnibox-ask): these tests open upstream's AI Mode popup from the
+  // AI Mode button, which asks Jatter while Ask Jatter (on by default) is
+  // on. ---
+  OmniboxAimWebUiInteractiveTestBase() {
+    jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+  }
+  // --- JATTER END ---
   ~OmniboxAimWebUiInteractiveTestBase() override = default;
 
  protected:
@@ -312,6 +319,9 @@ class OmniboxAimWebUiInteractiveTestBase
     }
     return steps;
   }
+
+ private:
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
 };
 
 class OmniboxAimWebUiInteractiveTest

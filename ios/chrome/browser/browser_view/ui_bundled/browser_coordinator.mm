@@ -29,6 +29,7 @@
 #import "components/feature_engagement/public/tracker.h"
 #import "components/infobars/core/infobar.h"
 #import "components/infobars/core/infobar_manager.h"
+#import "components/jatter/core/jatter_prompt_url.h"  // JATTER(omnibox-ask)
 #import "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #import "components/password_manager/core/common/password_manager_features.h"
 #import "components/plus_addresses/core/common/features.h"
@@ -147,7 +148,6 @@
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/intelligence/page_action_menu/coordinator/page_action_menu_coordinator.h"
 #import "ios/chrome/browser/intents/model/intents_donation_helper.h"
-#import "ios/chrome/browser/jatter/jatter_environment.h"
 #import "ios/chrome/browser/jatter/rag_commands.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_availability.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_coordinator.h"
@@ -5717,19 +5717,16 @@ const char kChromeAppStoreUrl[] =
 
   // Handle the text input submission
   sheetVC.submitHandler = ^(NSString* query) {
-      // 1. URL encode the query
-      NSString* encodedQuery = [query stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-      
-      // 2. Truncate to 512 characters
-      if (encodedQuery.length > 512) {
-          encodedQuery = [encodedQuery substringToIndex:512];
+      // The same prompt URL as Ask Jatter in the omnibox: trimmed, cut to 512
+      // characters without splitting one, then escaped. Blank text gives none.
+      const GURL promptURL =
+          jatter::BuildPromptUrl(base::SysNSStringToUTF16(query));
+      if (!promptURL.is_valid()) {
+          return;
       }
-      
-      // 3. Construct URL
-      NSString* urlString = [NSString stringWithFormat:@"%s/prompt?q=%@", jatter::kAppUrl, encodedQuery];
-      
-      // 4. Open in New Foreground Tab
-      UrlLoadParams params = UrlLoadParams::InNewTab(GURL(base::SysNSStringToUTF8(urlString)));
+
+      // Open in New Foreground Tab
+      UrlLoadParams params = UrlLoadParams::InNewTab(promptURL);
       if (weakSelf.browser) {
           UrlLoadingBrowserAgent::FromBrowser(weakSelf.browser)->Load(params);
       }

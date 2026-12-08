@@ -11,6 +11,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "content/public/test/test_utils.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/http_request.h"
@@ -21,6 +22,15 @@
 #include "ui/linux/linux_ui.h"
 #include "ui/linux/linux_ui_getter.h"
 #endif
+
+// --- JATTER(omnibox-ask): these tests check upstream's popup, and many count
+// rows; Ask Jatter (on by default) adds one. ---
+OmniboxPopupViewViewsTest::OmniboxPopupViewViewsTest() {
+  jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+}
+
+OmniboxPopupViewViewsTest::~OmniboxPopupViewViewsTest() = default;
+// --- JATTER END ---
 
 OmniboxPopupViewViewsTest::ThemeChangeWaiter::~ThemeChangeWaiter() {
   waiter_.WaitForThemeChanged();

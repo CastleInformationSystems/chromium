@@ -287,6 +287,33 @@ class OmniboxEditModel {
       WindowOpenDisposition disposition = WindowOpenDisposition::CURRENT_TAB,
       bool via_keyboard = false);
 
+  // --- JATTER(omnibox-ask): defined in omnibox_edit_model_jatter.cc. ---
+  // Whether Return with these modifiers is the Ask Jatter shortcut:
+  // Cmd+Shift+Return on Mac, Ctrl+Shift+Enter elsewhere.
+  static bool IsAskJatterShortcut(bool shift,
+                                  bool control,
+                                  bool alt,
+                                  bool command);
+
+  // Asks Jatter, in the current tab, about the text the omnibox shows: the
+  // suggestion the user arrowed to, or else what they typed (never inline
+  // autocompletion). Opens it the same way as the Ask Jatter row. Returns false
+  // without doing anything when Ask Jatter is off or doesn't apply: no text
+  // typed or arrowed to, keyword mode, or no @jatter engine.
+  bool AskJatter(base::TimeTicks match_selection_timestamp);
+
+  // Space after "@j" or a longer start of "@jatter": enters @jatter's keyword
+  // mode, as space after the whole keyword does upstream. Only when no other
+  // engine's keyword starts with the typed text, and @jatter's row is in the
+  // popup. Returns false, changing nothing, otherwise.
+  bool AcceptJatterKeywordForPrefix();
+
+  // The AI Mode button and its keyboard focus state, while Ask Jatter is on:
+  // asks Jatter like the shortcut does, or opens Jatter when there's nothing to
+  // ask. Returns false, doing nothing, when Ask Jatter is off.
+  bool OpenJatterForAiModeButton();
+  // --- JATTER END ---
+
   OmniboxFocusState focus_state() const { return focus_state_; }
   bool has_focus() const { return focus_state_ != OMNIBOX_FOCUS_NONE; }
 

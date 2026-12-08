@@ -6,6 +6,7 @@
 
 #import "base/notreached.h"
 #import "components/omnibox/browser/autocomplete_match.h"
+#import "components/omnibox/browser/jatter/jatter_provider.h"  // JATTER(omnibox-ask)
 #import "components/omnibox/common/omnibox_feature_configs.h"
 #import "ios/chrome/browser/net/model/crurl.h"
 #import "ios/chrome/browser/omnibox/public/omnibox_util.h"
@@ -15,6 +16,11 @@
 namespace {
 
 OmniboxSuggestionIconType IconTypeFromMatch(const AutocompleteMatch& match) {
+  // JATTER(omnibox-ask)
+  if (JatterProvider::IsAskJatterMatch(match)) {
+    return OmniboxSuggestionIconType::kJatter;
+  }
+
   // Some suggestions have custom icons. Others fallback to the icon from the
   // overall match type.
   omnibox::AnswerType answer_type = match.answer_type;

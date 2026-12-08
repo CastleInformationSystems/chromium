@@ -27,6 +27,7 @@ components/global_media_controls_strings.grdp
 components/heavy_ad_intervention_strings.grdp
 components/history_clusters_strings.grdp
 components/history_strings.grdp
+components/jatter_omnibox_strings.grdp
 components/javascript_dialogs_strings.grdp
 components/live_caption_strings.grdp
 components/login_dialog_strings.grdp

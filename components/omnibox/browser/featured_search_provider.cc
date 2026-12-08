@@ -90,6 +90,9 @@ int StarterPackRelevance(
       return 1456;
     case template_url_starter_pack_data::StarterPackId::kTabs:
       return 1455;
+    // JATTER(omnibox-ask): the fork's own assistant leads the @ list.
+    case template_url_starter_pack_data::StarterPackId::kJatter:
+      return 1461;
     case template_url_starter_pack_data::StarterPackId::kMaxStarterPackId:
       break;
   }
@@ -323,6 +326,11 @@ void FeaturedSearchProvider::AddFeaturedKeywordMatches(
       if (turl->starter_pack_id() ==
               template_url_starter_pack_data::StarterPackId::kHistory &&
           client_->IsOffTheRecord()) {
+        continue;
+      }
+      // JATTER(omnibox-ask): skip @jatter if its feature is off.
+      if (template_url_starter_pack_data::IsDisabledByJatterFeature(
+              turl->starter_pack_id())) {
         continue;
       }
       AddStarterPackMatch(*turl, input);

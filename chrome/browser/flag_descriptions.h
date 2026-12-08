@@ -3120,6 +3120,15 @@ inline constexpr char kOmniboxToolbeltName[] = "Omnibox toolbelt";
 inline constexpr char kOmniboxToolbeltDescription[] =
     "Adds a row of buttons at the bottom of the omnibox.";
 
+// --- JATTER(omnibox-ask) ---
+inline constexpr char kJatterOmniboxAskRowName[] = "Ask Jatter in the omnibox";
+inline constexpr char kJatterOmniboxAskRowDescription[] =
+    "Adds an \"Ask Jatter\" suggestion for typed text that isn't a URL, the "
+    "@jatter keyword, and the Ask Jatter shortcut (Cmd+Shift+Return on Mac, "
+    "Ctrl+Shift+Enter elsewhere). The AI Mode button asks Jatter instead; on "
+    "Android, the omnibox's AI Mode \"+\" is off.";
+// --- JATTER END ---
+
 inline constexpr char kOmniboxZeroSuggestPrefetchDebouncingName[] =
     "Omnibox Zero Prefix Suggest Prefetch Request Debouncing";
 inline constexpr char kOmniboxZeroSuggestPrefetchDebouncingDescription[] =

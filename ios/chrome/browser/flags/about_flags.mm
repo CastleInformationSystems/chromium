@@ -47,6 +47,7 @@
 #import "components/feature_engagement/public/feature_list.h"
 #import "components/feed/feed_feature_list.h"
 #import "components/history/core/browser/features.h"
+#import "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #import "components/ntp_tiles/features.h"
 #import "components/ntp_tiles/switches.h"
 #import "components/omnibox/browser/aim_eligibility_service_features.h"
@@ -1130,6 +1131,13 @@ const FeatureEntry::FeatureVariation kComposeboxDevToolsVariations[] = {
     {"Force Failure", kComposeboxDevToolsForceFailure, nullptr},
     {"Slow Load (1s)", kComposeboxDevToolsSlowLoad, nullptr},
     {"Slow Upload (3s)", kComposeboxDevToolsSlowUpload, nullptr}};
+
+// --- JATTER(omnibox-ask) ---
+const FeatureEntry::FeatureParam kJatterOmniboxAskRowWithoutKeyword[] = {
+    {"keyword_enabled", "false"}};
+const FeatureEntry::FeatureVariation kJatterOmniboxAskRowVariations[] = {
+    {"without @jatter", kJatterOmniboxAskRowWithoutKeyword, nullptr}};
+// --- JATTER END ---
 
 const FeatureEntry::FeatureParam kMobilePromoOnDesktopLens[] = {
     {kMobilePromoOnDesktopPromoTypeParam, "1"},
@@ -2337,6 +2345,13 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      FEATURE_WITH_PARAMS_VALUE_TYPE(kComposeboxDevTools,
                                     kComposeboxDevToolsVariations,
                                     "ComposeboxDevTools")},
+    // --- JATTER(omnibox-ask): the only way to turn it off without a rebuild.
+    {"jatter-omnibox-ask-row", flag_descriptions::kJatterOmniboxAskRowName,
+     flag_descriptions::kJatterOmniboxAskRowDescription, flags_ui::kOsIos,
+     FEATURE_WITH_PARAMS_VALUE_TYPE(jatter::kJatterOmniboxAskRow,
+                                    kJatterOmniboxAskRowVariations,
+                                    "JatterOmniboxAskRow")},
+    // --- JATTER END ---
     {"autofill-manual-testing-data",
      flag_descriptions::kAutofillManualTestingDataName,
      flag_descriptions::kAutofillManualTestingDataDescription, flags_ui::kOsIos,

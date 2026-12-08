@@ -135,6 +135,12 @@ const TemplateURL* KeywordProvider::GetTemplateUrlForText(
     return nullptr;
   }
 
+  // JATTER(omnibox-ask): no "@jatter" keyword if its feature is off.
+  if (template_url_starter_pack_data::IsDisabledByJatterFeature(
+          template_url->starter_pack_id())) {
+    return nullptr;
+  }
+
   return template_url;
 }
 
@@ -256,6 +262,13 @@ void KeywordProvider::Start(const AutocompleteInput& input,
     if (template_url->type() != TemplateURL::OMNIBOX_API_EXTENSION &&
         template_url->prepopulate_id() == 0 &&
         template_url->is_active() != TemplateURLData::ActiveStatus::kTrue) {
+      i = turls.erase(i);
+      continue;
+    }
+
+    // JATTER(omnibox-ask): prune "@jatter" if its feature is off.
+    if (template_url_starter_pack_data::IsDisabledByJatterFeature(
+            template_url->starter_pack_id())) {
       i = turls.erase(i);
       continue;
     }

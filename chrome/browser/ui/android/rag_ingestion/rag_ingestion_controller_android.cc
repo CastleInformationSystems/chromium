@@ -5,16 +5,16 @@
 #include "chrome/browser/ui/android/rag_ingestion/rag_ingestion_controller_android.h"
 
 #include "base/android/jni_string.h"
-#include "base/strings/escape.h"
-#include "chrome/browser/jatter/jatter_environment.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_service.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_service_factory.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_tab_helper.h"
+#include "components/jatter/core/jatter_prompt_url.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/common/referrer.h"
 #include "content/public/browser/web_contents.h"
+#include "url/gurl.h"
 
 // Generated header
 #include "chrome/browser/ui/android/rag_ingestion/jni_headers/RagIngestionBridge_jni.h"
@@ -122,25 +122,18 @@ void RagIngestionControllerAndroid::OnQuerySubmitted(
   content::WebContents* wc = web_contents();
   if (!wc) return;
 
-  std::string query = base::android::ConvertJavaStringToUTF8(env, j_query);
-  if (query.empty()) return;
-
-  // A. URL-encode the user input
-  std::string escaped_query = base::EscapeQueryParamValue(query, true);
-
-  // B. Truncate to 512 characters max
-  if (escaped_query.length() > 512) {
-    escaped_query = escaped_query.substr(0, 512);
+  // The same prompt URL as Ask Jatter in the omnibox: trimmed, cut to 512
+  // characters without splitting one, then escaped. Blank text gives none.
+  const GURL prompt_url = jatter::BuildPromptUrl(
+      base::android::ConvertJavaStringToUTF16(env, j_query));
+  if (!prompt_url.is_valid()) {
+    return;
   }
 
-  // C. Construct the URL (Using same format as desktop)
-  std::string url_str = jatter::kAppPromptUrl + escaped_query;
-
-  // D. Open in a new foreground tab
-  content::OpenURLParams params(
-      GURL(url_str), content::Referrer(),
-      WindowOpenDisposition::NEW_FOREGROUND_TAB,
-      ui::PAGE_TRANSITION_GENERATED, false);
+  // Open in a new foreground tab
+  content::OpenURLParams params(prompt_url, content::Referrer(),
+                                WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                                ui::PAGE_TRANSITION_GENERATED, false);
       
   wc->OpenURL(params, /*navigation_handle_callback=*/{});
 }

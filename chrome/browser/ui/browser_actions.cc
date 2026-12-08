@@ -109,6 +109,7 @@
 #include "components/content_settings/core/common/features.h"
 #include "components/contextual_tasks/public/features.h"
 #include "components/feature_engagement/public/feature_constants.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_features.h"
 #include "components/media_router/browser/media_router_dialog_controller.h"
 #include "components/media_router/browser/media_router_metrics.h"
@@ -1225,6 +1226,18 @@ void BrowserActions::InitializeBrowserActions() {
           .SetImage(ui::ImageModel::FromVectorIcon(omnibox::kSearchSparkIcon))
           .SetProperty(actions::kActionItemPinnableKey, false)
           .Build());
+  // --- JATTER(omnibox-ask): the AI Mode button asks Jatter. ---
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    actions::ActionItem* ai_mode = actions::ActionManager::Get().FindAction(
+        kActionAiMode, root_action_item_.get());
+    CHECK(ai_mode);
+    ai_mode->SetText(
+        l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_LABEL));
+    ai_mode->SetTooltipText(
+        l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP));
+    ai_mode->SetImage(ui::ImageModel::FromVectorIcon(omnibox::kJatterIcon));
+  }
+  // --- JATTER END ---
 
   root_action_item_->AddChild(
       actions::ActionItem::Builder(

@@ -17,6 +17,7 @@
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
 #include "chrome/grit/branded_strings.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/vector_icons.h"
 #include "components/prefs/pref_service.h"
@@ -57,6 +58,15 @@ AiModePageActionIconView::AiModePageActionIconView(
       l10n_util::GetStringUTF16(
           IDS_STARTER_PACK_AI_MODE_ACTION_SUGGESTION_CONTENTS),
       ax::mojom::NameFrom::kAttribute);
+
+  // --- JATTER(omnibox-ask): the button asks Jatter. ---
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    SetLabel(l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_LABEL));
+    GetViewAccessibility().SetName(
+        l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP),
+        ax::mojom::NameFrom::kAttribute);
+  }
+  // --- JATTER END ---
 }
 
 AiModePageActionIconView::~AiModePageActionIconView() = default;
@@ -75,6 +85,11 @@ views::BubbleDialogDelegate* AiModePageActionIconView::GetBubble() const {
 }
 
 const gfx::VectorIcon& AiModePageActionIconView::GetVectorIcon() const {
+  // --- JATTER(omnibox-ask): the button asks Jatter. ---
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    return omnibox::kJatterIcon;
+  }
+  // --- JATTER END ---
   return omnibox::kSearchSparkIcon;
 }
 

@@ -108,6 +108,7 @@ class FakeAutocompleteController : public AutocompleteController {
   // AutocompleteController (fields):
   using AutocompleteController::input_;
   using AutocompleteController::internal_result_;
+  using AutocompleteController::jatter_provider_;  // JATTER(omnibox-ask)
   using AutocompleteController::keyword_provider_;
   using AutocompleteController::last_time_default_match_changed_;
   using AutocompleteController::last_update_type_;

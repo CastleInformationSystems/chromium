@@ -93,6 +93,7 @@ static_library("flags_android_impl") {
     "//components/feed:feature_list",
     "//components/history/core/browser:features",
     "//components/history_clusters/core",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/language/core/common",
     "//components/ntp_tiles",
     "//components/offline_pages/core:switches",

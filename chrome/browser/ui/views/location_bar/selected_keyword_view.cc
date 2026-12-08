@@ -112,6 +112,10 @@ void SelectedKeywordView::SetCustomImage(const gfx::Image& image) {
              template_url->starter_pack_id() ==
                  template_url_starter_pack_data::StarterPackId::kAiMode) {
     vector_icon = &omnibox::kSearchSparkIcon;
+  } else if (template_url &&  // JATTER(omnibox-ask): @jatter's own icon.
+             template_url->starter_pack_id() ==
+                 template_url_starter_pack_data::StarterPackId::kJatter) {
+    vector_icon = &omnibox::kJatterIcon;
   } else if (history_embeddings::IsHistoryEmbeddingsEnabledForProfile(
                  profile_) &&
              history_embeddings::GetFeatureParameters().omnibox_scoped &&

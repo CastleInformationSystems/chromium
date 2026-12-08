@@ -27,6 +27,7 @@ import org.chromium.chrome.browser.omnibox.suggestions.editurl.EditUrlSuggestion
 import org.chromium.chrome.browser.omnibox.suggestions.entity.EntitySuggestionProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.groupseparator.GroupSeparatorProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.header.HeaderProcessor;
+import org.chromium.chrome.browser.omnibox.suggestions.jatter.JatterSuggestionProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.mostvisited.MostVisitedTilesProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.tabgroup.TabGroupSuggestionProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.tail.TailSuggestionProcessor;
@@ -118,6 +119,8 @@ class DropdownItemViewInfoListBuilder {
         if (OmniboxFeatures.sAndroidHubSearchTabGroups.isEnabled()) {
             registerSuggestionProcessor(new TabGroupSuggestionProcessor(uiContext));
         }
+        // JATTER(omnibox-ask): before the basic processor, which would take the row too.
+        registerSuggestionProcessor(new JatterSuggestionProcessor(uiContext));
         registerSuggestionProcessor(new BasicSuggestionProcessor(uiContext));
     }
 
@@ -249,8 +252,14 @@ class DropdownItemViewInfoListBuilder {
             result.add(new DropdownItemViewInfo(mGroupSeparatorProcessor, model, groupDetails));
         }
 
-        boolean toolbarOnBottom =
+        // --- JATTER(omnibox-ask): with the toolbar at the bottom, list the top suggestions next
+        // to the input. Keep in sync with OmniboxSuggestionsDropdown#setToolbarPosition. ---
+        boolean reverseForBottomToolbar =
                 ChromeFeatureList.sAndroidBottomToolbarV2ReverseOrderSuggestionsList.getValue()
+                        || ChromeFeatureList.sJatterOmniboxAskRow.isEnabled();
+        // --- JATTER END ---
+        boolean toolbarOnBottom =
+                reverseForBottomToolbar // JATTER(omnibox-ask): was the feature param.
                         && assumeNonNull(mToolbarPositionSupplier.get()) == ControlsPosition.BOTTOM;
         var roundingStartEdge =
                 toolbarOnBottom

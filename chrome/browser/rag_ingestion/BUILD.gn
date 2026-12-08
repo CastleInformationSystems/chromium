@@ -51,8 +51,8 @@ source_set("rag_ingestion_ui") {
     ]
     
     deps += [
-      "//chrome/browser/jatter",
       "//chrome/browser/ui",
+      "//components/jatter/core",
       "//components/strings:components_strings_grit",
       "//ui/base",
       "//ui/views",

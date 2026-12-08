@@ -101,6 +101,9 @@ group("gn_all") {
       "//codelabs",
       "//components:components_unittests",
       "//components/gwp_asan:gwp_asan_unittests",
+
+      # JATTER(omnibox-ask): the fork's standalone tests for shared Jatter code.
+      "//components/jatter/core:jatter_core_unittests",
       "//infra/orchestrator:orchestrator_all",
       "//net:net_unittests",
       "//sandbox:sandbox_unittests",

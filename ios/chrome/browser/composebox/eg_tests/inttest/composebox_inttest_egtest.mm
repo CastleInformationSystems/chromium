@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #import "components/omnibox/browser/omnibox_pref_names.h"
 #import "ios/chrome/browser/autocomplete/test/autocomplete_app_interface.h"
 #import "ios/chrome/browser/composebox/eg_tests/inttest/composebox_inttest_app_interface.h"
@@ -50,6 +51,8 @@ const int kNumberOfFakeSuggestions = kNumberOfSearchSuggestions + 2;
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
   config.features_enabled.push_back(kComposeboxIOS);
   config.features_enabled.push_back(kComposeboxIpad);
+  // JATTER(omnibox-ask): Ask Jatter, on by default, turns the composebox off.
+  config.features_disabled.push_back(jatter::kJatterOmniboxAskRow);
 
   if ([self isRunningTest:@selector
             (testAdaptiveSuggestionURLSuggestionIsVisible)] ||

@@ -102,6 +102,9 @@ int AutocompleteClassifier::DefaultOmniboxProviders(bool is_low_memory_device) {
       AutocompleteProvider::TYPE_HISTORY_FUZZY |
       AutocompleteProvider::TYPE_CALCULATOR |
       AutocompleteProvider::TYPE_ENTERPRISE_SEARCH_AGGREGATOR |
+      // JATTER(omnibox-ask): the Ask Jatter row. Masked out of the
+      // AutocompleteClassifier service; see its factories.
+      AutocompleteProvider::TYPE_JATTER |
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
       (history_embeddings::GetFeatureParameters().omnibox_scoped ||

@@ -97,7 +97,9 @@ public class LocationBarFocusScrimHandler implements UrlFocusChangeListener {
 
         boolean isTablet = DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext);
         boolean useTransparentScrim =
-                isTablet && OmniboxFeatures.sOmniboxMultimodalInput.isEnabled();
+                isTablet && OmniboxFeatures.sOmniboxMultimodalInput.isEnabled()
+                        // JATTER(omnibox-ask): Ask Jatter turns Fusebox off.
+                        && !ChromeFeatureList.sJatterOmniboxAskRow.isEnabled();
         boolean useLightColor =
                 !isTablet
                         && !mLocationBarDataProvider.isIncognitoBranded()

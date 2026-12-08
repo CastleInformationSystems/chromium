@@ -1,0 +1,9 @@
+include_rules = [
+  "+components/prefs",
+]
+
+specific_include_rules = {
+  ".*_unittest\.cc": [
+    "+net/base/url_util.h",
+  ],
+}

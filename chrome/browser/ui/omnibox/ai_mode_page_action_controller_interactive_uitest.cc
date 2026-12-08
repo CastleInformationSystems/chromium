@@ -22,6 +22,7 @@
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "chrome/test/interaction/interactive_browser_window_test.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "content/public/test/browser_test.h"
@@ -62,6 +63,13 @@ std::unique_ptr<KeyedService> BuildMockAimServiceEligibilityServiceInstance(
 class AiModePageActionControllerInteractiveUiTest
     : public PageActionInteractiveTestMixin<InteractiveBrowserTest> {
  protected:
+  // --- JATTER(omnibox-ask): these tests check upstream's AI Mode button,
+  // which Ask Jatter (on by default) replaces. ---
+  AiModePageActionControllerInteractiveUiTest() {
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+  }
+  // --- JATTER END ---
+
   void SetUp() override {
     set_open_about_blank_on_browser_launch(true);
     ASSERT_TRUE(embedded_test_server()->InitializeAndListen());
@@ -141,6 +149,7 @@ class AiModePageActionControllerInteractiveUiTest
         .SetContext(ui::InteractionSequence::ContextMode::kAny);
   }
 
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList features_;
 };
 

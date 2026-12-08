@@ -5,13 +5,40 @@ source_set("settings") {
   ]
   deps = [
     "//base",
+    "//components/jatter/core",
     "//components/prefs",
+    "//components/strings",
     "//ios/chrome/browser/settings/ui_bundled:settings_root",
     "//ios/chrome/browser/shared/model/prefs:pref_names",
     "//ios/chrome/browser/shared/model/profile",
     "//ios/chrome/browser/shared/ui/table_view",
     "//ios/chrome/browser/shared/ui/table_view:utils",
     "//ios/chrome/browser/shared/ui/table_view/cells",
+    "//ui/base",
   ]
   frameworks = [ "UIKit.framework" ]
+}
+
+# JATTER(omnibox-ask): the "Pressing Enter in the address bar" section.
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "jatter_ai_settings_table_view_controller_unittest.mm" ]
+  deps = [
+    ":settings",
+    "//base",
+    "//base/test:test_support",
+    "//components/jatter/core",
+    "//components/pref_registry",
+    "//components/prefs",
+    "//components/strings",
+    "//components/sync_preferences",
+    "//components/sync_preferences:test_support",
+    "//ios/chrome/browser/shared/model/prefs:browser_prefs",
+    "//ios/chrome/browser/shared/model/profile/test",
+    "//ios/chrome/browser/shared/ui/table_view:test_support",
+    "//ios/chrome/test:test_support",
+    "//ios/web/public/test",
+    "//testing/gtest",
+    "//ui/base",
+  ]
 }

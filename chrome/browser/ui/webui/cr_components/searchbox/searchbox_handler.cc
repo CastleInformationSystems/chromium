@@ -142,6 +142,9 @@ constexpr char kGoogleAgentspaceMonochromeLogo25Icon[] =
 const char* kHistoryIconResourceName = "//resources/images/icon_history.svg";
 const char* kIncognitoIconResourceName =
     "//resources/cr_components/searchbox/icons/incognito.svg";
+// JATTER(omnibox-ask)
+constexpr char kJatterIconResourceName[] =
+    "//resources/cr_components/searchbox/icons/jatter.svg";
 const char* kJourneysIconResourceName =
     "//resources/cr_components/searchbox/icons/journeys.svg";
 const char* kNotesSparkIconResourceName =
@@ -547,6 +550,8 @@ std::string SearchboxHandler::AutocompleteIconToResourceName(
     return kExtensionAppIconResourceName;
   } else if (icon.name == omnibox::kIncognitoCr2023Icon.name) {
     return kIncognitoIconResourceName;
+  } else if (icon.name == omnibox::kJatterIcon.name) {  // JATTER(omnibox-ask)
+    return kJatterIconResourceName;
   } else if (icon.name == omnibox::kJourneysChromeRefreshIcon.name) {
     return kJourneysIconResourceName;
   } else if (icon.name == omnibox::kJourneysIcon.name) {

@@ -68,6 +68,7 @@
 #include "components/omnibox/browser/history_quick_provider.h"
 #include "components/omnibox/browser/history_scoring_signals_annotator.h"
 #include "components/omnibox/browser/history_url_provider.h"
+#include "components/omnibox/browser/jatter/jatter_provider.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/keyword_provider.h"
 #include "components/omnibox/browser/local_history_zero_suggest_provider.h"
 #include "components/omnibox/browser/most_visited_sites_provider.h"
@@ -1418,6 +1419,14 @@ void AutocompleteController::InitializeSyncProviders(int provider_types) {
     providers_.push_back(base::MakeRefCounted<RecentlyClosedTabsProvider>(
         provider_client_.get(), this));
   }
+  // --- JATTER(omnibox-ask): the Ask Jatter row. ---
+  if (provider_types & AutocompleteProvider::TYPE_JATTER) {
+    auto jatter_provider =
+        base::MakeRefCounted<JatterProvider>(provider_client_.get());
+    jatter_provider_ = jatter_provider.get();
+    providers_.push_back(std::move(jatter_provider));
+  }
+  // --- JATTER END ---
 #if BUILDFLAG(IS_ANDROID)
   if (provider_types & AutocompleteProvider::TYPE_TAB_GROUP) {
     providers_.push_back(
@@ -1497,6 +1506,15 @@ void AutocompleteController::UpdateResult(UpdateType update_type,
   }
 
   OldResult old_result(update_type, input_, &internal_result_);
+  // --- JATTER(omnibox-ask): Ask Jatter goes where its placement puts it, after
+  // upstream's ranking; see jatter_match_placement.h. ---
+  JatterProvider* const jatter_provider =
+      ShouldRunProvider(jatter_provider_) ? jatter_provider_.get() : nullptr;
+  if (jatter_provider) {
+    jatter_provider->AdjustDefaultMatchToPreserve(
+        old_result.default_match_to_preserve);
+  }
+  // --- JATTER END ---
   AggregateNewMatches();
 
   MlRerank(old_result);
@@ -1527,6 +1545,11 @@ void AutocompleteController::UpdateResult(UpdateType update_type,
       input_, template_url_service_, triggered_feature_service_, is_lens_active,
       can_show_contextual_suggestions, mia_enabled, is_incognito,
       old_result.default_match_to_preserve);
+  // --- JATTER(omnibox-ask) ---
+  if (jatter_provider) {
+    jatter_provider->PlaceMatch(input_, internal_result_);
+  }
+  // --- JATTER END ---
 
   if (update_type == UpdateType::kSyncPass) {
     StartExpireTimer();

@@ -28,6 +28,7 @@ source_set("public") {
     "//ios/chrome/browser/default_browser/model:default_browser_interest_signals",
     "//ios/chrome/browser/https_upgrades/model",
     "//ios/chrome/browser/intents/model:model_donation_helper",
+    "//ios/chrome/browser/jatter:resources",  # JATTER(omnibox-ask): the icon.
     "//ios/chrome/browser/omnibox/ui",
     "//ios/chrome/browser/search_engines/model:template_url_service_factory",
     "//ios/chrome/browser/shared/model/profile",

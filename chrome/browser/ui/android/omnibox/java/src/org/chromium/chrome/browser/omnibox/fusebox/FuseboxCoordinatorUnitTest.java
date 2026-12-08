@@ -49,6 +49,7 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.chrome.browser.flags.ChromeFeatureList; // JATTER(omnibox-ask)
 import org.chromium.chrome.browser.omnibox.FuseboxSessionState;
 import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxCoordinator.ViewportRectProvider;
@@ -77,6 +78,8 @@ import java.util.function.Function;
 
 /** Unit tests for {@link FuseboxCoordinator}. */
 @RunWith(BaseRobolectricTestRunner.class)
+// JATTER(omnibox-ask): Ask Jatter, on by default, turns Fusebox off.
+@DisableFeatures(ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW)
 public class FuseboxCoordinatorUnitTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -275,6 +278,22 @@ public class FuseboxCoordinatorUnitTest {
         // Nothing should get initialized.
         assertNull(mCoordinator.getViewHolderForTesting());
     }
+
+    // --- JATTER(omnibox-ask) ---
+    @Test
+    @EnableFeatures({
+        OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT,
+        ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW
+    })
+    public void testToolbarVisibility_offWithAskJatter() {
+        // Ask Jatter replaces AI Mode's "+": nothing gets initialized.
+        assertNull(mCoordinator.getViewHolderForTesting());
+        assertEquals(
+                FuseboxCoordinator.FuseboxState.DISABLED,
+                (int) mCoordinator.getFuseboxStateSupplier().get());
+    }
+
+    // --- JATTER END ---
 
     @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)

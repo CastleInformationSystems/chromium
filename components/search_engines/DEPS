@@ -4,6 +4,7 @@ include_rules = [
   "+components/google/core",
   "+components/grit/components_scaled_resources.h",
   "+components/infobars/core",
+  "+components/jatter/core",  # JATTER(omnibox-ask)
   "+components/keyed_service/core",
   "+components/lens",
   "+components/regional_capabilities",

@@ -62,6 +62,7 @@ java_cpp_strings("java_pref_names_srcjar") {
     "//components/feed/core/common/pref_names.cc",
     "//components/feed/core/shared_prefs/pref_names.cc",
     "//components/history/core/common/pref_names.cc",
+    "//components/jatter/core/jatter_pref_names.h",  # JATTER(omnibox-ask)
     "//components/language/core/browser/pref_names.h",
     "//components/ntp_tiles/pref_names.h",
     "//components/omnibox/browser/omnibox_pref_names.h",

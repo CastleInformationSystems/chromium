@@ -43,6 +43,7 @@ class FeaturedSearchProvider;
 class HistoryFuzzyProvider;
 class HistoryQuickProvider;
 class HistoryURLProvider;
+class JatterProvider;  // JATTER(omnibox-ask)
 class KeywordProvider;
 class OmniboxTriggeredFeatureService;
 class OnDeviceHeadProvider;
@@ -536,6 +537,7 @@ class AutocompleteController : public AutocompleteProviderListener,
   raw_ptr<TabGroupProvider> tab_group_provider_ = nullptr;
   raw_ptr<FeaturedSearchProvider> featured_search_provider_ = nullptr;
   raw_ptr<ContextualSearchProvider> contextual_search_provider_ = nullptr;
+  raw_ptr<JatterProvider> jatter_provider_ = nullptr;  // JATTER(omnibox-ask)
 
   // A vector of scoring signals annotators for URL suggestions.
   // Unlike the other existing annotators (e.g., pedals and keywords), these

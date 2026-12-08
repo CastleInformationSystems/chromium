@@ -36,6 +36,8 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures; // JATTER(omnibox-ask)
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.omnibox.test.R;
@@ -268,6 +270,8 @@ public class OmniboxSuggestionsDropdownUnitTest {
     }
 
     @Test
+    // JATTER(omnibox-ask): Ask Jatter, on by default, also reverses the list.
+    @DisableFeatures(ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW)
     public void testToolbarPosition() {
         // Feature OFF, Toolbar at the TOP.
         ChromeFeatureList.sAndroidBottomToolbarV2ReverseOrderSuggestionsList.setForTesting(false);
@@ -291,6 +295,23 @@ public class OmniboxSuggestionsDropdownUnitTest {
         assertFalse(mDropdown.getToolbarOnTopForTesting());
         assertEquals(Gravity.BOTTOM, mLayoutParams.gravity);
     }
+
+    // --- JATTER(omnibox-ask) ---
+    @Test
+    @EnableFeatures(ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW)
+    public void testToolbarPosition_jatterOmniboxAskRow() {
+        // Ask Jatter puts the top suggestions next to the input without the upstream parameter.
+        ChromeFeatureList.sAndroidBottomToolbarV2ReverseOrderSuggestionsList.setForTesting(false);
+        mDropdown.setToolbarPosition(ControlsPosition.TOP);
+        assertTrue(mDropdown.getToolbarOnTopForTesting());
+        assertEquals(Gravity.TOP, mLayoutParams.gravity);
+
+        mDropdown.setToolbarPosition(ControlsPosition.BOTTOM);
+        assertFalse(mDropdown.getToolbarOnTopForTesting());
+        assertEquals(Gravity.BOTTOM, mLayoutParams.gravity);
+    }
+
+    // --- JATTER END ---
 
     @Test
     public void onKeyDown_beforeShownDoesNotHandleTabNavigation() {

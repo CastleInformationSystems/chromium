@@ -45,6 +45,7 @@
 #include "components/dom_distiller/core/pref_names.h"
 #include "components/drive/drive_pref_names.h"
 #include "components/embedder_support/pref_names.h"
+#include "components/jatter/core/jatter_pref_names.h"  // JATTER(omnibox-ask)
 #include "components/language/core/browser/pref_names.h"
 #include "components/live_caption/pref_names.h"
 #include "components/media_router/common/pref_names.h"
@@ -1354,6 +1355,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
   }
   (*s_allowlist)[prefs::kJatterAlwaysAllowPersonalization] =
       settings_api::PrefType::kBoolean;
+  // JATTER(omnibox-ask): "Pressing Enter in the address bar" on the AI page.
+  (*s_allowlist)[jatter::prefs::kJatterOmniboxEnterDefault] =
+      settings_api::PrefType::kNumber;
 
   return *s_allowlist;
 }

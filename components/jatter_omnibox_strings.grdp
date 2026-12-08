@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- JATTER(omnibox-ask): strings for Ask Jatter in the omnibox, shared by
+     desktop, Android and iOS. Brand names are not translated. -->
+<grit-part>
+  <message name="IDS_SEARCH_ENGINES_STARTER_PACK_JATTER_NAME" desc="The name of the Jatter assistant as a search engine, as it appears in the search engine settings and in the omnibox's 'Ask Jatter' text." translateable="false">
+    Jatter
+  </message>
+  <message name="IDS_SEARCH_ENGINES_STARTER_PACK_JATTER_KEYWORD" desc="The keyword that asks Jatter from the omnibox. It is prepended with an '@'." translateable="false">
+    jatter
+  </message>
+
+  <!-- The "Pressing Enter in the address bar" setting: chrome://settings/ai on
+       desktop, and Jatter AI settings on Android and iOS. android_java makes
+       them Android resources too (R.string.jatter_omnibox_enter_default_*). -->
+  <message name="IDS_JATTER_OMNIBOX_ENTER_DEFAULT_TITLE" desc="Title of a setting that chooses what pressing Enter in the browser's address bar does when the user has typed text that isn't a web address: search, or ask Jatter (an AI assistant)." formatter_data="android_java">
+    Pressing Enter in the address bar
+  </message>
+  <message name="IDS_JATTER_OMNIBOX_ENTER_DEFAULT_DESCRIPTION" desc="Explains which text the 'Pressing Enter in the address bar' setting applies to." formatter_data="android_java">
+    When what you type isn't a web address
+  </message>
+  <message name="IDS_JATTER_OMNIBOX_ENTER_DEFAULT_AUTO" desc="Option of the 'Pressing Enter in the address bar' setting: the browser decides between searching and asking Jatter (an AI assistant). The default." formatter_data="android_java">
+    Automatic
+  </message>
+  <message name="IDS_JATTER_OMNIBOX_ENTER_DEFAULT_AUTO_DESCRIPTION" desc="Describes the 'Automatic' option of the 'Pressing Enter in the address bar' setting. Jatter is the name of an AI assistant." formatter_data="android_java">
+    Ask Jatter questions and tasks, and search for everything else
+  </message>
+  <message name="IDS_JATTER_OMNIBOX_ENTER_DEFAULT_SEARCH" desc="Option of the 'Pressing Enter in the address bar' setting: Enter searches with the default search engine." formatter_data="android_java">
+    Search
+  </message>
+  <message name="IDS_JATTER_OMNIBOX_ENTER_DEFAULT_SEARCH_DESCRIPTION" desc="Describes the 'Search' option of the 'Pressing Enter in the address bar' setting. 'Ask Jatter' is the name of a suggestion in the address bar that sends the text to Jatter, an AI assistant." formatter_data="android_java">
+    Search with your search engine, with Ask Jatter just below
+  </message>
+  <message name="IDS_JATTER_OMNIBOX_ENTER_DEFAULT_JATTER" desc="Option of the 'Pressing Enter in the address bar' setting: Enter sends the text to Jatter, an AI assistant." formatter_data="android_java">
+    Ask Jatter
+  </message>
+  <message name="IDS_JATTER_OMNIBOX_ENTER_DEFAULT_JATTER_DESCRIPTION" desc="Describes the 'Ask Jatter' option of the 'Pressing Enter in the address bar' setting. Web addresses typed or completed by the address bar still open instead of going to Jatter, an AI assistant." formatter_data="android_java">
+    Ask Jatter, with search just below. Web addresses still open as usual.
+  </message>
+
+  <!-- Desktop: the location bar's AI Mode button, which asks Jatter while Ask
+       Jatter is in the omnibox. -->
+  <message name="IDS_JATTER_OMNIBOX_BUTTON_LABEL" desc="Label of a button in the browser's address bar. It sends what the user typed to Jatter, an AI assistant, or opens Jatter when nothing is typed.">
+    Ask Jatter
+  </message>
+  <message name="IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP" desc="Tooltip of the 'Ask Jatter' button in the browser's address bar. Jatter is the name of an AI assistant.">
+    Ask Jatter, your AI assistant
+  </message>
+  <message name="IDS_JATTER_ACC_OMNIBOX_BUTTON_FOCUSED" desc="Screen reader announcement when the 'Ask Jatter' button in the browser's address bar gets keyboard focus. Jatter is the name of an AI assistant.">
+    Ask Jatter button, press Enter to ask Jatter
+  </message>
+  <if expr="use_titlecase">
+    <message name="IDS_JATTER_CONTEXT_MENU_SHOW_OMNIBOX_BUTTON" desc="In Title Case: Menu option that turns the 'Ask Jatter' button in the browser's address bar on or off. Jatter is the name of an AI assistant.">
+      Always Show Ask Jatter
+    </message>
+  </if>
+  <if expr="not use_titlecase">
+    <message name="IDS_JATTER_CONTEXT_MENU_SHOW_OMNIBOX_BUTTON" desc="Menu option that turns the 'Ask Jatter' button in the browser's address bar on or off. Jatter is the name of an AI assistant.">
+      Always show Ask Jatter
+    </message>
+  </if>
+</grit-part>

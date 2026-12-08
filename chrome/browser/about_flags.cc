@@ -117,6 +117,7 @@
 #include "components/history_clusters/core/on_device_clustering_features.h"
 #include "components/history_embeddings/core/history_embeddings_features.h"
 #include "components/input/features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/language/core/common/language_experiments.h"
 #include "components/lens/buildflags.h"
 #include "components/lens/lens_features.h"
@@ -1583,6 +1584,15 @@ const FeatureEntry::FeatureVariation kOmniboxToolbeltVariations[] = {
     {"8 - All Actions - Zero + Typed Inputs",
      kOmniboxToolbeltAllActionsZeroTypedInputs, nullptr},
 };
+
+// --- JATTER(omnibox-ask) ---
+const FeatureEntry::FeatureParam kJatterOmniboxAskRowWithoutKeyword[] = {
+    {"keyword_enabled", "false"},
+};
+const FeatureEntry::FeatureVariation kJatterOmniboxAskRowVariations[] = {
+    {"without @jatter", kJatterOmniboxAskRowWithoutKeyword, nullptr},
+};
+// --- JATTER END ---
 
 const FeatureEntry::FeatureParam kComposeboxNextSingleContext[] = {
     {"MaxNumFiles", "1"},
@@ -6725,6 +6735,15 @@ const FeatureEntry kFeatureEntries[] = {
          omnibox_feature_configs::Toolbelt::kOmniboxToolbelt,
          kOmniboxToolbeltVariations,
          "OmniboxToolbelt")},
+
+    // --- JATTER(omnibox-ask): the only way to turn it off without a rebuild.
+    {"jatter-omnibox-ask-row", flag_descriptions::kJatterOmniboxAskRowName,
+     flag_descriptions::kJatterOmniboxAskRowDescription,
+     kOsDesktop | kOsAndroid,
+     FEATURE_WITH_PARAMS_VALUE_TYPE(jatter::kJatterOmniboxAskRow,
+                                    kJatterOmniboxAskRowVariations,
+                                    "JatterOmniboxAskRow")},
+    // --- JATTER END ---
 
     {"omnibox-allow-ai-mode-matches",
      flag_descriptions::kOmniboxAllowAiModeMatchesName,

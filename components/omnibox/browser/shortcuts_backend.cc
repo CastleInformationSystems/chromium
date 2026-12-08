@@ -24,6 +24,8 @@
 #include "base/task/thread_pool.h"
 #include "base/uuid.h"
 #include "components/history/core/browser/history_backend.h"
+#include "components/jatter/core/jatter_features.h"    // JATTER(omnibox-ask)
+#include "components/jatter/core/jatter_prompt_url.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
@@ -356,6 +358,14 @@ void ShortcutsBackend::AddOrUpdateShortcut(const std::u16string& text,
       match.IsSearchAimSuggestion()) {
     return;
   }
+
+  // --- JATTER(omnibox-ask): the Ask Jatter row is always there for typed
+  // text, so a shortcut to a Jatter prompt would only repeat it. ---
+  if (jatter::IsOmniboxAskRowEnabled() &&
+      jatter::IsPromptUrl(match.destination_url)) {
+    return;
+  }
+  // --- JATTER END ---
 
   const std::u16string text_trimmed_lowercase(
       base::i18n::ToLower(text_trimmed));

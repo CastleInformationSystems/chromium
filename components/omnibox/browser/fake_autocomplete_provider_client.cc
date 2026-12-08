@@ -13,6 +13,7 @@
 #include "components/bookmarks/test/test_bookmark_client.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/test/history_service_test_util.h"
+#include "components/jatter/core/jatter_prefs.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/in_memory_url_index.h"
 #include "components/omnibox/browser/shortcuts_backend.h"
 
@@ -35,6 +36,9 @@ FakeAutocompleteProviderClient::FakeAutocompleteProviderClient() {
       std::make_unique<tab_groups::FakeTabGroupSyncService>();
 
   AimEligibilityService::RegisterProfilePrefs(
+      search_engines_test_enviroment_.pref_service().registry());
+  // JATTER(omnibox-ask): registered in every production profile.
+  jatter::RegisterProfilePrefs(
       search_engines_test_enviroment_.pref_service().registry());
   mock_aim_eligibility_service_ = std::make_unique<MockAimEligibilityService>(
       search_engines_test_enviroment_.pref_service(),

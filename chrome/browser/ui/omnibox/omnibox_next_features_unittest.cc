@@ -14,6 +14,7 @@
 #include "chrome/browser/autocomplete/chrome_aim_eligibility_service.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/omnibox_prefs.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/prefs/pref_service.h"
@@ -268,7 +269,12 @@ class TestingAimEligibilityService : public ChromeAimEligibilityService {
 
 class OmniboxNextAimEligibilityTest : public testing::Test {
  public:
-  OmniboxNextAimEligibilityTest() = default;
+  // --- JATTER(omnibox-ask): these tests check upstream's AI Mode menu option,
+  // which always shows while Ask Jatter (on by default) is on. ---
+  OmniboxNextAimEligibilityTest() {
+    jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+  }
+  // --- JATTER END ---
 
  protected:
   void SetUpAimEligibilityService(bool is_aim_eligible) {
@@ -285,6 +291,7 @@ class OmniboxNextAimEligibilityTest : public testing::Test {
 
   TestingProfile* profile() { return &profile_; }
 
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
   content::BrowserTaskEnvironment task_environment_;
   TestingProfile profile_;
 };

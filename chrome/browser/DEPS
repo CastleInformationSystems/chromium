@@ -42,6 +42,7 @@ include_rules = [
   "+components/access_code_cast",
   "+components/private_ai",
   "+components/rag_ingestion/core",
+  "+components/jatter/core",  # JATTER(omnibox-ask)
   "+components/account_id",
   "+components/account_manager_core",
   "+components/activity_reporter",

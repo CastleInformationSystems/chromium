@@ -571,6 +571,7 @@ static_library("test_support") {
     "//components/enterprise",
     "//components/infobars/content",
     "//components/input",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/network_session_configurator/common",
     "//components/os_crypt/common:switches",
     "//components/performance_manager",
@@ -2090,6 +2091,7 @@ if (is_android) {
       "//components/feed/mojom:mojo_bindings",
       "//components/infobars/content",
       "//components/invalidation:test_support",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/messages/android",
       "//components/messages/android:feature_flags",
       "//components/messages/android:test_support",
@@ -2946,6 +2948,7 @@ if (!is_android) {
       "//components/infobars/content",
       "//components/input",
       "//components/invalidation:test_support",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/javascript_dialogs",
       "//components/language/core/browser",
       "//components/language/core/common",
@@ -5320,6 +5323,7 @@ if (!is_android) {
         "../browser/ui/views/media_router/cast_dialog_view_browsertest.cc",
         "../browser/ui/views/media_router/media_router_ui_browsertest.cc",
         "../browser/ui/views/media_router/presentation_receiver_window_view_browsertest.cc",
+        "../browser/ui/views/omnibox/jatter_omnibox_browsertest.cc",  # JATTER(omnibox-ask)
         "../browser/ui/views/omnibox/omnibox_aim_popup_browsertest.cc",
         "../browser/ui/views/omnibox/omnibox_popup_view_views_browsertest.cc",
         "../browser/ui/views/omnibox/omnibox_row_grouped_view_browsertest.cc",
@@ -11808,6 +11812,7 @@ if (!is_android && !is_chromeos_device) {
       "//components/history_embeddings/core",
       "//components/infobars/content",
       "//components/input",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/javascript_dialogs",
       "//components/keep_alive_registry",
       "//components/live_caption",

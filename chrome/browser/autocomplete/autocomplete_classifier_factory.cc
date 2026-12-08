@@ -16,6 +16,7 @@
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/autocomplete_controller_config.h"
+#include "components/omnibox/browser/autocomplete_provider.h"  // JATTER(omnibox-ask)
 #include "extensions/buildflags/buildflags.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
@@ -44,8 +45,11 @@ std::unique_ptr<KeyedService> AutocompleteClassifierFactory::BuildInstanceFor(
       std::make_unique<AutocompleteController>(
           std::make_unique<ChromeAutocompleteProviderClient>(profile),
           AutocompleteControllerConfig{
+              // JATTER(omnibox-ask): without Ask Jatter, so that pasted and
+              // dropped text is classified as upstream classifies it.
               .provider_types =
-                  AutocompleteClassifier::DefaultOmniboxProviders()}),
+                  AutocompleteClassifier::DefaultOmniboxProviders() &
+                  ~AutocompleteProvider::TYPE_JATTER}),
       std::make_unique<ChromeAutocompleteSchemeClassifier>(profile));
 }
 

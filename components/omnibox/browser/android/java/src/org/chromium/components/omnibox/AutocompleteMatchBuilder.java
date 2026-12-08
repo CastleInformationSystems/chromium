@@ -52,6 +52,7 @@ public class AutocompleteMatchBuilder {
     private String mTabGroupUuid;
     private String mAssociatedKeyword;
     private byte[] mSerializedSuggestTemplate;
+    private boolean mIsJatterAsk; // JATTER(omnibox-ask)
 
     /**
      * Create a suggestion builder for a search suggestion.
@@ -105,6 +106,7 @@ public class AutocompleteMatchBuilder {
         mTabGroupUuid = null;
         mAssociatedKeyword = null;
         mSerializedSuggestTemplate = null;
+        mIsJatterAsk = false; // JATTER(omnibox-ask)
 
         mDisplayTextClassifications.add(
                 new AutocompleteMatch.MatchClassification(0, MatchClassificationStyle.NONE));
@@ -119,6 +121,14 @@ public class AutocompleteMatchBuilder {
      * @return New AutocompleteMatch.
      */
     public AutocompleteMatch build() {
+        // --- JATTER(omnibox-ask): upstream's build() is now buildWithoutJatter(). ---
+        AutocompleteMatch match = buildWithoutJatter();
+        match.setIsJatterAsk(mIsJatterAsk);
+        return match;
+    }
+
+    private AutocompleteMatch buildWithoutJatter() {
+        // --- JATTER END ---
         return new AutocompleteMatch(
                 mType,
                 mSubtypes,
@@ -367,6 +377,18 @@ public class AutocompleteMatchBuilder {
         mAssociatedKeyword = associatedKeyword;
         return this;
     }
+
+    // --- JATTER(omnibox-ask) ---
+    /**
+     * @param isJatterAsk Whether the suggestion is the "Ask Jatter" row.
+     * @return Omnibox suggestion builder.
+     */
+    public AutocompleteMatchBuilder setIsJatterAsk(boolean isJatterAsk) {
+        mIsJatterAsk = isJatterAsk;
+        return this;
+    }
+
+    // --- JATTER END ---
 
     /**
      * @param serializedSuggestTemplate Serialized SuggestTemplateInfo proto.

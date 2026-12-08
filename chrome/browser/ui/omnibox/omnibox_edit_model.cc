@@ -46,6 +46,7 @@
 #include "components/dom_distiller/core/url_utils.h"
 #include "components/grit/components_scaled_resources.h"
 #include "components/history_embeddings/core/history_embeddings_features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_overlay_invocation_source.h"
 #include "components/navigation_metrics/navigation_metrics.h"
 #include "components/omnibox/browser/actions/omnibox_action.h"
@@ -761,6 +762,12 @@ void OmniboxEditModel::EnterKeywordModeForDefaultSearchProvider(
 }
 
 void OmniboxEditModel::OpenAiMode(bool via_keyboard, bool via_context_menu) {
+  // --- JATTER(omnibox-ask): the AI Mode button asks Jatter. Adding page
+  // context, the other caller, stays AI Mode's. ---
+  if (!via_context_menu && OpenJatterForAiModeButton()) {
+    return;
+  }
+  // --- JATTER END ---
   std::u16string query_text =
       AutocompleteMatch::IsSearchType(current_match_.type)
           ? current_match_.contents
@@ -1355,6 +1362,8 @@ bool OmniboxEditModel::OnSpacePressed() {
         return true;
       }
     }
+    // JATTER(omnibox-ask): "@j" + space enters @jatter's keyword mode.
+    return AcceptJatterKeywordForPrefix();
   }
   return false;
 }
@@ -2226,6 +2235,11 @@ std::u16string OmniboxEditModel::GetPopupAccessibilityLabelForCurrentSelection(
 
 std::u16string OmniboxEditModel::GetPopupAccessibilityLabelForAimButton() {
   DCHECK(popup_selection_.state == OmniboxPopupSelection::FOCUSED_BUTTON_AIM);
+  // --- JATTER(omnibox-ask): the button asks Jatter. ---
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    return l10n_util::GetStringUTF16(IDS_JATTER_ACC_OMNIBOX_BUTTON_FOCUSED);
+  }
+  // --- JATTER END ---
   return l10n_util::GetStringUTF16(IDS_ACC_AI_MODE_BUTTON_FOCUSED);
 }
 

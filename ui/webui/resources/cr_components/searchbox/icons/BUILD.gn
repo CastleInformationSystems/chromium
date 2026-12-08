@@ -39,6 +39,7 @@ generate_grd("build_grdp") {
     "history_cr23.svg",
     "incognito_cr23.svg",
     "incognito.svg",
+    "jatter.svg",  # JATTER(omnibox-ask)
     "journeys_cr23.svg",
     "journeys.svg",
     "mac_share_cr23.svg",

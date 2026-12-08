@@ -125,6 +125,7 @@
 #include "components/history_clusters/core/history_clusters_prefs.h"
 #include "components/image_fetcher/core/cache/image_cache.h"
 #include "components/invalidation/impl/per_user_topic_subscription_manager.h"
+#include "components/jatter/core/jatter_prefs.h"  // JATTER(omnibox-ask)
 #include "components/language/content/browser/geo_language_provider.h"
 #include "components/language/content/browser/ulp_language_code_locator/ulp_language_code_locator.h"
 #include "components/language/core/browser/language_prefs.h"
@@ -2227,6 +2228,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
   registry->RegisterBooleanPref(prefs::kJatterShowPlusUpgradeOnStartup, 
                                 /*default_value=*/false);
   registry->RegisterBooleanPref(prefs::kJatterIsPlusSubscriber, false);
+  jatter::RegisterProfilePrefs(registry);  // JATTER(omnibox-ask)
 }
 
 void RegisterUserProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {

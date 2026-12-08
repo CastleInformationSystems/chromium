@@ -11,13 +11,18 @@
 #include "base/strings/utf_string_conversions.h"
 #include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/template_url_data.h"
+#include "components/jatter/core/jatter_features.h"     // JATTER(omnibox-ask)
+#include "components/jatter/core/jatter_prompt_url.h"  // JATTER(omnibox-ask)
 #include "components/search_engines/template_url_data_util.h"
 #include "components/strings/grit/components_strings.h"
 
 namespace template_url_starter_pack_data {
 
 // Update this whenever a change is made to any starter pack data.
-const int kCurrentDataVersion = 13;
+// JATTER(omnibox-ask): upstream's 13, plus 1 for @jatter. On every rebase, set
+// it to upstream's value plus 1, and never lower than the last Jatter release's
+// value, or profiles won't get the new data.
+const int kCurrentDataVersion = 14;
 
 // Only update this if there's an incompatible change that requires force
 // updating the user's starter pack data. This will overwrite any of the
@@ -92,8 +97,22 @@ const StarterPackEngine ai_mode = {
     .type = SEARCH_ENGINE_STARTER_PACK_AI_MODE,
 };
 
+// --- JATTER(omnibox-ask): asks Jatter in a new chat. ---
+const StarterPackEngine jatter = {
+    .name_message_id = IDS_SEARCH_ENGINES_STARTER_PACK_JATTER_NAME,
+    .keyword_message_id = IDS_SEARCH_ENGINES_STARTER_PACK_JATTER_KEYWORD,
+    .favicon_url = nullptr,
+    // The same URL as jatter::BuildPromptUrl() gives.
+    .search_url = jatter::kPromptUrlTemplate.data(),
+    .destination_url = jatter::kWebAppUrl.data(),
+    .id = StarterPackId::kJatter,
+    .type = SEARCH_ENGINE_OTHER,
+};
+// --- JATTER END ---
+
 const StarterPackEngine* engines[] = {
     &bookmarks, &history, &tabs, &gemini, &page, &ai_mode,
+    &jatter,  // JATTER(omnibox-ask)
 };
 
 int GetDataVersion() {
@@ -122,5 +141,11 @@ std::u16string GetDestinationUrlForStarterPackId(StarterPackId id) {
 
   return u"";
 }
+
+// --- JATTER(omnibox-ask) ---
+bool IsDisabledByJatterFeature(StarterPackId id) {
+  return id == StarterPackId::kJatter && !jatter::IsOmniboxKeywordEnabled();
+}
+// --- JATTER END ---
 
 }  // namespace template_url_starter_pack_data

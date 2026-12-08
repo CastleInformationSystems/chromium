@@ -16,6 +16,7 @@
 #include "components/contextual_search/contextual_search_metrics_recorder.h"
 #include "components/contextual_search/contextual_search_service.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -175,6 +176,11 @@ omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
 }
 
 bool ShouldShowAimContextMenuOption(Profile* profile) {
+  // JATTER(omnibox-ask): the option shows or hides the Ask Jatter button.
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    return true;
+  }
+
   const auto* aim_eligibility_service =
       AimEligibilityServiceFactory::GetForProfile(profile);
   const bool is_aim_entrypoint_enabled =

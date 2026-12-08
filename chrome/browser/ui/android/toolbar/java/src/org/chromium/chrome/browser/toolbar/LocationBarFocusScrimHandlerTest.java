@@ -33,6 +33,7 @@ import org.robolectric.annotation.Config;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures; // JATTER(omnibox-ask)
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
@@ -140,6 +141,8 @@ public class LocationBarFocusScrimHandlerTest {
 
     @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
+    // JATTER(omnibox-ask): Ask Jatter, on by default, turns Fusebox off.
+    @DisableFeatures(ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW)
     @Config(qualifiers = "sw800dp")
     public void testTransparentScrim() {
         doReturn(mNewTabPageDelegate).when(mLocationBarDataProvider).getNewTabPageDelegate();

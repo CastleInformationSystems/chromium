@@ -48,6 +48,7 @@ source_set("ui_bundled") {
     "//components/enterprise/idle",
     "//components/feature_engagement/public",
     "//components/image_fetcher/ios",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/language/ios/browser",
     "//components/omnibox/browser",
     "//components/password_manager/core/common:features",

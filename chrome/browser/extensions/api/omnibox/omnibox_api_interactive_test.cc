@@ -19,6 +19,7 @@
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/test/base/autocomplete_change_observer.h"
 #include "chrome/test/base/search_test_utils.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/autocomplete_controller_emitter.h"
 #include "components/omnibox/browser/autocomplete_input.h"
@@ -128,7 +129,11 @@ using ContextType = browser_test_util::ContextType;
 class OmniboxApiTestBase : public ExtensionApiTest {
  public:
   explicit OmniboxApiTestBase(ContextType context_type = ContextType::kNone)
-      : ExtensionApiTest(context_type) {}
+      : ExtensionApiTest(context_type) {
+    // JATTER(omnibox-ask): these tests count rows; Ask Jatter (on by default)
+    // adds one.
+    jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+  }
   ~OmniboxApiTestBase() override = default;
 
   void SetUpOnMainThread() override {
@@ -170,6 +175,9 @@ class OmniboxApiTestBase : public ExtensionApiTest {
     ui_test_utils::WaitForAutocompleteDone(browser());
   }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+ private:
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
 };
 
 class OmniboxApiTest : public OmniboxApiTestBase,

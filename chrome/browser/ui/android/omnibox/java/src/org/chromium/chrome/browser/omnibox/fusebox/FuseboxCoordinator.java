@@ -27,6 +27,7 @@ import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.flags.ChromeFeatureList; // JATTER(omnibox-ask)
 import org.chromium.chrome.browser.omnibox.FuseboxSessionState;
 import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteController;
@@ -108,6 +109,8 @@ public class FuseboxCoordinator implements TemplateUrlServiceObserver {
         mSnackbarManager = snackbarManager;
 
         if (!OmniboxFeatures.sOmniboxMultimodalInput.isEnabled()
+                // JATTER(omnibox-ask): no AI Mode "+" while Ask Jatter is on.
+                || ChromeFeatureList.sJatterOmniboxAskRow.isEnabled()
                 || parent.findViewById(R.id.fusebox_request_type) == null) {
             mViewHolder = null;
             mModel = new PropertyModel(FuseboxProperties.ALL_KEYS);

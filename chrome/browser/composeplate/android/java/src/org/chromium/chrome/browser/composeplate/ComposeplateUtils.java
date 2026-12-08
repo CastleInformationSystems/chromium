@@ -40,6 +40,8 @@ public class ComposeplateUtils {
      */
     public static boolean isComposeplateEnabled(boolean isTablet, Profile profile) {
         if (sIsEnabledForTesting) return true;
+        // JATTER(omnibox-ask): no AI Mode button while Ask Jatter is on.
+        if (ChromeFeatureList.sJatterOmniboxAskRow.isEnabled()) return false;
         if (!ComposeplateUtilsJni.get().isAimEntrypointEligible(profile)) return false;
 
         if (!isTablet) return true;

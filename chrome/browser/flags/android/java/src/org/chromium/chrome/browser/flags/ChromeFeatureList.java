@@ -481,6 +481,8 @@ public abstract class ChromeFeatureList {
     public static final String INCOGNITO_SCREENSHOT = "IncognitoScreenshot";
     public static final String INCOGNITO_THEME_OVERLAY_TESTING = "IncognitoThemeOverlayTesting";
     public static final String INLINE_PDF_V2 = "InlinePdfV2";
+    // JATTER(omnibox-ask)
+    public static final String JATTER_OMNIBOX_ASK_ROW = "JatterOmniboxAskRow";
     public static final String KEYBOARD_ESC_BACK_NAVIGATION = "KeyboardEscBackNavigation";
     public static final String LAUNCH_CAUSE_SCREEN_OFF_FIX = "LaunchCauseScreenOffFix";
     public static final String LENS_ON_QUICK_ACTION_SEARCH_WIDGET = "LensOnQuickActionSearchWidget";
@@ -954,6 +956,10 @@ public abstract class ChromeFeatureList {
                     /* defaultValueInTests= */ true);
     public static final CachedFlag sIncognitoThemeOverlayTesting =
             newCachedFlag(INCOGNITO_THEME_OVERLAY_TESTING, false);
+    // JATTER(omnibox-ask): cached so the suggestion list keeps one order before and after
+    // native loads, like sAndroidBottomToolbarV2ReverseOrderSuggestionsList.
+    public static final CachedFlag sJatterOmniboxAskRow =
+            newCachedFlag(JATTER_OMNIBOX_ASK_ROW, true);
     public static final CachedFlag sKeyboardEscBackNavigation =
             newCachedFlag(KEYBOARD_ESC_BACK_NAVIGATION, true);
     public static final CachedFlag sLaunchCauseScreenOffFix =
@@ -1240,6 +1246,7 @@ public abstract class ChromeFeatureList {
                     sGridTabSwitcherSurfaceColorUpdate,
                     sHistoryPaneAndroid,
                     sIncognitoThemeOverlayTesting,
+                    sJatterOmniboxAskRow, // JATTER(omnibox-ask)
                     sKeyboardEscBackNavigation,
                     sLaunchCauseScreenOffFix,
                     sLoadAllTabsAtStartup,

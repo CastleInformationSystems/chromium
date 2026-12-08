@@ -589,6 +589,10 @@ extern const char kInvalidateSearchEngineChoiceOnDeviceRestoreDetectionName[];
 extern const char
     kInvalidateSearchEngineChoiceOnDeviceRestoreDetectionDescription[];
 
+// JATTER(omnibox-ask)
+extern const char kJatterOmniboxAskRowName[];
+extern const char kJatterOmniboxAskRowDescription[];
+
 extern const char
     kLensBlockFetchObjectsInteractionRPCsOnSeparateHandshakeName[];
 extern const char

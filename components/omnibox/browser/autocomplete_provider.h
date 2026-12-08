@@ -183,6 +183,9 @@ class AutocompleteProvider
     TYPE_RECENTLY_CLOSED_TABS = 1 << 24,
     TYPE_CONTEXTUAL_SEARCH = 1 << 25,
     TYPE_TAB_GROUP = 1 << 26,
+    // JATTER(omnibox-ask): the Ask Jatter row. Far above upstream's bits so
+    // that upstream's next providers don't take it.
+    TYPE_JATTER = 1 << 30,
 
     // When adding a value here, also update:
     // - omnibox_event.proto

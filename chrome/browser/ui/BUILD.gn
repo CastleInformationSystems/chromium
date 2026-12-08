@@ -525,6 +525,7 @@ static_library("ui") {
     "//components/infobars/content",
     "//components/infobars/core",
     "//components/input",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/javascript_dialogs",
     "//components/keyed_service/content",
     "//components/keyed_service/core",

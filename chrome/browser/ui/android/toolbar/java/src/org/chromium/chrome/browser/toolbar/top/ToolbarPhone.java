@@ -2391,7 +2391,9 @@ public class ToolbarPhone extends ToolbarLayout
         // issues.
         if (animatingSuggestionsListOnNtp()
                 && !ChromeFeatureList.sToolbarPhoneAnimationRefactor.isEnabled()
-                && !OmniboxFeatures.sOmniboxMultimodalInput.isEnabled()) {
+                && (!OmniboxFeatures.sOmniboxMultimodalInput.isEnabled()
+                        // JATTER(omnibox-ask): Ask Jatter turns Fusebox off.
+                        || ChromeFeatureList.sJatterOmniboxAskRow.isEnabled())) {
             ButtonData copy = mButtonData;
             updateOptionalButton(hasFocus ? null : mButtonData);
             mButtonData = copy;

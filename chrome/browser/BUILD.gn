@@ -1941,6 +1941,7 @@ static_library("browser") {
     "//components/content_settings/browser/ui",
     "//components/enterprise/connectors/core",
     "//components/enterprise/connectors/core:cloud_content_scanning",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/page_content_annotations/content",
     "//components/page_content_annotations/core",
     "//components/supervised_user/core/browser:device_parental_controls",

@@ -167,6 +167,7 @@ android_library("java") {
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/header/HeaderView.java",
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/header/HeaderViewBinder.java",
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/header/HeaderViewProperties.java",
+    "java/src/org/chromium/chrome/browser/omnibox/suggestions/jatter/JatterSuggestionProcessor.java",  # JATTER(omnibox-ask)
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/mostvisited/MostVisitedTileViewBinder.java",
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/mostvisited/MostVisitedTileViewProperties.java",
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/mostvisited/MostVisitedTilesProcessor.java",
@@ -332,6 +333,7 @@ android_resources("java_resources") {
     "java/res/drawable/ic_book_round.xml",
     "java/res/drawable/ic_equals_sign_round.xml",
     "java/res/drawable/ic_google_round.xml",
+    "java/res/drawable/ic_jatter_omnibox_24dp.xml",  # JATTER(omnibox-ask)
     "java/res/drawable/ic_logo_googleg_20dp.xml",
     "java/res/drawable/ic_loop_round.xml",
     "java/res/drawable/ic_search_24dp_rtl.xml",
@@ -525,6 +527,7 @@ robolectric_library("junit") {
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/groupseparator/GroupSeparatorProcessorUnitTest.java",
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/header/HeaderProcessorUnitTest.java",
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/header/HeaderViewBinderUnitTest.java",
+    "java/src/org/chromium/chrome/browser/omnibox/suggestions/jatter/JatterSuggestionProcessorUnitTest.java",  # JATTER(omnibox-ask)
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/mostvisited/MostVisitedTileViewBinderUnitTest.java",
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/mostvisited/MostVisitedTilesProcessorUnitTest.java",
     "java/src/org/chromium/chrome/browser/omnibox/suggestions/tabgroup/TabGroupSuggestionProcessorUnitTest.java",

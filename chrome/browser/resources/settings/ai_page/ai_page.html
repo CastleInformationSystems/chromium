@@ -41,5 +41,43 @@
         label="Automatically learn sites you sign into"
         sub-label="Jatter can automatically learn from the sites you sign into as you browse to provide personalized assistance. If this option is disabled, Jatter will ask for permission for each site.">
     </settings-toggle-button>
+    <!-- JATTER(omnibox-ask): what Enter opens when the address bar shows the
+         Ask Jatter suggestion. Values are jatter::OmniboxEnterDefault. -->
+    <template is="dom-if" if="[[showJatterOmniboxEnterDefault_]]">
+      <div id="jatterOmniboxEnterDefault" class="cr-row">
+        <div class="flex cr-padded-text">
+          <div id="jatterOmniboxEnterDefaultTitle">
+            $i18n{jatterOmniboxEnterDefaultTitle}
+          </div>
+          <div class="secondary">
+            $i18n{jatterOmniboxEnterDefaultDescription}
+          </div>
+        </div>
+      </div>
+      <settings-radio-group id="jatterOmniboxEnterDefaultGroup"
+          pref="{{prefs.jatter.omnibox.enter_default}}"
+          group-aria-label="$i18n{jatterOmniboxEnterDefaultTitle}"
+          selectable-elements="settings-collapse-radio-button">
+        <settings-collapse-radio-button id="jatterOmniboxEnterDefaultAuto"
+            no-collapse name="0"
+            pref="[[prefs.jatter.omnibox.enter_default]]"
+            label="$i18n{jatterOmniboxEnterDefaultAuto}"
+            sub-label="$i18n{jatterOmniboxEnterDefaultAutoDescription}">
+        </settings-collapse-radio-button>
+        <settings-collapse-radio-button id="jatterOmniboxEnterDefaultSearch"
+            no-collapse name="1"
+            pref="[[prefs.jatter.omnibox.enter_default]]"
+            label="$i18n{jatterOmniboxEnterDefaultSearch}"
+            sub-label="$i18n{jatterOmniboxEnterDefaultSearchDescription}">
+        </settings-collapse-radio-button>
+        <settings-collapse-radio-button id="jatterOmniboxEnterDefaultJatter"
+            no-collapse name="2"
+            pref="[[prefs.jatter.omnibox.enter_default]]"
+            label="$i18n{jatterOmniboxEnterDefaultJatter}"
+            sub-label="$i18n{jatterOmniboxEnterDefaultJatterDescription}">
+        </settings-collapse-radio-button>
+      </settings-radio-group>
+    </template>
+    <!-- JATTER END -->
   </div>
 </settings-section>

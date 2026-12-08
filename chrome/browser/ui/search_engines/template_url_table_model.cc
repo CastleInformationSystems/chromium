@@ -62,6 +62,11 @@ void TemplateURLTableModel::Reload() {
         !ai_mode_enabled_) {
       continue;
     }
+    // JATTER(omnibox-ask): skip @jatter if its feature is off.
+    if (template_url_starter_pack_data::IsDisabledByJatterFeature(
+            template_url->starter_pack_id())) {
+      continue;
+    }
 
     if (template_url_service_->ShowInDefaultList(template_url)) {
       default_entries.push_back(template_url);

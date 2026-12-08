@@ -61,6 +61,11 @@ UIImage* GetOmniboxSuggestionIcon(OmniboxSuggestionIconType icon_type) {
       symbol_name = kLineThreeSparkSymbol;
       default_symbol = false;
       break;
+    // --- JATTER(omnibox-ask): an image, not a symbol; keeps its own colours.
+    case OmniboxSuggestionIconType::kJatter:
+      return [[UIImage imageNamed:@"jatter_brand_icon"]
+          imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    // --- JATTER END ---
     case OmniboxSuggestionIconType::kCount:
       NOTREACHED();
   }

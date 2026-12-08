@@ -99,6 +99,8 @@ public class AutocompleteMatch {
     private final @Nullable String mAssociatedKeyword;
     private final boolean mIsRefineable;
     private @Nullable SuggestTemplateInfo mSuggestTemplate;
+    // JATTER(omnibox-ask): set by native right after build(); see isJatterAsk().
+    private boolean mIsJatterAsk;
 
     public AutocompleteMatch(
             int nativeType,
@@ -314,6 +316,20 @@ public class AutocompleteMatch {
     private void destroy() {
         mNativeMatch = 0;
     }
+
+    // --- JATTER(omnibox-ask): the Ask Jatter row. ---
+    @CalledByNative
+    @VisibleForTesting
+    void setIsJatterAsk(boolean isJatterAsk) {
+        mIsJatterAsk = isJatterAsk;
+    }
+
+    /** Returns whether this is the "Ask Jatter" row, which sends the typed text to Jatter. */
+    public boolean isJatterAsk() {
+        return mIsJatterAsk;
+    }
+
+    // --- JATTER END ---
 
     @CalledByNative
     @VisibleForTesting
@@ -536,7 +552,8 @@ public class AutocompleteMatch {
     }
 
     public boolean isRefineable() {
-        return mIsRefineable;
+        // JATTER(omnibox-ask): the Ask Jatter row already holds the typed text.
+        return mIsRefineable && !mIsJatterAsk;
     }
 
     /**

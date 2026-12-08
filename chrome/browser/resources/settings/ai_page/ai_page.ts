@@ -18,6 +18,9 @@ import {Router} from '../router.js';
 import {SettingsViewMixin} from '../settings_page/settings_view_mixin.js';
 
 import '../controls/settings_toggle_button.js';
+// JATTER(omnibox-ask): "Pressing Enter in the address bar".
+import '../controls/collapse_radio_button.js';
+import '../controls/settings_radio_group.js';
 
 import {getTemplate} from './ai_page.html.js';
 import {FeatureOptInState, SettingsAiPageFeaturePrefName} from './constants.js';
@@ -53,6 +56,12 @@ export class SettingsAiPageElement extends SettingsAiPageElementBase {
         type: Boolean,
         value: () => loadTimeData.getBoolean('showPasswordChangeControl'),
       },
+
+      // JATTER(omnibox-ask): on while Ask Jatter is in the omnibox.
+      showJatterOmniboxEnterDefault_: {
+        type: Boolean,
+        value: () => loadTimeData.getBoolean('showJatterOmniboxEnterDefault'),
+      },
     };
   }
 
@@ -60,6 +69,8 @@ export class SettingsAiPageElement extends SettingsAiPageElementBase {
   declare private showHistorySearchControl_: boolean;
   declare private showTabOrganizationControl_: boolean;
   declare private showPasswordChangeControl_: boolean;
+  // JATTER(omnibox-ask)
+  declare private showJatterOmniboxEnterDefault_: boolean;
 
   private shouldRecordMetrics_: boolean = true;
   private metricsBrowserProxy_: MetricsBrowserProxy =

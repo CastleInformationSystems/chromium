@@ -501,8 +501,14 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
     }
 
     void setToolbarPosition(@ControlsPosition int toolbarPosition) {
+        // --- JATTER(omnibox-ask): with the toolbar at the bottom, list the top suggestions next
+        // to the input. Keep in sync with DropdownItemViewInfoListBuilder. ---
+        boolean reverseForBottomToolbar =
+                ChromeFeatureList.sAndroidBottomToolbarV2ReverseOrderSuggestionsList.getValue()
+                        || ChromeFeatureList.sJatterOmniboxAskRow.isEnabled();
+        // --- JATTER END ---
         mToolbarOnTop =
-                !(ChromeFeatureList.sAndroidBottomToolbarV2ReverseOrderSuggestionsList.getValue()
+                !(reverseForBottomToolbar // JATTER(omnibox-ask): was the feature param.
                         && toolbarPosition == ControlsPosition.BOTTOM);
         mLayoutScrollListener.setToolbarPosition(mToolbarOnTop);
 

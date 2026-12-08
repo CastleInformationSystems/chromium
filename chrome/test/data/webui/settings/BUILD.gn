@@ -63,6 +63,7 @@ build_webui_tests("build") {
     "glic_subpage_test.ts",
     "help_page_test.ts",
     "identity_docs_page_test.ts",
+    "jatter_ai_page_test.ts",  # JATTER(omnibox-ask)
     "memory_page_test.ts",
     "notifications_page_test.ts",
     "offer_writing_help_page_test.ts",

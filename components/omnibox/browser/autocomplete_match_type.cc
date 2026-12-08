@@ -13,6 +13,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "components/omnibox/browser/actions/omnibox_action.h"
 #include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/autocomplete_provider.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/browser/omnibox_popup_selection.h"
 #include "components/omnibox/browser/suggestion_answer.h"
@@ -181,6 +182,15 @@ std::u16string GetAccessibilityBaseLabel(const AutocompleteMatch& match,
     DCHECK(match.takeover_action);
     return match.takeover_action->GetLabelStrings().accessibility_hint;
   }
+
+  // --- JATTER(omnibox-ask): read the Ask Jatter row as "<text>, Ask Jatter".
+  // The default for its type, "<text> search", sounds like the search row.
+  if (match.provider &&
+      match.provider->type() == AutocompleteProvider::TYPE_JATTER &&
+      !match.description.empty()) {
+    return base::StrCat({match_text, u", ", match.description});
+  }
+  // --- JATTER END ---
 
   int message = message_ids[match.type];
   if (!message)

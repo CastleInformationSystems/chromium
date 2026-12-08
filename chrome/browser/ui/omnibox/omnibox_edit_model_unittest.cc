@@ -27,6 +27,7 @@
 #include "chrome/browser/ui/omnibox/test_omnibox_view.h"
 #include "components/dom_distiller/core/url_constants.h"
 #include "components/dom_distiller/core/url_utils.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/actions/omnibox_action.h"
 #include "components/omnibox/browser/actions/tab_switch_action.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
@@ -536,6 +537,9 @@ class OmniboxEditModelPopupTest : public ::testing::Test {
     feature_list_.InitAndEnableFeature(
         extensions_features::kExperimentalOmniboxLabs);
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+    // JATTER(omnibox-ask): these tests check upstream's AI Mode button, which
+    // asks Jatter while Ask Jatter (on by default) is on.
+    jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
 
     // Create the controller and the view and wire them together.
     auto client = std::make_unique<TestOmniboxClient>();
@@ -595,6 +599,7 @@ class OmniboxEditModelPopupTest : public ::testing::Test {
 
  protected:
   base::test::ScopedFeatureList feature_list_;
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
   base::test::TaskEnvironment task_environment_;
   std::unique_ptr<OmniboxController> controller_;
   std::unique_ptr<TestOmniboxView> view_;

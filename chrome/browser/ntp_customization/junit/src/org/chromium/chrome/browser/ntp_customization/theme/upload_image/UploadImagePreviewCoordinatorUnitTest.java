@@ -42,6 +42,7 @@ import org.robolectric.shadows.ShadowDialog;
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.Features.DisableFeatures; // JATTER(omnibox-ask)
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.composeplate.ComposeplateUtils;
 import org.chromium.chrome.browser.composeplate.ComposeplateUtilsJni;
@@ -441,6 +442,8 @@ public class UploadImagePreviewCoordinatorUnitTest {
     }
 
     @Test
+    // JATTER(omnibox-ask): Ask Jatter, on by default, turns the composeplate off.
+    @DisableFeatures(ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW)
     public void testSearchBoxHeight_ComposeplateV2() {
         // Forces the ComposeplateV2 state
         when(mComposeplateUtilsJni.isAimEntrypointEligible(any())).thenReturn(true);

@@ -55,6 +55,7 @@ source_set("browser_prefs") {
     "//components/history/core/common",
     "//components/image_fetcher/core/cache",
     "//components/invalidation:legacy_topics_cleanup",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/language/core/browser",
     "//components/lens:enterprise_policy",
     "//components/metrics",

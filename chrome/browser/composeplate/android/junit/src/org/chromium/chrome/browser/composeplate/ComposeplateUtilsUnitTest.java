@@ -47,6 +47,8 @@ import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 @Features.EnableFeatures({
     ChromeFeatureList.ANDROID_COMPOSEPLATE,
 })
+// JATTER(omnibox-ask): Ask Jatter, on by default, turns the composeplate off.
+@Features.DisableFeatures(ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW)
 public class ComposeplateUtilsUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -87,6 +89,20 @@ public class ComposeplateUtilsUnitTest {
         // Verifies that the composeplate is disabled by policy.
         assertFalse(ComposeplateUtils.isComposeplateEnabled(/* isTablet= */ false, mProfile));
     }
+
+    // --- JATTER(omnibox-ask) ---
+    @Test
+    @Features.EnableFeatures({
+        ChromeFeatureList.ANDROID_COMPOSEPLATE_LFF,
+        ChromeFeatureList.JATTER_OMNIBOX_ASK_ROW
+    })
+    public void testIsComposeplateEnabled_offWithAskJatter() {
+        // Ask Jatter replaces the AI Mode button, eligible or not.
+        assertFalse(ComposeplateUtils.isComposeplateEnabled(/* isTablet= */ false, mProfile));
+        assertFalse(ComposeplateUtils.isComposeplateEnabled(/* isTablet= */ true, mProfile));
+    }
+
+    // --- JATTER END ---
 
     @Test
     @Features.EnableFeatures({ChromeFeatureList.ANDROID_COMPOSEPLATE_LFF})
