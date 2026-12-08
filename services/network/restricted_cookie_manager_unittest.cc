@@ -10,6 +10,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -18,6 +19,7 @@
 #include "base/version.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "mojo/public/cpp/base/shared_memory_version.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
@@ -27,6 +29,7 @@
 #include "net/base/isolation_info.h"
 #include "net/base/network_isolation_key.h"
 #include "net/base/schemeful_site.h"
+#include "net/cookies/canonical_cookie.h"
 #include "net/cookies/canonical_cookie_test_helpers.h"
 #include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_inclusion_status.h"
@@ -44,9 +47,10 @@
 #include "services/network/cookie_access_delegate_impl.h"
 #include "services/network/cookie_settings.h"
 #include "services/network/first_party_sets/first_party_sets_access_delegate.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/mojom/cookie_access_observer.mojom.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
-#include "services/network/public/mojom/restricted_cookie_manager.mojom-shared.h"
+#include "services/network/public/mojom/restricted_cookie_manager.mojom.h"
 #include "services/network/test/test_network_context_client.h"
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -54,6 +58,9 @@
 #include "url/url_util.h"
 
 using testing::AllOf;
+using testing::IsEmpty;
+using testing::Property;
+using testing::UnorderedElementsAre;
 
 namespace net {
 bool operator==(const net::SiteForCookies& a, const net::SiteForCookies& b) {
@@ -73,6 +80,14 @@ net::FirstPartySetMetadata ComputeFirstPartySetMetadataSync(
   RestrictedCookieManager::ComputeFirstPartySetMetadata(
       origin, cookie_store, isolation_info, future.GetCallback());
   return future.Take();
+}
+
+// Creates a CookieManagerGetOptions appropriate for getting all cookies.
+mojom::CookieManagerGetOptionsPtr GetAllCookiesOptions() {
+  auto options = mojom::CookieManagerGetOptions::New();
+  options->name = "";
+  options->match_type = mojom::CookieMatchType::STARTS_WITH;
+  return options;
 }
 
 }  // namespace
@@ -189,39 +204,38 @@ class RestrictedCookieManagerSync {
     return net::cookie_util::StripAccessResults(future.Take());
   }
 
-  bool SetCanonicalCookie(const net::CanonicalCookie& cookie,
-                          const GURL& url,
-                          const net::SiteForCookies& site_for_cookies,
-                          const url::Origin& top_frame_origin,
-                          net::StorageAccessApiStatus storage_access_api_status,
-                          std::optional<net::CookieInclusionStatus>
-                              cookie_inclusion_status = std::nullopt,
-                          bool apply_devtools_overrides = false) {
-    net::CookieInclusionStatus status = cookie_inclusion_status.has_value()
-                                            ? cookie_inclusion_status.value()
-                                            : net::CookieInclusionStatus();
+  bool SetCanonicalCookie(
+      mojom::RestrictedCanonicalCookieParamsPtr cookie_params,
+      const GURL& url,
+      const net::SiteForCookies& site_for_cookies,
+      const url::Origin& top_frame_origin,
+      net::StorageAccessApiStatus storage_access_api_status,
+      bool apply_devtools_overrides = false) {
     base::test::TestFuture<bool> future;
     cookie_service_->SetCanonicalCookie(
-        cookie, url, site_for_cookies, top_frame_origin,
-        storage_access_api_status, status,
+        std::move(cookie_params), url, site_for_cookies, top_frame_origin,
+        storage_access_api_status,
+        /*is_ad_tagged=*/false,
         /*apply_devtools_overrides=*/apply_devtools_overrides,
         future.GetCallback());
     return future.Get();
   }
 
-  void SetCookieFromString(
+  mojom::CookiesResponsePtr SetCookieFromString(
       const GURL& url,
       const net::SiteForCookies& site_for_cookies,
       const url::Origin& top_frame_origin,
       net::StorageAccessApiStatus storage_access_api_status,
-      const std::string& cookie,
-      bool apply_devtools_overrides = false) {
-    base::test::TestFuture<void> future;
+      bool get_version_shared_memory,
+      bool is_ad_tagged,
+      bool apply_devtools_overrides,
+      const std::string& cookie) {
+    base::test::TestFuture<mojom::CookiesResponsePtr> future;
     cookie_service_->SetCookieFromString(
         url, site_for_cookies, top_frame_origin, storage_access_api_status,
-        /*apply_devtools_overrides=*/apply_devtools_overrides, cookie,
-        future.GetCallback());
-    ASSERT_TRUE(future.Wait());
+        get_version_shared_memory, is_ad_tagged, apply_devtools_overrides,
+        cookie, future.GetCallback());
+    return future.Take();
   }
 
   void AddChangeListener(
@@ -284,7 +298,8 @@ class TestCookieChangeListener : public network::mojom::CookieChangeListener {
 
 class RestrictedCookieManagerTest
     : public testing::TestWithParam<
-          std::tuple<mojom::RestrictedCookieManagerRole,
+          std::tuple<bool,
+                     mojom::RestrictedCookieManagerRole,
                      net::CookieSettingOverrides>> {
  public:
   RestrictedCookieManagerTest()
@@ -306,6 +321,8 @@ class RestrictedCookieManagerTest
                                              isolation_info_))),
         receiver_(service_.get(),
                   service_remote_.BindNewPipeAndPassReceiver()) {
+    scoped_feature_list_.InitWithFeatureStates(
+        {{features::kGetCookiesOnSet, GetCookiesOnSetEnabled()}});
     sync_service_ =
         std::make_unique<RestrictedCookieManagerSync>(service_remote_.get());
   }
@@ -320,8 +337,10 @@ class RestrictedCookieManagerTest
     mojo::SetDefaultProcessErrorHandler(base::NullCallback());
   }
 
+  bool GetCookiesOnSetEnabled() const { return std::get<0>(GetParam()); }
+
   mojom::RestrictedCookieManagerRole RestrictedCookieManagerRole() const {
-    return std::get<0>(GetParam());
+    return std::get<1>(GetParam());
   }
 
   net::CookieSettingOverrides CookieSettingOverrides() const {
@@ -329,7 +348,7 @@ class RestrictedCookieManagerTest
   }
 
   net::CookieSettingOverrides DevtoolsCookieSettingOverrides() const {
-    return std::get<1>(GetParam());
+    return std::get<2>(GetParam());
   }
 
   bool ThirdPartyCookieDisabledByDevtools() const {
@@ -454,6 +473,7 @@ class RestrictedCookieManagerTest
                                  kDefaultOrigin,
                                  net::SiteForCookies());
 
+  base::test::ScopedFeatureList scoped_feature_list_;
   base::test::SingleThreadTaskEnvironment task_environment_{
       base::test::SingleThreadTaskEnvironment::MainThreadType::IO};
   net::CookieMonster cookie_monster_;
@@ -522,7 +542,7 @@ TEST_P(RestrictedCookieManagerTest,
   // Override isolation_info to make it explicit that its frame_origin is
   // different from the origin.
   service_->OverrideIsolationInfoForTesting(kDefaultIsolationInfo);
-  SetSessionCookie("new-name", "new-value", kOtherUrl.host().c_str(), "/");
+  SetSessionCookie("new-name", "new-value", kOtherUrl.GetHost().c_str(), "/");
 
   // Fetch cookies from the wrong origin (IsolationInfo's frame_origin) should
   // result in a bad message.
@@ -580,10 +600,17 @@ TEST_P(RestrictedCookieManagerTest, CookieVersion) {
   // Version is still at initial value since nothing modified the cookie.
   EXPECT_EQ(version, mojom::kInitialCookieVersion);
 
-  EXPECT_TRUE(backend()->SetCookieFromString(
+  auto response = sync_service_->SetCookieFromString(
       kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
-      net::StorageAccessApiStatus::kNone, /*apply_devtools_overrides=*/false,
-      "new-name=new-value;path=/"));
+      net::StorageAccessApiStatus::kNone, /*get_version_shared_memory=*/false,
+      /*is_ad_tagged=*/false,
+      /*apply_devtools_overrides=*/false, "new-name=new-value;path=/");
+  if (GetCookiesOnSetEnabled()) {
+    ASSERT_TRUE(response);
+    // Version is incremented when setting a cookie.
+    EXPECT_NE(response->version, mojom::kInvalidCookieVersion);
+    EXPECT_NE(response->version, mojom::kInitialCookieVersion);
+  }
 
   EXPECT_TRUE(backend()->GetCookiesString(
       kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
@@ -592,8 +619,15 @@ TEST_P(RestrictedCookieManagerTest, CookieVersion) {
       /*is_ad_tagged=*/false, /*apply_devtools_overrides=*/false,
       /*force_disable_third_party_cookies=*/false, &version, &mapped_region,
       &cookies_out));
-  // Version has been incremented by the set operation.
-  EXPECT_NE(version, mojom::kInitialCookieVersion);
+  if (GetCookiesOnSetEnabled()) {
+    // Output version and string is the same as last set operation.
+    EXPECT_EQ(version, response->version);
+    EXPECT_EQ(cookies_out, response->cookies);
+  } else {
+    EXPECT_NE(version, mojom::kInvalidCookieVersion);
+    // Version has been incremented by the set operation.
+    EXPECT_NE(version, mojom::kInitialCookieVersion);
+  }
 }
 
 TEST_P(RestrictedCookieManagerTest, GetAllForUrlBlankFilter) {
@@ -602,13 +636,10 @@ TEST_P(RestrictedCookieManagerTest, GetAllForUrlBlankFilter) {
   SetSessionCookie("other-cookie-name", "other-cookie-value", "not-example.com",
                    "/");
 
-  auto options = mojom::CookieManagerGetOptions::New();
-  options->name = "";
-  options->match_type = mojom::CookieMatchType::STARTS_WITH;
   EXPECT_THAT(
       sync_service_->GetAllForUrl(
           kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
-          net::StorageAccessApiStatus::kNone, std::move(options)),
+          net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
       UnorderedElementsAre(
           net::MatchesCookieNameValue("cookie-name", "cookie-value"),
           net::MatchesCookieNameValue("cookie-name-2", "cookie-value-2")));
@@ -748,13 +779,10 @@ TEST_P(RestrictedCookieManagerTest, GetAllForUrlFromWrongOrigin) {
   SetSessionCookie("other-cookie-name", "other-cookie-value", "notexample.com",
                    "/");
 
-  auto options = mojom::CookieManagerGetOptions::New();
-  options->name = "";
-  options->match_type = mojom::CookieMatchType::STARTS_WITH;
   ExpectBadMessage();
   EXPECT_THAT(sync_service_->GetAllForUrl(
                   kOtherUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
-                  net::StorageAccessApiStatus::kNone, std::move(options)),
+                  net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
               IsEmpty());
   EXPECT_TRUE(received_bad_message());
 }
@@ -766,15 +794,81 @@ TEST_P(RestrictedCookieManagerTest, GetAllForUrlFromOpaqueOrigin) {
   ASSERT_TRUE(opaque_origin.opaque());
   service_->OverrideOriginForTesting(opaque_origin);
 
-  auto options = mojom::CookieManagerGetOptions::New();
-  options->name = "";
-  options->match_type = mojom::CookieMatchType::STARTS_WITH;
   ExpectBadMessage();
   EXPECT_THAT(sync_service_->GetAllForUrl(
                   kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
-                  net::StorageAccessApiStatus::kNone, std::move(options)),
+                  net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
               IsEmpty());
   EXPECT_TRUE(received_bad_message());
+}
+
+TEST_P(RestrictedCookieManagerTest, GetAllForUrlSkipAccessNotification) {
+  SetSessionCookie("cookie1", "value1", "example.com", "/");
+  SetSessionCookie("cookie2", "value2", "example.com", "/");
+  SetSessionCookie("cookie3", "value3", "example.com", "/");
+
+  EXPECT_THAT(sync_service_->GetAllForUrl(
+                  kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
+                  net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
+              testing::SizeIs(3));
+  WaitForCallback();
+  EXPECT_THAT(
+      recorded_activity(),
+      UnorderedElementsAre(
+          MatchesCookieOp(
+              mojom::CookieAccessDetails::Type::kRead, kDefaultUrlWithPath,
+              kDefaultSiteForCookies,
+              CookieOrLine("cookie1=value1", mojom::CookieOrLine::Tag::kCookie),
+              net::IsInclude()),
+          MatchesCookieOp(
+              mojom::CookieAccessDetails::Type::kRead, kDefaultUrlWithPath,
+              kDefaultSiteForCookies,
+              CookieOrLine("cookie2=value2", mojom::CookieOrLine::Tag::kCookie),
+              net::IsInclude()),
+          MatchesCookieOp(
+              mojom::CookieAccessDetails::Type::kRead, kDefaultUrlWithPath,
+              kDefaultSiteForCookies,
+              CookieOrLine("cookie3=value3", mojom::CookieOrLine::Tag::kCookie),
+              net::IsInclude())));
+  recorded_activity().clear();
+
+  // Modify one of the cookies and do another get.
+  SetSessionCookie("cookie2", "updated-value2", "example.com", "/");
+  EXPECT_THAT(sync_service_->GetAllForUrl(
+                  kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
+                  net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
+              testing::SizeIs(3));
+  WaitForCallback();
+
+  // There should only be an access notification for the modified cookie.
+  EXPECT_THAT(recorded_activity(),
+              UnorderedElementsAre(MatchesCookieOp(
+                  mojom::CookieAccessDetails::Type::kRead, kDefaultUrlWithPath,
+                  kDefaultSiteForCookies,
+                  CookieOrLine("cookie2=updated-value2",
+                               mojom::CookieOrLine::Tag::kCookie),
+                  net::IsInclude())));
+}
+
+TEST_P(RestrictedCookieManagerTest,
+       GetAllForUrlCantSkipAccessNotificationForTooManyCookies) {
+  for (int i = 0; i < 101; i++) {
+    SetSessionCookie(base::StringPrintf("cookie%d", i).c_str(), "value1",
+                     "example.com", "/");
+  }
+
+  // Even with no changes, every iteration reports the same cookie accesses,
+  // because the number of cookies surpases the maximum cookie access cache
+  // size.
+  for (int i = 0; i < 2; i++) {
+    EXPECT_THAT(sync_service_->GetAllForUrl(
+                    kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
+                    net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
+                testing::SizeIs(101));
+    WaitForCallback();
+    EXPECT_THAT(recorded_activity(), testing::SizeIs(101));
+    recorded_activity().clear();
+  }
 }
 
 TEST_P(RestrictedCookieManagerTest, GetCookieStringFromWrongOrigin) {
@@ -832,6 +926,26 @@ TEST_P(RestrictedCookieManagerTest, GetAllAdTagged) {
                               kDefaultOrigin,
                               net::StorageAccessApiStatus::kNone,
                               std::move(options), /*is_ad_tagged=*/false);
+  WaitForCallback();
+
+  EXPECT_THAT(recorded_activity().back().is_ad_tagged, false);
+}
+
+TEST_P(RestrictedCookieManagerTest, SetCookieAdTagged) {
+  service_->OverrideIsolationInfoForTesting(kOtherIsolationInfo);
+  sync_service_->SetCookieFromString(
+      kDefaultUrlWithPath, net::SiteForCookies(), kDefaultOrigin,
+      net::StorageAccessApiStatus::kNone,
+      /*get_version_shared_memory=*/false, /*is_ad_tagged=*/true,
+      /*apply_devtools_overrides=*/false, "cookie-name=cookie-value;path=/");
+  WaitForCallback();
+  EXPECT_THAT(recorded_activity().back().is_ad_tagged, true);
+
+  sync_service_->SetCookieFromString(
+      kDefaultUrlWithPath, net::SiteForCookies(), kDefaultOrigin,
+      net::StorageAccessApiStatus::kNone,
+      /*get_version_shared_memory=*/false, /*is_ad_tagged=*/false,
+      /*apply_devtools_overrides=*/false, "cookie-name=cookie-value;path=/");
   WaitForCallback();
 
   EXPECT_THAT(recorded_activity().back().is_ad_tagged, false);
@@ -1079,11 +1193,12 @@ TEST_P(RestrictedCookieManagerTest, GetAllForUrlPolicyWarnActual) {
 
 TEST_P(RestrictedCookieManagerTest, SetCanonicalCookie) {
   EXPECT_TRUE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+      mojom::RestrictedCanonicalCookieParams::New(
           "new-name", "new-value", "example.com", "/", base::Time(),
-          base::Time(), base::Time(), base::Time(), /*secure=*/true,
+          base::Time(), base::Time(), /*secure=*/true,
           /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
       net::StorageAccessApiStatus::kNone));
 
@@ -1112,21 +1227,23 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookie_WithStorageAccess) {
           /*incognito=*/false)});
 
   EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+      mojom::RestrictedCanonicalCookieParams::New(
           "new-name", "new-value", "example.com", "/", base::Time(),
-          base::Time(), base::Time(), base::Time(), /*secure=*/true,
+          base::Time(), base::Time(), /*secure=*/true,
           /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       kDefaultUrlWithPath, net::SiteForCookies(), kOtherOrigin,
       net::StorageAccessApiStatus::kNone));
 
   // When `storage_access_api_status` is not kNone, the write should succeed.
   EXPECT_TRUE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+      mojom::RestrictedCanonicalCookieParams::New(
           "new-name", "new-value", "example.com", "/", base::Time(),
-          base::Time(), base::Time(), base::Time(), /*secure=*/true,
+          base::Time(), base::Time(), /*secure=*/true,
           /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       kDefaultUrlWithPath, net::SiteForCookies(), kOtherOrigin,
       net::StorageAccessApiStatus::kAccessViaAPI));
 }
@@ -1135,11 +1252,12 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookieHttpOnly) {
   EXPECT_EQ(RestrictedCookieManagerRole() ==
                 mojom::RestrictedCookieManagerRole::NETWORK,
             sync_service_->SetCanonicalCookie(
-                *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+                mojom::RestrictedCanonicalCookieParams::New(
                     "new-name", "new-value", "example.com", "/", base::Time(),
-                    base::Time(), base::Time(), base::Time(), /*secure=*/true,
+                    base::Time(), base::Time(), /*secure=*/true,
                     /*httponly=*/true, net::CookieSameSite::NO_RESTRICTION,
-                    net::COOKIE_PRIORITY_DEFAULT),
+                    net::COOKIE_PRIORITY_DEFAULT,
+                    mojom::RestrictedCookiePartition::UNPARTITIONED),
                 kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
                 net::StorageAccessApiStatus::kNone));
 
@@ -1160,10 +1278,24 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookieHttpOnly) {
 }
 
 TEST_P(RestrictedCookieManagerTest, SetCookieFromString) {
-  EXPECT_TRUE(backend()->SetCookieFromString(
+  auto response = sync_service_->SetCookieFromString(
       kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
-      net::StorageAccessApiStatus::kNone, /*apply_devtools_overrides=*/false,
-      "new-name=new-value;path=/"));
+      net::StorageAccessApiStatus::kNone, /*get_version_shared_memory=*/true,
+      /*is_ad_tagged=*/false,
+      /*apply_devtools_overrides=*/false, "new-name=new-value;path=/");
+  std::optional<mojo::SharedMemoryVersionClient> client;
+  if (GetCookiesOnSetEnabled()) {
+    ASSERT_TRUE(response);
+    EXPECT_NE(response->version, mojom::kInvalidCookieVersion);
+    EXPECT_NE(response->version, mojom::kInitialCookieVersion);
+    EXPECT_EQ(response->cookies, "new-name=new-value");
+    ASSERT_TRUE(response->version_buffer.IsValid());
+    client.emplace(std::move(response->version_buffer));
+    EXPECT_FALSE(client->CommittedWritesIsLessThan(1));
+    EXPECT_TRUE(client->CommittedWritesIsLessThan(2));
+  } else {
+    EXPECT_FALSE(response);
+  }
   auto options = mojom::CookieManagerGetOptions::New();
   options->name = "new-name";
   options->match_type = mojom::CookieMatchType::EQUALS;
@@ -1172,15 +1304,44 @@ TEST_P(RestrictedCookieManagerTest, SetCookieFromString) {
           kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
           net::StorageAccessApiStatus::kNone, std::move(options)),
       ElementsAre(net::MatchesCookieNameValue("new-name", "new-value")));
+
+  // Another call to SetCookieFromString updates the committed writes counter.
+  response = sync_service_->SetCookieFromString(
+      kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
+      net::StorageAccessApiStatus::kNone, /*get_version_shared_memory=*/false,
+      /*is_ad_tagged=*/false,
+      /*apply_devtools_overrides=*/false, "new-name=updated-value;path=/");
+  if (GetCookiesOnSetEnabled()) {
+    EXPECT_EQ(response->cookies, "new-name=updated-value");
+    EXPECT_FALSE(client->CommittedWritesIsLessThan(2));
+    EXPECT_TRUE(client->CommittedWritesIsLessThan(3));
+  }
+  options = mojom::CookieManagerGetOptions::New();
+  options->name = "new-name";
+  options->match_type = mojom::CookieMatchType::EQUALS;
+  EXPECT_THAT(
+      sync_service_->GetAllForUrl(
+          kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
+          net::StorageAccessApiStatus::kNone, std::move(options)),
+      ElementsAre(net::MatchesCookieNameValue("new-name", "updated-value")));
 }
 
 TEST_P(RestrictedCookieManagerTest, SetCookieFromStringCrossOrigin) {
   service_->OverrideIsolationInfoForTesting(kOtherIsolationInfo);
-  EXPECT_TRUE(backend()->SetCookieFromString(
+  auto response = sync_service_->SetCookieFromString(
       kDefaultUrlWithPath, net::SiteForCookies(), kDefaultOrigin,
-      net::StorageAccessApiStatus::kNone,
+      net::StorageAccessApiStatus::kNone, /*get_version_shared_memory=*/false,
+      /*is_ad_tagged=*/false,
       /*apply_devtools_overrides=*/ThirdPartyCookieDisabledByDevtools(),
-      "new-name=new-value;path=/; SameSite=none; Secure"));
+      "new-name=new-value;path=/; SameSite=none; Secure");
+  if (GetCookiesOnSetEnabled() && !ThirdPartyCookieDisabledByDevtools()) {
+    ASSERT_TRUE(response);
+    EXPECT_NE(response->version, mojom::kInvalidCookieVersion);
+    EXPECT_NE(response->version, mojom::kInitialCookieVersion);
+    EXPECT_EQ(response->cookies, "new-name=new-value");
+  } else {
+    EXPECT_FALSE(response);
+  }
   auto options = mojom::CookieManagerGetOptions::New();
   options->name = "new-name";
   options->match_type = mojom::CookieMatchType::EQUALS;
@@ -1199,11 +1360,12 @@ TEST_P(RestrictedCookieManagerTest, SetCookieFromStringCrossOrigin) {
 TEST_P(RestrictedCookieManagerTest, SetCanonicalCookieFromWrongOrigin) {
   ExpectBadMessage();
   EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
-          "new-name", "new-value", "not-example.com", "/", base::Time(),
-          base::Time(), base::Time(), base::Time(), /*secure=*/true,
+      mojom::RestrictedCanonicalCookieParams::New(
+          "new-name", "new-value", "notexample.com", "/", base::Time(),
+          base::Time(), base::Time(), /*secure=*/true,
           /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       kOtherUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
       net::StorageAccessApiStatus::kNone));
   ASSERT_TRUE(received_bad_message());
@@ -1216,11 +1378,12 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookieFromOpaqueOrigin) {
 
   ExpectBadMessage();
   EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
-          "new-name", "new-value", "not-example.com", "/", base::Time(),
-          base::Time(), base::Time(), base::Time(), /*secure=*/true,
+      mojom::RestrictedCanonicalCookieParams::New(
+          "new-name", "new-value", "example.com", "/", base::Time(),
+          base::Time(), base::Time(), /*secure=*/true,
           /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
       net::StorageAccessApiStatus::kNone));
   ASSERT_TRUE(received_bad_message());
@@ -1229,11 +1392,12 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookieFromOpaqueOrigin) {
 TEST_P(RestrictedCookieManagerTest, SetCanonicalCookieWithMismatchingDomain) {
   ExpectBadMessage();
   EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+      mojom::RestrictedCanonicalCookieParams::New(
           "new-name", "new-value", "not-example.com", "/", base::Time(),
-          base::Time(), base::Time(), base::Time(), /*secure=*/true,
+          base::Time(), base::Time(), /*secure=*/true,
           /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
       net::StorageAccessApiStatus::kNone));
   ASSERT_TRUE(received_bad_message());
@@ -1241,10 +1405,12 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookieWithMismatchingDomain) {
 
 TEST_P(RestrictedCookieManagerTest, SetCookieFromStringWrongOrigin) {
   ExpectBadMessage();
-  EXPECT_TRUE(backend()->SetCookieFromString(
+  auto response = sync_service_->SetCookieFromString(
       kOtherUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
-      net::StorageAccessApiStatus::kNone, /*apply_devtools_overrides=*/false,
-      "new-name=new-value;path=/"));
+      net::StorageAccessApiStatus::kNone, /*get_version_shared_memory=*/false,
+      /*is_ad_tagged=*/false,
+      /*apply_devtools_overrides=*/false, "new-name=new-value;path=/");
+  EXPECT_FALSE(response);
   ASSERT_TRUE(received_bad_message());
 }
 
@@ -1253,15 +1419,16 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookiePolicy) {
   {
     // With default settings object, setting a third-party cookie is OK unless
     // devtools overrides.
-    auto cookie = net::CanonicalCookie::CreateForTesting(
-        kDefaultUrl, "A=B; SameSite=none; Secure", base::Time::Now(),
-        std::nullopt /* server_time */,
-        std::nullopt /* cookie_partition_key */);
     EXPECT_NE(
         sync_service_->SetCanonicalCookie(
-            *cookie, kDefaultUrl, net::SiteForCookies(), kDefaultOrigin,
+            mojom::RestrictedCanonicalCookieParams::New(
+                "A", "B", "", "/", base::Time(), base::Time(), base::Time(),
+                /*secure=*/true,
+                /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
+                net::COOKIE_PRIORITY_DEFAULT,
+                mojom::RestrictedCookiePartition::UNPARTITIONED),
+            kDefaultUrl, net::SiteForCookies(), kDefaultOrigin,
             net::StorageAccessApiStatus::kNone,
-            /*cookie_inclusion_status=*/std::nullopt,
             /*apply_devtools_overrides=*/ThirdPartyCookieDisabledByDevtools()),
         ThirdPartyCookieDisabledByDevtools());
   }
@@ -1288,14 +1455,15 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookiePolicy) {
   {
     // Not if third-party cookies are disabled, though.
     cookie_settings_.set_block_third_party_cookies(true);
-    auto cookie = net::CanonicalCookie::CreateForTesting(
-        kDefaultUrl, "A2=B2; SameSite=none; Secure", base::Time::Now(),
-        std::nullopt /* server_time */,
-        std::nullopt /* cookie_partition_key */);
     EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-        *cookie, kDefaultUrl, net::SiteForCookies(), kDefaultOrigin,
+        mojom::RestrictedCanonicalCookieParams::New(
+            "A2", "B2", "", "/", base::Time::Now(), base::Time(), base::Time(),
+            /*secure=*/true,
+            /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
+            net::COOKIE_PRIORITY_DEFAULT,
+            mojom::RestrictedCookiePartition::UNPARTITIONED),
+        kDefaultUrl, net::SiteForCookies(), kDefaultOrigin,
         net::StorageAccessApiStatus::kNone,
-        /*cookie_inclusion_status=*/std::nullopt,
         /*apply_devtools_overrides=*/ThirdPartyCookieDisabledByDevtools()));
   }
 
@@ -1348,11 +1516,14 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookiePolicy) {
 TEST_P(RestrictedCookieManagerTest, SetCanonicalCookiePolicyWarnActual) {
   service_->OverrideIsolationInfoForTesting(kOtherIsolationInfo);
 
-  auto cookie = net::CanonicalCookie::CreateForTesting(
-      kDefaultUrl, "A=B", base::Time::Now(), std::nullopt /* server_time */,
-      std::nullopt /* cookie_partition_key */);
   EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-      *cookie, kDefaultUrl, net::SiteForCookies(), kDefaultOrigin,
+      mojom::RestrictedCanonicalCookieParams::New(
+          "A", "B", "", "/", base::Time::Now(), base::Time(), base::Time(),
+          /*secure=*/false,
+          /*httponly=*/false, net::CookieSameSite::UNSPECIFIED,
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
+      kDefaultUrl, net::SiteForCookies(), kDefaultOrigin,
       net::StorageAccessApiStatus::kNone));
 
   WaitForCallback();
@@ -1365,53 +1536,6 @@ TEST_P(RestrictedCookieManagerTest, SetCanonicalCookiePolicyWarnActual) {
                   net::HasExactlyExclusionReasonsForTesting(
                       {net::CookieInclusionStatus::ExclusionReason::
                            EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX}))));
-}
-
-TEST_P(RestrictedCookieManagerTest, SetCanonicalCookieWithInclusionStatus) {
-  ExpectBadMessage();
-  net::CookieInclusionStatus status_exclude =
-      net::CookieInclusionStatus::MakeFromReasonsForTesting(
-          /*exclusions=*/{net::CookieInclusionStatus::ExclusionReason::
-                              EXCLUDE_USER_PREFERENCES});
-  // In this instance cookie should be OK but due to the status having
-  // an exclusion reason, the result should be false and a BadMessage should
-  // be received.
-  EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
-          "new-name", "new-value", "example.com", "/", base::Time(),
-          base::Time(), base::Time(), base::Time(), /*secure=*/true,
-          /*httponly=*/false, net::CookieSameSite::LAX_MODE,
-          net::COOKIE_PRIORITY_DEFAULT),
-      kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
-      net::StorageAccessApiStatus::kNone, status_exclude));
-  ASSERT_TRUE(received_bad_message());
-
-  // In this instance the cookie should be OK and the status only
-  // has a warning so the result should be true.
-  net::CookieInclusionStatus status_warning =
-      net::CookieInclusionStatus::MakeFromReasonsForTesting(
-          /*exclusions=*/{},
-          /*warnings=*/{net::CookieInclusionStatus::WarningReason::
-                            WARN_ATTRIBUTE_VALUE_EXCEEDS_MAX_SIZE});
-  EXPECT_TRUE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
-          "new-name", "new-value", "example.com", "/", base::Time(),
-          base::Time(), base::Time(), base::Time(), /*secure=*/true,
-          /*httponly=*/false, net::CookieSameSite::LAX_MODE,
-          net::COOKIE_PRIORITY_DEFAULT),
-      kDefaultUrlWithPath, kDefaultSiteForCookies, kDefaultOrigin,
-      net::StorageAccessApiStatus::kNone, status_warning));
-
-  WaitForCallback();
-  EXPECT_THAT(
-      recorded_activity(),
-      ElementsAre(MatchesCookieOp(
-          mojom::CookieAccessDetails::Type::kChange, kDefaultUrlWithPath,
-          kDefaultSiteForCookies,
-          CookieOrLine("new-name=new-value", mojom::CookieOrLine::Tag::kCookie),
-          net::CookieInclusionStatus::MakeFromReasonsForTesting(
-              {}, {net::CookieInclusionStatus::WarningReason::
-                       WARN_ATTRIBUTE_VALUE_EXCEEDS_MAX_SIZE}))));
 }
 
 TEST_P(RestrictedCookieManagerTest, CookiesEnabledFor) {
@@ -1498,28 +1622,27 @@ TEST_P(RestrictedCookieManagerTest, SameSiteCookiesSpecialScheme) {
       chrome_site_for_cookies));
   service_->OverrideOriginForTesting(https_origin);
   EXPECT_TRUE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+      mojom::RestrictedCanonicalCookieParams::New(
           "strict-cookie", "1", "example.com", "/", base::Time(), base::Time(),
-          base::Time(), base::Time(), /*secure=*/false,
+          base::Time(), /*secure=*/false,
           /*httponly=*/false, net::CookieSameSite::STRICT_MODE,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       https_url, chrome_site_for_cookies, chrome_origin,
       net::StorageAccessApiStatus::kNone));
   EXPECT_TRUE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+      mojom::RestrictedCanonicalCookieParams::New(
           "lax-cookie", "1", "example.com", "/", base::Time(), base::Time(),
-          base::Time(), base::Time(), /*secure=*/false,
+          base::Time(), /*secure=*/false,
           /*httponly=*/false, net::CookieSameSite::LAX_MODE,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       https_url, chrome_site_for_cookies, chrome_origin,
       net::StorageAccessApiStatus::kNone));
 
-  auto options = mojom::CookieManagerGetOptions::New();
-  options->name = "";
-  options->match_type = mojom::CookieMatchType::STARTS_WITH;
   EXPECT_THAT(sync_service_->GetAllForUrl(
                   https_url, chrome_site_for_cookies, chrome_origin,
-                  net::StorageAccessApiStatus::kNone, std::move(options)),
+                  net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
               testing::SizeIs(2));
 
   // Test if site_for_cookies is chrome, then SameSite cookies cannot be
@@ -1529,28 +1652,27 @@ TEST_P(RestrictedCookieManagerTest, SameSiteCookiesSpecialScheme) {
       chrome_site_for_cookies));
   service_->OverrideOriginForTesting(http_origin);
   EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+      mojom::RestrictedCanonicalCookieParams::New(
           "strict-cookie", "2", "example.com", "/", base::Time(), base::Time(),
-          base::Time(), base::Time(), /*secure=*/false,
+          base::Time(), /*secure=*/false,
           /*httponly=*/false, net::CookieSameSite::STRICT_MODE,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       http_url, chrome_site_for_cookies, chrome_origin,
       net::StorageAccessApiStatus::kNone));
   EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateUnsafeCookieForTesting(
+      mojom::RestrictedCanonicalCookieParams::New(
           "lax-cookie", "2", "example.com", "/", base::Time(), base::Time(),
-          base::Time(), base::Time(), /*secure=*/false,
+          base::Time(), /*secure=*/false,
           /*httponly=*/false, net::CookieSameSite::LAX_MODE,
-          net::COOKIE_PRIORITY_DEFAULT),
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       http_url, chrome_site_for_cookies, chrome_origin,
       net::StorageAccessApiStatus::kNone));
 
-  options = mojom::CookieManagerGetOptions::New();
-  options->name = "";
-  options->match_type = mojom::CookieMatchType::STARTS_WITH;
   EXPECT_THAT(sync_service_->GetAllForUrl(
                   http_url, chrome_site_for_cookies, chrome_origin,
-                  net::StorageAccessApiStatus::kNone, std::move(options)),
+                  net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
               IsEmpty());
 }
 
@@ -1733,13 +1855,6 @@ TEST_P(RestrictedCookieManagerTest, NoChangeNotificationForNonlegacyCookie) {
 
 // Test Partitioned cookie behavior when feature is enabled.
 TEST_P(RestrictedCookieManagerTest, PartitionedCookies) {
-  // TODO crbug.com/328043119 remove code associated with
-  // kAncestorChainBitEnabledInPartitionedCookies
-  // after it's enabled by default.
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      net::features::kAncestorChainBitEnabledInPartitionedCookies);
-
   const GURL kCookieURL("https://example.com");
   const GURL kTopFrameURL("https://sub.foo.com");
   const net::SiteForCookies kSiteForCookies =
@@ -1752,16 +1867,15 @@ TEST_P(RestrictedCookieManagerTest, PartitionedCookies) {
   sync_service_->SetCookieFromString(
       kCookieURL, kSiteForCookies, kTopFrameOrigin,
       net::StorageAccessApiStatus::kNone,
+      /*get_version_shared_memory=*/false,
+      /*is_ad_tagged=*/false,
+      /*apply_devtools_overrides=*/false,
       "__Host-foo=bar; Secure; SameSite=None; Path=/; Partitioned");
 
   {  // Test request from the same top-level site.
-    auto options = mojom::CookieManagerGetOptions::New();
-    options->name = "";
-    options->match_type = mojom::CookieMatchType::STARTS_WITH;
-
     net::CookieList cookies = sync_service_->GetAllForUrl(
         kCookieURL, kSiteForCookies, kTopFrameOrigin,
-        net::StorageAccessApiStatus::kNone, std::move(options));
+        net::StorageAccessApiStatus::kNone, GetAllCookiesOptions());
     ASSERT_EQ(1u, cookies.size());
     EXPECT_TRUE(cookies[0].IsPartitioned());
     EXPECT_EQ(
@@ -1805,13 +1919,9 @@ TEST_P(RestrictedCookieManagerTest, PartitionedCookies) {
 
     service_->OverrideIsolationInfoForTesting(kOtherIsolationInfo);
 
-    auto options = mojom::CookieManagerGetOptions::New();
-    options->name = "";
-    options->match_type = mojom::CookieMatchType::STARTS_WITH;
-
     net::CookieList cookies = sync_service_->GetAllForUrl(
         kCookieURL, kOtherSiteForCookies, kOtherTopFrameOrigin,
-        net::StorageAccessApiStatus::kNone, std::move(options));
+        net::StorageAccessApiStatus::kNone, GetAllCookiesOptions());
     ASSERT_EQ(0u, cookies.size());
 
     auto listener = CreateCookieChangeListener(
@@ -1845,21 +1955,6 @@ TEST_P(RestrictedCookieManagerTest, PartitionedCookies) {
     second_listener->WaitForChange();
     ASSERT_THAT(listener->observed_changes(), testing::SizeIs(0));
   }
-
-  {  // Test that a cookie cannot be set with a different partition key than
-     // RestrictedCookieManager's.
-    service_->OverrideIsolationInfoForTesting(kIsolationInfo);
-    ExpectBadMessage();
-    EXPECT_FALSE(sync_service_->SetCanonicalCookie(
-        *net::CanonicalCookie::CreateForTesting(
-            kCookieURL,
-            "__Host-foo=bar; Secure; SameSite=None; Path=/; Partitioned",
-            base::Time::Now(), std::nullopt /* server_time */,
-            net::CookiePartitionKey::FromURLForTesting(
-                GURL("https://foo.bar.com"))),
-        kCookieURL, kSiteForCookies, kTopFrameOrigin,
-        net::StorageAccessApiStatus::kNone));
-  }
 }
 
 TEST_P(RestrictedCookieManagerTest, PartitionKeyFromScript) {
@@ -1873,21 +1968,19 @@ TEST_P(RestrictedCookieManagerTest, PartitionKeyFromScript) {
 
   service_->OverrideIsolationInfoForTesting(kIsolationInfo);
   EXPECT_TRUE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateForTesting(
-          kCookieURL,
-          "__Host-foo=bar; Secure; SameSite=None; Path=/; Partitioned",
-          base::Time::Now(), std::nullopt /* server_time */,
-          net::CookiePartitionKey::FromScript()),
+      mojom::RestrictedCanonicalCookieParams::New(
+          "__Host-foo", "bar", "", "/", base::Time(), base::Time(),
+          base::Time(),
+          /*secure=*/true,
+          /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::PARTITIONED),
       kCookieURL, kSiteForCookies, kTopFrameOrigin,
       net::StorageAccessApiStatus::kNone));
 
-  auto options = mojom::CookieManagerGetOptions::New();
-  options->name = "";
-  options->match_type = mojom::CookieMatchType::STARTS_WITH;
-
   net::CookieList cookies = sync_service_->GetAllForUrl(
       kCookieURL, kSiteForCookies, kTopFrameOrigin,
-      net::StorageAccessApiStatus::kNone, std::move(options));
+      net::StorageAccessApiStatus::kNone, GetAllCookiesOptions());
   ASSERT_EQ(1u, cookies.size());
   EXPECT_TRUE(cookies[0].IsPartitioned());
   EXPECT_EQ(cookies[0].PartitionKey().value(),
@@ -1895,14 +1988,11 @@ TEST_P(RestrictedCookieManagerTest, PartitionKeyFromScript) {
   EXPECT_EQ("__Host-foo", cookies[0].Name());
 }
 
-TEST_P(RestrictedCookieManagerTest, PartitionKeyWithNonce) {
-  // TODO crbug.com/328043119 remove code associated with
-  // kAncestorChainBitEnabledInPartitionedCookies
-  // after it's enabled by default.
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      net::features::kAncestorChainBitEnabledInPartitionedCookies);
-
+// Unpartitioned cookies that are set in a context whose partition key is nonced
+// are converted into partitioned cookies with the appropriate partition key.
+// They should not be observable outside of the nonced partition.
+TEST_P(RestrictedCookieManagerTest,
+       PartitionKeyWithNonce_SetUnpartitionedCookie) {
   const GURL kCookieURL("https://example.com");
   const GURL kTopFrameURL("https://foo.com");
   const net::SiteForCookies kSiteForCookies =
@@ -1926,39 +2016,42 @@ TEST_P(RestrictedCookieManagerTest, PartitionKeyWithNonce) {
 
   service_->OverrideIsolationInfoForTesting(kNoncedIsolationInfo);
   EXPECT_TRUE(sync_service_->SetCanonicalCookie(
-      *net::CanonicalCookie::CreateForTesting(
-          kCookieURL, "__Host-foo=bar; Secure; SameSite=None; Path=/;",
-          base::Time::Now(), std::nullopt /* server_time */,
-          net::CookiePartitionKey::FromScript()),
+      mojom::RestrictedCanonicalCookieParams::New(
+          "__Host-structured", "val", "", "/", base::Time(), base::Time(),
+          base::Time(), /*secure=*/true,
+          /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
+          net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::UNPARTITIONED),
       kCookieURL, kSiteForCookies, kTopFrameOrigin,
       net::StorageAccessApiStatus::kNone));
+  EXPECT_EQ(static_cast<bool>(sync_service_->SetCookieFromString(
+                kCookieURL, kSiteForCookies, kTopFrameOrigin,
+                net::StorageAccessApiStatus::kNone,
+                /*get_version_shared_memory=*/false,
+                /*is_ad_tagged=*/false, /*apply_devtools_overrides=*/false,
+                "__Host-via_string=val; Secure; SameSite=None; Path=/")),
+            GetCookiesOnSetEnabled());
 
-  {
-    auto options = mojom::CookieManagerGetOptions::New();
-    options->name = "";
-    options->match_type = mojom::CookieMatchType::STARTS_WITH;
-
-    net::CookieList cookies = sync_service_->GetAllForUrl(
-        kCookieURL, kSiteForCookies, kTopFrameOrigin,
-        net::StorageAccessApiStatus::kNone, std::move(options));
-    ASSERT_EQ(1u, cookies.size());
-    EXPECT_TRUE(cookies[0].IsPartitioned());
-    EXPECT_EQ(cookies[0].PartitionKey().value(), kNoncedPartitionKey);
-    EXPECT_EQ("__Host-foo", cookies[0].Name());
-  }
+  EXPECT_THAT(
+      sync_service_->GetAllForUrl(kCookieURL, kSiteForCookies, kTopFrameOrigin,
+                                  net::StorageAccessApiStatus::kNone,
+                                  GetAllCookiesOptions()),
+      UnorderedElementsAre(
+          AllOf(Property(&net::CanonicalCookie::Name, "__Host-structured"),
+                Property(&net::CanonicalCookie::PartitionKey,
+                         kNoncedPartitionKey)),
+          AllOf(Property(&net::CanonicalCookie::Name, "__Host-via_string"),
+                Property(&net::CanonicalCookie::PartitionKey,
+                         kNoncedPartitionKey))));
 
   {  // Test that an unnonced partition cannot see the cookies or observe
      // changes to them.
     service_->OverrideIsolationInfoForTesting(kUnnoncedIsolationInfo);
 
-    auto options = mojom::CookieManagerGetOptions::New();
-    options->name = "";
-    options->match_type = mojom::CookieMatchType::STARTS_WITH;
-
-    net::CookieList cookies = sync_service_->GetAllForUrl(
-        kCookieURL, kSiteForCookies, kTopFrameOrigin,
-        net::StorageAccessApiStatus::kNone, std::move(options));
-    ASSERT_EQ(0u, cookies.size());
+    ASSERT_THAT(sync_service_->GetAllForUrl(
+                    kCookieURL, kSiteForCookies, kTopFrameOrigin,
+                    net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
+                IsEmpty());
 
     auto listener =
         CreateCookieChangeListener(kCookieURL, kSiteForCookies, kTopFrameOrigin,
@@ -1969,11 +2062,11 @@ TEST_P(RestrictedCookieManagerTest, PartitionKeyWithNonce) {
         CreateCookieChangeListener(kCookieURL, kSiteForCookies, kTopFrameOrigin,
                                    net::StorageAccessApiStatus::kNone);
 
-    // Update partitioned cookie Max-Age: None -> 7200.
+    // Update cookie Max-Age: None -> 7200.
     EXPECT_TRUE(SetCanonicalCookie(
         *net::CanonicalCookie::CreateForTesting(
             kCookieURL,
-            "__Host-foo=bar; Secure; SameSite=None; Path=/; Max-Age=7200",
+            "__Host-structured=; Secure; SameSite=None; Path=/; Max-Age=7200",
             base::Time::Now(), std::nullopt /* server_time */,
             kNoncedPartitionKey),
         "https", false /* can_modify_httponly */));
@@ -1994,26 +2087,25 @@ TEST_P(RestrictedCookieManagerTest, PartitionKeyWithNonce) {
         "https", false /* can_modify_httponly */));
     // Set a partitioned cookie in the unnonced partition.
     EXPECT_TRUE(sync_service_->SetCanonicalCookie(
-        *net::CanonicalCookie::CreateForTesting(
-            kCookieURL,
-            "__Host-bar=baz; Secure; SameSite=None; Path=/; Partitioned;",
-            base::Time::Now(), std::nullopt /* server_time */,
-            net::CookiePartitionKey::FromScript()),
+        mojom::RestrictedCanonicalCookieParams::New(
+            "__Host-bar", "baz", "", "/", base::Time(), base::Time(),
+            base::Time(), /*secure=*/true,
+            /*httponly=*/false, net::CookieSameSite::NO_RESTRICTION,
+            net::COOKIE_PRIORITY_DEFAULT,
+            mojom::RestrictedCookiePartition::PARTITIONED),
         kCookieURL, kSiteForCookies, kTopFrameOrigin,
         net::StorageAccessApiStatus::kNone));
 
     service_->OverrideIsolationInfoForTesting(kNoncedIsolationInfo);
 
-    auto options = mojom::CookieManagerGetOptions::New();
-    options->name = "";
-    options->match_type = mojom::CookieMatchType::STARTS_WITH;
-
-    // Should only be able to see the nonced partitioned cookie only.
-    net::CookieList cookies = sync_service_->GetAllForUrl(
-        kCookieURL, kSiteForCookies, kTopFrameOrigin,
-        net::StorageAccessApiStatus::kNone, std::move(options));
-    ASSERT_EQ(1u, cookies.size());
-    ASSERT_EQ("__Host-foo", cookies[0].Name());
+    // Should be able to see the nonced partitioned cookies only.
+    EXPECT_THAT(
+        sync_service_->GetAllForUrl(
+            kCookieURL, kSiteForCookies, kTopFrameOrigin,
+            net::StorageAccessApiStatus::kNone, GetAllCookiesOptions()),
+        UnorderedElementsAre(
+            Property(&net::CanonicalCookie::Name, "__Host-structured"),
+            Property(&net::CanonicalCookie::Name, "__Host-via_string")));
 
     // Create a listener in the nonced partition.
     auto listener =
@@ -2052,10 +2144,70 @@ TEST_P(RestrictedCookieManagerTest, PartitionKeyWithNonce) {
   }
 }
 
+// Partitioned cookies that are set in a context whose partition key is nonced
+// use the appropriate partition key, regardless of what they were set with.
+TEST_P(RestrictedCookieManagerTest,
+       PartitionKeyWithNonce_SetPartitionedCookie) {
+  const GURL kCookieURL("https://example.com");
+  const GURL kTopFrameURL("https://foo.com");
+  const net::SiteForCookies kSiteForCookies =
+      net::SiteForCookies::FromUrl(kTopFrameURL);
+  const url::Origin kTopFrameOrigin = url::Origin::Create(kTopFrameURL);
+  const base::UnguessableToken kNonce = base::UnguessableToken::Create();
+  const net::IsolationInfo kNoncedIsolationInfo = net::IsolationInfo::Create(
+      net::IsolationInfo::RequestType::kMainFrame, kTopFrameOrigin,
+      kTopFrameOrigin, kSiteForCookies, kNonce);
+
+  const std::optional<net::CookiePartitionKey> kNoncedPartitionKey =
+      net::CookiePartitionKey::FromNetworkIsolationKey(
+          net::NetworkIsolationKey(net::SchemefulSite(kTopFrameURL),
+                                   net::SchemefulSite(kTopFrameURL), kNonce),
+          kNoncedIsolationInfo.site_for_cookies(),
+          net::SchemefulSite(kTopFrameURL),
+          kNoncedIsolationInfo.IsMainFrameRequest());
+  ASSERT_TRUE(kNoncedPartitionKey);
+
+  const net::IsolationInfo kUnnoncedIsolationInfo =
+      net::IsolationInfo::CreateForInternalRequest(kTopFrameOrigin);
+
+  service_->OverrideIsolationInfoForTesting(kNoncedIsolationInfo);
+
+  EXPECT_TRUE(sync_service_->SetCanonicalCookie(
+      mojom::RestrictedCanonicalCookieParams::New(
+          "__Host-structured", "foo", "", "/", base::Time(), base::Time(),
+          base::Time(),
+          /*secure=*/true, /*httponly=*/false,
+          net::CookieSameSite::NO_RESTRICTION, net::COOKIE_PRIORITY_DEFAULT,
+          mojom::RestrictedCookiePartition::PARTITIONED),
+      kCookieURL, kSiteForCookies, kTopFrameOrigin,
+      net::StorageAccessApiStatus::kNone));
+  EXPECT_EQ(
+      static_cast<bool>(sync_service_->SetCookieFromString(
+          kCookieURL, kSiteForCookies, kTopFrameOrigin,
+          net::StorageAccessApiStatus::kNone,
+          /*get_version_shared_memory=*/false,
+          /*is_ad_tagged=*/false, /*apply_devtools_overrides=*/false,
+          "__Host-via_string=bar; Secure; SameSite=None; Path=/; Partitioned")),
+      GetCookiesOnSetEnabled());
+
+  EXPECT_THAT(
+      sync_service_->GetAllForUrl(kCookieURL, kSiteForCookies, kTopFrameOrigin,
+                                  net::StorageAccessApiStatus::kNone,
+                                  GetAllCookiesOptions()),
+      UnorderedElementsAre(
+          AllOf(Property(&net::CanonicalCookie::Name, "__Host-structured"),
+                Property(&net::CanonicalCookie::PartitionKey,
+                         kNoncedPartitionKey)),
+          AllOf(Property(&net::CanonicalCookie::Name, "__Host-via_string"),
+                Property(&net::CanonicalCookie::PartitionKey,
+                         kNoncedPartitionKey))));
+}
+
 INSTANTIATE_TEST_SUITE_P(
     All,
     RestrictedCookieManagerTest,
     testing::Combine(
+        testing::Bool(),
         testing::Values(mojom::RestrictedCookieManagerRole::SCRIPT,
                         mojom::RestrictedCookieManagerRole::NETWORK),
         testing::Values(
@@ -2063,6 +2215,18 @@ INSTANTIATE_TEST_SUITE_P(
             net::CookieSettingOverrides(
                 {net::CookieSettingOverride::kForceDisableThirdPartyCookies,
                  net::CookieSettingOverride::
-                     kForceEnableThirdPartyCookieMitigations}))));
+                     kForceEnableThirdPartyCookieMitigations}))),
+    [](const testing::TestParamInfo<
+        std::tuple<bool,
+                   mojom::RestrictedCookieManagerRole,
+                   net::CookieSettingOverrides>>& info) {
+      const auto& param = info.param;
+      std::stringstream ss;
+      if (std::get<0>(param)) {
+        ss << "GetCookiesOnSet_";
+      }
+      ss << std::get<1>(param) << "_" << std::get<2>(param).ToString();
+      return ss.str();
+    });
 
 }  // namespace network

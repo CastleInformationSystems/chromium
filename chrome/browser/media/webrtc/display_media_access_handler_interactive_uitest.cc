@@ -10,10 +10,11 @@
 #include "chrome/browser/media/webrtc/display_media_access_handler.h"
 #include "chrome/browser/media/webrtc/webrtc_browsertest_base.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/views/frame/browser_frame.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/browser_widget.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -35,8 +36,8 @@ bool FocusWidgetAndWait(content::WebContents* contents) {
   }
 
   return base::test::RunUntil([browser_view]() {
-    browser_view->frame()->Activate();
-    return browser_view->frame()->IsActive();
+    browser_view->browser_widget()->Activate();
+    return browser_view->browser_widget()->IsActive();
   });
 }
 
@@ -86,6 +87,11 @@ class DisplayMediaAccessHandlerInteractiveUITest
   // what's actually going on.
   raw_ptr<content::WebContents, DisableDanglingPtrDetection>
       actual_ui_web_contents_ = nullptr;
+
+  // TODO(https://crbug.com/423465927): Explore a better approach to make the
+  // existing tests run with the prewarm feature enabled.
+  test::ScopedPrewarmFeatureList prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
 };
 
 // Verify that the picker shows up in the correct window when document picture
@@ -97,7 +103,7 @@ IN_PROC_BROWSER_TEST_P(DisplayMediaAccessHandlerInteractiveUITest,
   const bool focus_opener = std::get<0>(GetParam());
   const bool request_from_opener = std::get<1>(GetParam());
 #if BUILDFLAG(IS_LINUX)
-#if BUILDFLAG(IS_OZONE_WAYLAND)
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
   // Wayland doesn't support changing window activation programmatically, so we
   // can't focus the opener.  The pip window will have the focus when it opens.
   // Note that if it doesn't have focus for some reason (i.e., something
@@ -164,7 +170,7 @@ INSTANTIATE_TEST_SUITE_P(DisplayMediaAccessHandlerInteractiveUITest,
 IN_PROC_BROWSER_TEST_F(DisplayMediaAccessHandlerInteractiveUITest,
                        PickerShowsUpEvenIfOpenerIsHidden) {
 #if BUILDFLAG(IS_LINUX)
-#if BUILDFLAG(IS_OZONE_WAYLAND)
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
   // Wayland doesn't support changing window activation programmatically, so we
   // can't re-focus the pip window.
   GTEST_SKIP();

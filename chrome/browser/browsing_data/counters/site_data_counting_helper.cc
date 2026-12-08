@@ -22,14 +22,12 @@
 #include "content/public/common/content_features.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/cookies/cookie_util.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "storage/browser/file_system/file_system_context.h"
 #include "storage/browser/quota/quota_manager.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
-#include "third_party/blink/public/mojom/quota/quota_types.mojom.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -66,21 +64,16 @@ void SiteDataCountingHelper::CountAndDestroySelfWhenFinished() {
 
   storage::QuotaManager* quota_manager = partition->GetQuotaManager();
   if (quota_manager) {
-    // Count storage keys with filesystem, websql, indexeddb, serviceworkers,
+    // Count storage keys with filesystem, indexeddb, serviceworkers,
     // and cachestorage using quota manager.
     auto buckets_callback =
         base::BindRepeating(&SiteDataCountingHelper::GetQuotaBucketsCallback,
                             base::Unretained(this));
-    const blink::mojom::StorageType types[] = {
-        blink::mojom::StorageType::kTemporary,
-        blink::mojom::StorageType::kSyncable};
-    for (auto type : types) {
-      tasks_ += 1;
-      content::GetIOThreadTaskRunner({})->PostTask(
-          FROM_HERE,
-          base::BindOnce(&storage::QuotaManager::GetBucketsModifiedBetween,
-                         quota_manager, type, begin_, end_, buckets_callback));
-    }
+    tasks_ += 1;
+    content::GetIOThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(&storage::QuotaManager::GetBucketsModifiedBetween,
+                       quota_manager, begin_, end_, buckets_callback));
   }
 
   // Count origins with local storage or session storage.
@@ -110,11 +103,11 @@ void SiteDataCountingHelper::CountAndDestroySelfWhenFinished() {
       std::move(cdm_storage_callback), begin_, end_);
 #endif  // BUILDFLAG(ENABLE_LIBRARY_CDMS)
 
-  // Counting site usage data and durable permissions.
+  // Counting site usage data and persistent permissions.
   auto* hcsm = HostContentSettingsMapFactory::GetForProfile(profile_);
   const ContentSettingsType content_settings[] = {
-    ContentSettingsType::DURABLE_STORAGE,
-    ContentSettingsType::APP_BANNER,
+      ContentSettingsType::PERSISTENT_STORAGE,
+      ContentSettingsType::APP_BANNER,
   };
   for (auto type : content_settings) {
     tasks_ += 1;
@@ -122,7 +115,7 @@ void SiteDataCountingHelper::CountAndDestroySelfWhenFinished() {
   }
 
   if (base::FeatureList::IsEnabled(
-          network::features::kCompressionDictionaryTransportBackend)) {
+          network::features::kCompressionDictionaryTransport)) {
     tasks_ += 1;
     partition->GetNetworkContext()->GetSharedDictionaryOriginsBetween(
         begin_, end_,
@@ -215,7 +208,7 @@ void SiteDataCountingHelper::Done(const std::vector<GURL>& origins) {
   DCHECK(tasks_ > 0);
   for (const GURL& origin : origins) {
     if (browsing_data::HasWebScheme(origin))
-      unique_hosts_.insert(origin.host());
+      unique_hosts_.insert(origin.GetHost());
   }
   if (--tasks_ > 0)
     return;

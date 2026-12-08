@@ -4,36 +4,72 @@
 
 #include "chrome/renderer/accessibility/read_anything/read_anything_app_model.h"
 
+#include <algorithm>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
+#include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/threading/platform_thread.h"
-#include "chrome/renderer/accessibility/read_anything/read_anything_node_utils.h"
-#include "chrome/renderer/accessibility/read_anything/read_anything_test_utils.h"
+#include "base/time/time.h"
 #include "chrome/test/base/chrome_render_view_test.h"
+#include "read_anything_app_model.h"
 #include "read_anything_test_utils.h"
 #include "services/strings/grit/services_strings.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_enums.mojom-shared.h"
 #include "ui/accessibility/ax_event.h"
+#include "ui/accessibility/ax_event_intent.h"
 #include "ui/accessibility/ax_node_id_forward.h"
 #include "ui/accessibility/ax_serializable_tree.h"
 #include "ui/accessibility/ax_updates_and_events.h"
 #include "ui/base/l10n/l10n_util.h"
 
 using ::testing::ElementsAre;
+using ::testing::UnorderedElementsAre;
+
+class ReadAnythingAppModelNoInitTest : public ChromeRenderViewTest {
+ public:
+  ReadAnythingAppModelNoInitTest() = default;
+  ReadAnythingAppModelNoInitTest(const ReadAnythingAppModelNoInitTest&) =
+      delete;
+  ReadAnythingAppModelNoInitTest& operator=(
+      const ReadAnythingAppModelNoInitTest&) = delete;
+  ~ReadAnythingAppModelNoInitTest() override = default;
+
+  const ReadAnythingAppModel& model() const { return model_; }
+
+ private:
+  ReadAnythingAppModel model_;
+};
+
+TEST_F(ReadAnythingAppModelNoInitTest, IsDocs_FalseBeforeTreeInitialization) {
+  EXPECT_FALSE(model().IsDocs());
+}
+
+TEST_F(ReadAnythingAppModelNoInitTest, IsReload_FalseBeforeTreeInitialization) {
+  EXPECT_FALSE(model().IsReload());
+}
 
 class ReadAnythingAppModelTest : public ChromeRenderViewTest {
  public:
   ReadAnythingAppModelTest() = default;
-  ~ReadAnythingAppModelTest() override = default;
   ReadAnythingAppModelTest(const ReadAnythingAppModelTest&) = delete;
   ReadAnythingAppModelTest& operator=(const ReadAnythingAppModelTest&) = delete;
+  ~ReadAnythingAppModelTest() override = default;
+
+  const std::string DOCS_URL =
+      "https://docs.google.com/document/d/"
+      "1t6x1PQaQWjE8wb9iyYmFaoK1XAEgsl8G1Hx3rzfpoKA/"
+      "edit?ouid=103677288878638916900&usp=docs_home&ths=true";
 
   void SetUp() override {
     ChromeRenderViewTest::SetUp();
-    model_ = std::make_unique<ReadAnythingAppModel>();
 
     // Create a tree id.
     tree_id_ = ui::AXTreeID::CreateNewAXTreeID();
@@ -42,46 +78,53 @@ class ReadAnythingAppModelTest : public ChromeRenderViewTest {
     std::unique_ptr<ui::AXTreeUpdate> snapshot = test::CreateInitialUpdate();
     test::SetUpdateTreeID(snapshot.get(), tree_id_);
 
-    AccessibilityEventReceived({*snapshot});
+    ApplyAccessibilityUpdates(tree_id_, {*snapshot});
     model().SetActiveTreeId(tree_id_);
     model().Reset({});
   }
 
-  void SetUpWithoutInitialization() {
-    model_ = std::make_unique<ReadAnythingAppModel>();
+  ReadAnythingAppModel& model() { return model_; }
+  const ReadAnythingAppModel& model() const { return model_; }
+
+  bool AreAllPendingUpdatesEmpty() const {
+    return std::ranges::all_of(
+        model().pending_updates_for_testing(), [](const auto& pair) {
+          const auto& updateList = pair.second;
+          return std::ranges::all_of(updateList,
+                                     &ReadAnythingAppModel::Updates::empty);
+        });
   }
 
-  ReadAnythingAppModel& model() { return *model_; }
-  const ReadAnythingAppModel& model() const { return *model_; }
-
-  bool AreAllPendingUpdatesEmpty() {
-    size_t count = 0;
-    for (auto const& [tree_id, updates] :
-         model_->GetPendingUpdatesForTesting()) {
-      count += updates.size();
-    }
-    return count == 0;
-  }
-
-  void AccessibilityEventReceived(const std::vector<ui::AXTreeUpdate>& updates,
-                                  bool speech_playing = false) {
-    AccessibilityEventReceived(updates[0].tree_data.tree_id, updates,
-                               speech_playing);
-  }
-
-  void AccessibilityEventReceived(const ui::AXTreeID& tree_id,
-                                  const std::vector<ui::AXTreeUpdate>& updates,
-                                  bool speech_playing = false) {
+  void ApplyAccessibilityUpdates(const ui::AXTreeID& tree_id,
+                                 const std::vector<ui::AXTreeUpdate>& updates) {
     std::vector<ui::AXEvent> events;
-    model_->AccessibilityEventReceived(
-        tree_id, const_cast<std::vector<ui::AXTreeUpdate>&>(updates), events,
-        speech_playing);
+    model().ApplyAccessibilityUpdates(
+        tree_id, const_cast<std::vector<ui::AXTreeUpdate>&>(updates), events);
   }
 
-  void ProcessDisplayNodes(const std::vector<ui::AXNodeID>& content_node_ids) {
-    model().Reset(content_node_ids);
-    model_->ComputeDisplayNodeIdsForDistilledTree();
+  void QueueAccessibilityUpdates(const ui::AXTreeID& tree_id,
+                                 const std::vector<ui::AXTreeUpdate>& updates) {
+    std::vector<ui::AXEvent> events;
+    model().QueueAccessibilityUpdates(
+        tree_id, const_cast<std::vector<ui::AXTreeUpdate>&>(updates), events);
   }
+
+  std::set<ui::AXNodeID> GetNotIgnoredIds(base::span<const ui::AXNodeID> ids) {
+    std::set<ui::AXNodeID> set;
+    for (auto id : ids) {
+      model().InsertIdIfNotIgnored(id, set);
+    }
+    return set;
+  }
+
+  void ProcessDisplayNodes(std::vector<ui::AXNodeID> content_node_ids) {
+    model().Reset(std::move(content_node_ids));
+    model().ComputeDisplayNodeIdsForDistilledTree();
+  }
+
+  void SetUrlInformationCallback() { ranSetUrlInformationCallback_ = true; }
+
+  bool RanSetUrlInformationCallback() { return ranSetUrlInformationCallback_; }
 
   std::vector<int> SendSimpleUpdateAndGetChildIds() {
     // Set the name of each node to be its id.
@@ -95,21 +138,17 @@ class ReadAnythingAppModelTest : public ChromeRenderViewTest {
       child_ids.push_back(id);
       initial_update.nodes[i] = test::TextNodeWithTextFromId(id);
     }
-    AccessibilityEventReceived({initial_update});
+    ApplyAccessibilityUpdates(tree_id_, {std::move(initial_update)});
     return child_ids;
   }
 
   ui::AXTreeID tree_id_;
 
  private:
-  std::unique_ptr<ReadAnythingAppModel> model_ = nullptr;
+  ReadAnythingAppModel model_;
+  bool ranSetUrlInformationCallback_ = false;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
-
-TEST_F(ReadAnythingAppModelTest, IsDocs_FalseBeforeTreeInitialization) {
-  EXPECT_FALSE(model().IsDocs());
-  SetUpWithoutInitialization();
-  EXPECT_FALSE(model().IsDocs());
-}
 
 TEST_F(ReadAnythingAppModelTest, FontName) {
   EXPECT_NE(model().font_name(), std::string());
@@ -120,29 +159,177 @@ TEST_F(ReadAnythingAppModelTest, FontName) {
 }
 
 TEST_F(ReadAnythingAppModelTest, OnSettingsRestoredFromPrefs) {
-  auto line_spacing = read_anything::mojom::LineSpacing::kDefaultValue;
-  auto letter_spacing = read_anything::mojom::LetterSpacing::kDefaultValue;
+  auto line_spacing = read_anything::mojom::LineSpacing::kLoose;
+  auto letter_spacing = read_anything::mojom::LetterSpacing::kWide;
   std::string font_name = "Roboto";
   double font_size = 3.0;
   bool links_enabled = false;
   bool images_enabled = true;
-  auto color = read_anything::mojom::Colors::kDefaultValue;
-  int color_value = 0;
+  auto color = read_anything::mojom::Colors::kDark;
+  auto line_focus_enabled_mode =
+      read_anything::mojom::LineFocus::kMediumCursorWindow;
 
   model().OnSettingsRestoredFromPrefs(line_spacing, letter_spacing, font_name,
                                       font_size, links_enabled, images_enabled,
-                                      color);
+                                      color, line_focus_enabled_mode, false);
 
-  EXPECT_EQ(static_cast<int>(line_spacing), model().line_spacing());
-  EXPECT_EQ(static_cast<int>(letter_spacing), model().letter_spacing());
+  EXPECT_EQ(line_spacing, model().line_spacing());
+  EXPECT_EQ(letter_spacing, model().letter_spacing());
   EXPECT_EQ(font_name, model().font_name());
   EXPECT_EQ(font_size, model().font_size());
   EXPECT_EQ(links_enabled, model().links_enabled());
   EXPECT_EQ(images_enabled, model().images_enabled());
-  EXPECT_EQ(color_value, model().color_theme());
+  EXPECT_EQ(color, model().color_theme());
+  EXPECT_EQ(line_focus_enabled_mode, model().last_non_disabled_line_focus());
+  EXPECT_FALSE(model().line_focus_enabled());
 }
 
-TEST_F(ReadAnythingAppModelTest, IsNodeIgnoredForReadAnything) {
+TEST_F(ReadAnythingAppModelTest, ResetLineFocusSession_ResetsToStartingValue) {
+  const std::optional<base::TimeTicks> start_time =
+      model().line_focus_session_start_time();
+  const int mouse_distance = model().line_focus_mouse_distance();
+  const int scroll_distance = model().line_focus_scroll_distance();
+  const int keyboard_lines = model().line_focus_keyboard_lines();
+  const int speech_lines = model().line_focus_speech_lines();
+  model().set_line_focus_session_start_time(base::TimeTicks::Now());
+  model().set_line_focus_mouse_distance(mouse_distance + 100);
+  model().set_line_focus_scroll_distance(scroll_distance + 100);
+  model().set_line_focus_keyboard_lines(keyboard_lines + 100);
+  model().set_line_focus_speech_lines(speech_lines + 100);
+
+  model().ResetLineFocusSession();
+
+  ASSERT_EQ(model().line_focus_session_start_time(), start_time);
+  ASSERT_EQ(model().line_focus_mouse_distance(), mouse_distance);
+  ASSERT_EQ(model().line_focus_scroll_distance(), scroll_distance);
+  ASSERT_EQ(model().line_focus_keyboard_lines(), keyboard_lines);
+  ASSERT_EQ(model().line_focus_speech_lines(), speech_lines);
+}
+
+TEST_F(ReadAnythingAppModelTest, SetTreeInfoUrlInformation_RunsCallback) {
+  ui::AXTreeUpdate update;
+  ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  test::SetUpdateTreeID(&update, tree_id);
+  ui::AXNodeData root = test::LinkNode(/* id= */ 1, DOCS_URL);
+  update.root_id = root.id;
+  update.nodes = {std::move(root)};
+  model().SetUrlInformationCallback(
+      base::BindOnce(&ReadAnythingAppModelTest::SetUrlInformationCallback,
+                     base::Unretained(this)));
+  EXPECT_FALSE(RanSetUrlInformationCallback());
+
+  ApplyAccessibilityUpdates(tree_id, {std::move(update)});
+  model().SetActiveTreeId(tree_id);
+
+  EXPECT_TRUE(RanSetUrlInformationCallback());
+}
+
+TEST_F(ReadAnythingAppModelTest, SetTreeInfoUrlInformation_IsDocs) {
+  ui::AXTreeUpdate update;
+  ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  test::SetUpdateTreeID(&update, tree_id);
+  ui::AXNodeData root = test::LinkNode(/* id= */ 1, DOCS_URL);
+  update.root_id = root.id;
+  update.nodes = {std::move(root)};
+
+  ApplyAccessibilityUpdates(tree_id, {std::move(update)});
+  model().SetActiveTreeId(tree_id);
+
+  EXPECT_TRUE(
+      model().tree_infos_for_testing().at(tree_id)->is_url_information_set);
+  EXPECT_TRUE(model().IsDocs());
+}
+
+TEST_F(ReadAnythingAppModelTest, SetTreeInfoUrlInformation_IsNotDocs) {
+  ui::AXTreeUpdate update;
+  ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  test::SetUpdateTreeID(&update, tree_id);
+  ui::AXNodeData root = test::LinkNode(/* id= */ 1, "https://www.google.com");
+  update.root_id = root.id;
+  update.nodes = {std::move(root)};
+
+  ApplyAccessibilityUpdates(tree_id, {std::move(update)});
+  model().SetActiveTreeId(tree_id);
+
+  EXPECT_TRUE(
+      model().tree_infos_for_testing().at(tree_id)->is_url_information_set);
+  EXPECT_FALSE(model().IsDocs());
+}
+
+TEST_F(ReadAnythingAppModelTest,
+       SetTreeInfoUrlInformation_FirstTreeIsNotReload) {
+  ui::AXTreeUpdate update;
+  ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  test::SetUpdateTreeID(&update, tree_id);
+  ui::AXNodeData root = test::LinkNode(/* id= */ 1, "https://www.google.com");
+  update.root_id = root.id;
+  update.nodes = {std::move(root)};
+
+  ApplyAccessibilityUpdates(tree_id, {std::move(update)});
+  model().SetActiveTreeId(tree_id);
+
+  EXPECT_TRUE(
+      model().tree_infos_for_testing().at(tree_id)->is_url_information_set);
+  EXPECT_FALSE(model().IsReload());
+}
+
+TEST_F(ReadAnythingAppModelTest, SetTreeInfoUrlInformation_IsReload) {
+  ui::AXTreeUpdate update1;
+  ui::AXTreeID id_1 = ui::AXTreeID::CreateNewAXTreeID();
+  test::SetUpdateTreeID(&update1, id_1);
+  ui::AXNodeData root1 = test::LinkNode(/* id= */ 1, "https://www.google.com");
+  update1.root_id = root1.id;
+  update1.nodes = {std::move(root1)};
+
+  ui::AXTreeUpdate update2;
+  ui::AXTreeID id_2 = ui::AXTreeID::CreateNewAXTreeID();
+  test::SetUpdateTreeID(&update2, id_2);
+  ui::AXNodeData root2 = test::LinkNode(/* id= */ 5, "https://www.google.com");
+  update2.root_id = root2.id;
+  update2.nodes = {std::move(root2)};
+
+  ApplyAccessibilityUpdates(id_1, {std::move(update1)});
+  model().SetActiveTreeId(id_1);
+  EXPECT_TRUE(
+      model().tree_infos_for_testing().at(id_1)->is_url_information_set);
+  EXPECT_FALSE(model().IsReload());
+
+  ApplyAccessibilityUpdates(id_2, {std::move(update2)});
+  model().SetActiveTreeId(id_2);
+  EXPECT_TRUE(
+      model().tree_infos_for_testing().at(id_2)->is_url_information_set);
+  EXPECT_TRUE(model().IsReload());
+}
+
+TEST_F(ReadAnythingAppModelTest, SetTreeInfoUrlInformation_IsNotReload) {
+  ui::AXTreeUpdate update1;
+  ui::AXTreeID id_1 = ui::AXTreeID::CreateNewAXTreeID();
+  test::SetUpdateTreeID(&update1, id_1);
+  ui::AXNodeData root1 = test::LinkNode(/* id= */ 1, "https://www.google.com");
+  update1.root_id = root1.id;
+  update1.nodes = {std::move(root1)};
+
+  ui::AXTreeUpdate update2;
+  ui::AXTreeID id_2 = ui::AXTreeID::CreateNewAXTreeID();
+  test::SetUpdateTreeID(&update2, id_2);
+  ui::AXNodeData root2 = test::LinkNode(/* id= */ 5, "https://www.youtube.com");
+  update2.root_id = root2.id;
+  update2.nodes = {std::move(root2)};
+
+  ApplyAccessibilityUpdates(id_1, {std::move(update1)});
+  model().SetActiveTreeId(id_1);
+  EXPECT_TRUE(
+      model().tree_infos_for_testing().at(id_1)->is_url_information_set);
+  EXPECT_FALSE(model().IsReload());
+
+  ApplyAccessibilityUpdates(id_2, {std::move(update2)});
+  model().SetActiveTreeId(id_2);
+  EXPECT_TRUE(
+      model().tree_infos_for_testing().at(id_2)->is_url_information_set);
+  EXPECT_FALSE(model().IsReload());
+}
+
+TEST_F(ReadAnythingAppModelTest, InsertIdIfNotIgnored) {
   ui::AXTreeUpdate update;
   test::SetUpdateTreeID(&update, tree_id_);
   ui::AXNodeData static_text_node = test::TextNode(/* id = */ 2);
@@ -154,19 +341,14 @@ TEST_F(ReadAnythingAppModelTest, IsNodeIgnoredForReadAnything) {
   ui::AXNodeData button_node;
   button_node.id = 4;
   button_node.role = ax::mojom::Role::kButton;
-  update.nodes = {static_text_node, combobox_node, button_node};
+  update.nodes = {std::move(static_text_node), std::move(combobox_node),
+                  std::move(button_node)};
 
-  AccessibilityEventReceived({update});
-  EXPECT_EQ(false, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(2),
-                                                      model().is_pdf()));
-  EXPECT_EQ(true, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(3),
-                                                     model().is_pdf()));
-  EXPECT_EQ(true, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(4),
-                                                     model().is_pdf()));
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+  EXPECT_THAT(GetNotIgnoredIds({{2, 3, 4}}), UnorderedElementsAre(2));
 }
 
-TEST_F(ReadAnythingAppModelTest,
-       IsNodeIgnoredForReadAnything_TextFieldsNotIgnored) {
+TEST_F(ReadAnythingAppModelTest, InsertIdIfNotIgnored_TextFieldsNotIgnored) {
   ui::AXTreeUpdate update;
   test::SetUpdateTreeID(&update, tree_id_);
   ui::AXNodeData tree_node;
@@ -180,19 +362,15 @@ TEST_F(ReadAnythingAppModelTest,
   ui::AXNodeData textfield_node;
   textfield_node.id = 4;
   textfield_node.role = ax::mojom::Role::kTextField;
-  update.nodes = {tree_node, textfield_with_combobox_node, textfield_node};
+  update.nodes = {std::move(tree_node), std::move(textfield_with_combobox_node),
+                  std::move(textfield_node)};
 
-  AccessibilityEventReceived({update});
-  EXPECT_EQ(true, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(2),
-                                                     model().is_pdf()));
-  EXPECT_EQ(false, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(3),
-                                                      model().is_pdf()));
-  EXPECT_EQ(false, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(4),
-                                                      model().is_pdf()));
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+  EXPECT_THAT(GetNotIgnoredIds({{2, 3, 4}}), UnorderedElementsAre(3, 4));
 }
 
 TEST_F(ReadAnythingAppModelTest,
-       IsNodeIgnoredForReadAnything_InaccessiblePDFPageNodes) {
+       InsertIdIfNotIgnored_InaccessiblePDFPageNodes) {
   model().set_is_pdf(true);
 
   // PDF OCR output contains kBanner and kContentInfo (each with a static text
@@ -220,100 +398,52 @@ TEST_F(ReadAnythingAppModelTest,
   root.child_ids = {banner_node.id, content_info_node.id};
   root.role = ax::mojom::Role::kPdfRoot;
   update.root_id = root.id;
-  update.nodes = {root, banner_node, static_text_start_node, content_info_node,
-                  static_text_end_node};
+  update.nodes = {std::move(root), std::move(banner_node),
+                  std::move(static_text_start_node),
+                  std::move(content_info_node),
+                  std::move(static_text_end_node)};
 
-  AccessibilityEventReceived({update});
-  EXPECT_EQ(true, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(2),
-                                                     model().is_pdf()));
-  EXPECT_EQ(true, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(3),
-                                                     model().is_pdf()));
-  EXPECT_EQ(false, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(4),
-                                                      model().is_pdf()));
-  EXPECT_EQ(true, a11y::IsNodeIgnoredForReadAnything(model().GetAXNode(5),
-                                                     model().is_pdf()));
-}
-
-TEST_F(ReadAnythingAppModelTest, ModelUpdatesTreeState) {
-  // Set up trees.
-  ui::AXTreeID tree_id_2 = ui::AXTreeID::CreateNewAXTreeID();
-  ui::AXTreeID tree_id_3 = ui::AXTreeID::CreateNewAXTreeID();
-
-  model().AddTree(tree_id_2, std::make_unique<ui::AXSerializableTree>());
-  model().AddTree(tree_id_3, std::make_unique<ui::AXSerializableTree>());
-
-  ASSERT_EQ(3u, model().GetTreesForTesting()->size());
-  ASSERT_TRUE(model().ContainsTree(tree_id_2));
-  ASSERT_TRUE(model().ContainsTree(tree_id_3));
-  ASSERT_TRUE(model().ContainsTree(tree_id_));
-
-  // Remove one tree.
-  model().EraseTreeForTesting(tree_id_2);
-  ASSERT_EQ(2u, model().GetTreesForTesting()->size());
-  ASSERT_TRUE(model().ContainsTree(tree_id_3));
-  ASSERT_FALSE(model().ContainsTree(tree_id_2));
-  ASSERT_TRUE(model().ContainsTree(tree_id_));
-
-  // Remove the second tree.
-  model().EraseTreeForTesting(tree_id_);
-  ASSERT_EQ(1u, model().GetTreesForTesting()->size());
-  ASSERT_TRUE(model().ContainsTree(tree_id_3));
-  ASSERT_FALSE(model().ContainsTree(tree_id_2));
-  ASSERT_FALSE(model().ContainsTree(tree_id_));
-
-  // Remove the last tree.
-  model().EraseTreeForTesting(tree_id_3);
-  ASSERT_EQ(0u, model().GetTreesForTesting()->size());
-  ASSERT_FALSE(model().ContainsTree(tree_id_3));
-  ASSERT_FALSE(model().ContainsTree(tree_id_2));
-  ASSERT_FALSE(model().ContainsTree(tree_id_));
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+  EXPECT_THAT(GetNotIgnoredIds({{2, 3, 4, 5}}), UnorderedElementsAre(4));
 }
 
 TEST_F(ReadAnythingAppModelTest, AddAndRemoveTrees) {
+  // Start with 1 tree (the tree created in SetUp).
+  ASSERT_EQ(1u, model().tree_infos_for_testing().size());
+  ASSERT_TRUE(model().ContainsTree(tree_id_));
+
   // Create two new trees with new tree IDs.
   std::vector<ui::AXTreeID> tree_ids = {ui::AXTreeID::CreateNewAXTreeID(),
                                         ui::AXTreeID::CreateNewAXTreeID()};
-  std::vector<ui::AXTreeUpdate> updates;
-  for (int i = 0; i < 2; i++) {
+  for (size_t i = 0; i < tree_ids.size(); ++i) {
     ui::AXTreeUpdate update;
     test::SetUpdateTreeID(&update, tree_ids[i]);
     ui::AXNodeData node;
     node.id = 1;
-    update.nodes = {node};
     update.root_id = node.id;
-    updates.push_back(update);
+    update.nodes = {std::move(node)};
+    ApplyAccessibilityUpdates(tree_ids[i], {std::move(update)});
+    ASSERT_EQ(i + 2, model().tree_infos_for_testing().size());
+    ASSERT_TRUE(model().ContainsTree(tree_id_));
+    for (size_t j = 0; j <= i; ++j) {
+      ASSERT_TRUE(model().ContainsTree(tree_ids[j]));
+    }
   }
 
-  // Start with 1 tree (the tree created in SetUp).
-  ASSERT_EQ(1u, model().GetTreesForTesting()->size());
-  ASSERT_TRUE(model().ContainsTree(tree_id_));
-
-  // Add the two trees.
-  AccessibilityEventReceived({updates[0]});
-  ASSERT_EQ(2u, model().GetTreesForTesting()->size());
-  ASSERT_TRUE(model().ContainsTree(tree_id_));
-  ASSERT_TRUE(model().ContainsTree(tree_ids[0]));
-  AccessibilityEventReceived({updates[1]});
-  ASSERT_EQ(3u, model().GetTreesForTesting()->size());
-  ASSERT_TRUE(model().ContainsTree(tree_id_));
-  ASSERT_TRUE(model().ContainsTree(tree_ids[0]));
-  ASSERT_TRUE(model().ContainsTree(tree_ids[1]));
-
   // Remove all of the trees.
-  model().EraseTreeForTesting(tree_id_);
-  ASSERT_EQ(2u, model().GetTreesForTesting()->size());
+  model().OnAXTreeDestroyed(tree_id_);
+  ASSERT_EQ(2u, model().tree_infos_for_testing().size());
   ASSERT_TRUE(model().ContainsTree(tree_ids[0]));
   ASSERT_TRUE(model().ContainsTree(tree_ids[1]));
-  model().EraseTreeForTesting(tree_ids[0]);
-  ASSERT_EQ(1u, model().GetTreesForTesting()->size());
+  model().OnAXTreeDestroyed(tree_ids[0]);
+  ASSERT_EQ(1u, model().tree_infos_for_testing().size());
   ASSERT_TRUE(model().ContainsTree(tree_ids[1]));
-  model().EraseTreeForTesting(tree_ids[1]);
-  ASSERT_EQ(0u, model().GetTreesForTesting()->size());
+  model().OnAXTreeDestroyed(tree_ids[1]);
+  ASSERT_EQ(0u, model().tree_infos_for_testing().size());
 }
 
-TEST_F(ReadAnythingAppModelTest,
-       DistillationInProgress_TreeUpdateReceivedOnInactiveTree) {
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+TEST_F(ReadAnythingAppModelTest, ApplyAccessibilityUpdates_OnInactiveTree) {
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
 
   // Create a new tree.
   ui::AXTreeID tree_id_2 = ui::AXTreeID::CreateNewAXTreeID();
@@ -322,130 +452,96 @@ TEST_F(ReadAnythingAppModelTest,
   ui::AXNodeData node;
   node.id = 1;
   update_2.root_id = node.id;
-  update_2.nodes = {node};
+  update_2.nodes = {std::move(node)};
 
   // Updates on inactive trees are processed immediately and are not marked as
   // pending.
-  AccessibilityEventReceived({update_2});
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  ApplyAccessibilityUpdates(tree_id_2, {std::move(update_2)});
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
 }
 
 TEST_F(ReadAnythingAppModelTest,
        AddPendingUpdatesAfterUnserializingOnSameTree_DoesNotCrash) {
   std::vector<int> child_ids = SendSimpleUpdateAndGetChildIds();
-  std::vector<ui::AXTreeUpdate> updates =
+  ReadAnythingAppModel::Updates updates =
       test::CreateSimpleUpdateList(child_ids, tree_id_);
 
   // Send update 0, which starts distillation.
-  AccessibilityEventReceived({updates[0]});
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  ApplyAccessibilityUpdates(tree_id_, {std::move(updates[0])});
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
   ASSERT_TRUE(AreAllPendingUpdatesEmpty());
 
-  // Send update 1. Since distillation is in progress, this will not be
-  // unserialized yet.
-  model().set_distillation_in_progress(true);
-  AccessibilityEventReceived({updates[1]});
-  EXPECT_EQ(1u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  // Queue update 1. This will not be unserialized yet.
+  QueueAccessibilityUpdates(tree_id_, {std::move(updates[1])});
+  EXPECT_EQ(1u, model().pending_updates_for_testing().at(tree_id_).size());
 
   // Ensure that there are no crashes after an accessibility event is received
   // immediately after unserializing.
   model().UnserializePendingUpdates(tree_id_);
-  model().set_distillation_in_progress(true);
-  AccessibilityEventReceived({updates[2]});
-  EXPECT_EQ(1u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  QueueAccessibilityUpdates(tree_id_, {std::move(updates[2])});
+  EXPECT_EQ(1u, model().pending_updates_for_testing().at(tree_id_).size());
   ASSERT_FALSE(AreAllPendingUpdatesEmpty());
 }
 
 TEST_F(ReadAnythingAppModelTest, OnTreeErased_ClearsPendingUpdates) {
   std::vector<int> child_ids = SendSimpleUpdateAndGetChildIds();
-  std::vector<ui::AXTreeUpdate> updates =
+  ReadAnythingAppModel::Updates updates =
       test::CreateSimpleUpdateList(child_ids, tree_id_);
 
   // Send update 0, which starts distillation.
-  AccessibilityEventReceived({updates[0]});
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  ApplyAccessibilityUpdates(tree_id_, {std::move(updates[0])});
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
   ASSERT_TRUE(AreAllPendingUpdatesEmpty());
 
-  // Send update 1. Since distillation is in progress, this will not be
-  // unserialized yet.
-  model().set_distillation_in_progress(true);
-  AccessibilityEventReceived({updates[1]});
-  EXPECT_EQ(1u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  // Queue update 1. This will not be unserialized yet.
+  QueueAccessibilityUpdates(tree_id_, {std::move(updates[1])});
+  EXPECT_EQ(1u, model().pending_updates_for_testing().at(tree_id_).size());
 
   // Destroy the tree.
-  model().EraseTreeForTesting(tree_id_);
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  model().OnAXTreeDestroyed(tree_id_);
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
 }
 
 TEST_F(ReadAnythingAppModelTest,
-       DistillationInProgress_TreeUpdateReceivedOnActiveTree) {
+       QueueAccessibilityUpdates_UnserializesUpdates) {
   std::vector<int> child_ids = SendSimpleUpdateAndGetChildIds();
-  std::vector<ui::AXTreeUpdate> updates =
+  ReadAnythingAppModel::Updates updates =
       test::CreateSimpleUpdateList(child_ids, tree_id_);
 
   // Send update 0, which starts distillation.
-  AccessibilityEventReceived({updates[0]});
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  ApplyAccessibilityUpdates(tree_id_, {std::move(updates[0])});
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
   ASSERT_TRUE(AreAllPendingUpdatesEmpty());
 
-  // Send update 1. Since distillation is in progress, this will not be
-  // unserialized yet.
-  model().set_distillation_in_progress(true);
-  AccessibilityEventReceived({updates[1]});
-  EXPECT_EQ(1u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  // Queue update 1. This will not be unserialized yet.
+  QueueAccessibilityUpdates(tree_id_, {std::move(updates[1])});
+  EXPECT_EQ(1u, model().pending_updates_for_testing().at(tree_id_).size());
 
-  // Send update 2. This is still not unserialized yet.
-  AccessibilityEventReceived({updates[2]});
-  EXPECT_EQ(2u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  // Queue update 2. This is still not unserialized yet.
+  QueueAccessibilityUpdates(tree_id_, {std::move(updates[2])});
+  EXPECT_EQ(2u, model().pending_updates_for_testing().at(tree_id_).size());
 
   // Complete distillation which unserializes the pending updates and distills
   // them.
   model().UnserializePendingUpdates(tree_id_);
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
-  ASSERT_TRUE(AreAllPendingUpdatesEmpty());
-}
-
-TEST_F(ReadAnythingAppModelTest, SpeechPlaying_TreeUpdateReceivedOnActiveTree) {
-  std::vector<int> child_ids = SendSimpleUpdateAndGetChildIds();
-  std::vector<ui::AXTreeUpdate> updates =
-      test::CreateSimpleUpdateList(child_ids, tree_id_);
-
-  // Send update 0, which starts distillation.
-  AccessibilityEventReceived({updates[0]});
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
-  ASSERT_TRUE(AreAllPendingUpdatesEmpty());
-
-  // Send update 1. Since speech is in progress, this will not be
-  // unserialized yet.
-  AccessibilityEventReceived({updates[1]}, /*speech_playing=*/true);
-  EXPECT_EQ(1u, model().GetPendingUpdatesForTesting()[tree_id_].size());
-
-  // Send update 2. This is still not unserialized yet.
-  AccessibilityEventReceived({updates[2]}, /*speech_playing=*/true);
-  EXPECT_EQ(2u, model().GetPendingUpdatesForTesting()[tree_id_].size());
-
-  // Complete distillation which unserializes the pending updates and distills
-  // them.
-  model().UnserializePendingUpdates(tree_id_);
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
   ASSERT_TRUE(AreAllPendingUpdatesEmpty());
 }
 
 TEST_F(ReadAnythingAppModelTest, ClearPendingUpdates_DeletesPendingUpdates) {
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
 
   // Create a couple of updates which add additional nodes to the tree.
   std::vector<int> child_ids = {2, 3, 4};
-  std::vector<ui::AXTreeUpdate> updates =
+  ReadAnythingAppModel::Updates updates =
       test::CreateSimpleUpdateList(child_ids, tree_id_);
 
-  AccessibilityEventReceived({updates[0]});
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
-  model().set_distillation_in_progress(true);
-  AccessibilityEventReceived({updates[1]});
-  EXPECT_EQ(1u, model().GetPendingUpdatesForTesting()[tree_id_].size());
-  AccessibilityEventReceived({updates[2]});
-  EXPECT_EQ(2u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  ApplyAccessibilityUpdates(tree_id_, {std::move(updates[0])});
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
+  QueueAccessibilityUpdates(tree_id_, {std::move(updates[1])});
+  EXPECT_EQ(1u, model().pending_updates_for_testing().at(tree_id_).size());
+  QueueAccessibilityUpdates(tree_id_, {std::move(updates[2])});
+  EXPECT_EQ(2u, model().pending_updates_for_testing().at(tree_id_).size());
 
   // Clearing the pending updates correctly deletes the pending updates.
   model().ClearPendingUpdates();
@@ -453,27 +549,37 @@ TEST_F(ReadAnythingAppModelTest, ClearPendingUpdates_DeletesPendingUpdates) {
 }
 
 TEST_F(ReadAnythingAppModelTest, ChangeActiveTreeWithPendingUpdates_UnknownID) {
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
   ASSERT_TRUE(AreAllPendingUpdatesEmpty());
 
   // Create a couple of updates which add additional nodes to the tree.
   std::vector<int> child_ids = {2, 3, 4};
-  std::vector<ui::AXTreeUpdate> updates =
+  ReadAnythingAppModel::Updates updates =
       test::CreateSimpleUpdateList(child_ids, tree_id_);
+  const size_t num_pending_updates = updates.size();
 
   // Create an update which has no tree id.
   ui::AXTreeUpdate update;
   ui::AXNodeData node = test::GenericContainerNode(/* id= */ 1);
-  update.nodes = {node};
-  updates.push_back(update);
+  update.nodes = {std::move(node)};
+  updates.push_back(std::move(update));
 
-  // Add the three updates.
-  AccessibilityEventReceived({updates[0]});
-  EXPECT_EQ(0u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  // Add the updates.
+  ApplyAccessibilityUpdates(tree_id_, {std::move(updates[0])});
+  updates.erase(updates.begin());
+  EXPECT_FALSE(model().pending_updates_for_testing().contains(tree_id_));
   ASSERT_TRUE(AreAllPendingUpdatesEmpty());
-  model().set_distillation_in_progress(true);
-  AccessibilityEventReceived(tree_id_, {updates[1], updates[2]});
-  EXPECT_EQ(2u, model().GetPendingUpdatesForTesting()[tree_id_].size());
+  QueueAccessibilityUpdates(tree_id_, std::move(updates));
+
+  size_t actual_pending_updates = 0;
+  std::vector<ReadAnythingAppModel::Updates> pending_updates_for_testing =
+      model().pending_updates_for_testing().at(tree_id_);
+  // Get the sum of the size of all the updates in the list.
+  for (ReadAnythingAppModel::Updates& pending_update :
+       pending_updates_for_testing) {
+    actual_pending_updates += pending_update.size();
+  }
+  EXPECT_EQ(num_pending_updates, actual_pending_updates);
 
   // Switch to a new active tree. Should not crash.
   model().SetActiveTreeId(ui::AXTreeIDUnknown());
@@ -491,18 +597,18 @@ TEST_F(ReadAnythingAppModelTest, DisplayNodeIdsContains_ContentNodes) {
   ui::AXNodeData parent_node;
   parent_node.id = 4;
   parent_node.child_ids = {node1.id, node2.id};
-  update.nodes = {parent_node, node1, node2};
+  update.nodes = {std::move(parent_node), std::move(node1), std::move(node2)};
 
   // This update changes the structure of the tree. When the controller receives
   // it in AccessibilityEventReceived, it will re-distill the tree.
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   ProcessDisplayNodes({3, 4});
-  EXPECT_TRUE(base::Contains(model().display_node_ids(), 1));
-  EXPECT_FALSE(base::Contains(model().display_node_ids(), 2));
-  EXPECT_TRUE(base::Contains(model().display_node_ids(), 3));
-  EXPECT_TRUE(base::Contains(model().display_node_ids(), 4));
-  EXPECT_TRUE(base::Contains(model().display_node_ids(), 5));
-  EXPECT_TRUE(base::Contains(model().display_node_ids(), 6));
+  EXPECT_TRUE(model().display_node_ids().contains(1));
+  EXPECT_FALSE(model().display_node_ids().contains(2));
+  EXPECT_TRUE(model().display_node_ids().contains(3));
+  EXPECT_TRUE(model().display_node_ids().contains(4));
+  EXPECT_TRUE(model().display_node_ids().contains(5));
+  EXPECT_TRUE(model().display_node_ids().contains(6));
 }
 
 TEST_F(ReadAnythingAppModelTest,
@@ -515,12 +621,12 @@ TEST_F(ReadAnythingAppModelTest,
   update.nodes[1].AddState(ax::mojom::State::kInvisible);
   update.nodes[2].id = 4;
   update.nodes[2].AddState(ax::mojom::State::kIgnored);
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   ProcessDisplayNodes({2, 3, 4});
-  EXPECT_TRUE(base::Contains(model().display_node_ids(), 1));
-  EXPECT_TRUE(base::Contains(model().display_node_ids(), 2));
-  EXPECT_FALSE(base::Contains(model().display_node_ids(), 3));
-  EXPECT_FALSE(base::Contains(model().display_node_ids(), 4));
+  EXPECT_TRUE(model().display_node_ids().contains(1));
+  EXPECT_TRUE(model().display_node_ids().contains(2));
+  EXPECT_FALSE(model().display_node_ids().contains(3));
+  EXPECT_FALSE(model().display_node_ids().contains(4));
 }
 
 TEST_F(ReadAnythingAppModelTest,
@@ -536,7 +642,7 @@ TEST_F(ReadAnythingAppModelTest,
   update.nodes[1].role = ax::mojom::Role::kHeading;
   update.nodes[2].id = 4;
   update.nodes[2].role = ax::mojom::Role::kHeading;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {update});
   ProcessDisplayNodes({2, 3, 4});
   EXPECT_TRUE(model().display_node_ids().empty());
 
@@ -548,7 +654,7 @@ TEST_F(ReadAnythingAppModelTest,
   update.nodes[1].role = ax::mojom::Role::kHeading;
   update.nodes[1].child_ids = {3};
   update.nodes[2] = test::TextNode(/* id= */ 3);
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {update});
   ProcessDisplayNodes({3});
   EXPECT_TRUE(model().display_node_ids().empty());
 
@@ -563,7 +669,7 @@ TEST_F(ReadAnythingAppModelTest,
   update.nodes[2].child_ids = {4};
   update.nodes[3].id = 4;
   update.nodes[3].role = ax::mojom::Role::kInlineTextBox;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   ProcessDisplayNodes({4});
   EXPECT_TRUE(model().display_node_ids().empty());
 }
@@ -578,12 +684,12 @@ TEST_F(ReadAnythingAppModelTest,
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = false;
 
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
-  EXPECT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  EXPECT_TRUE(base::Contains(model().selection_node_ids(), 2));
-  EXPECT_TRUE(base::Contains(model().selection_node_ids(), 3));
-  EXPECT_TRUE(base::Contains(model().selection_node_ids(), 4));
+  EXPECT_TRUE(model().selection_node_ids().contains(1));
+  EXPECT_TRUE(model().selection_node_ids().contains(2));
+  EXPECT_TRUE(model().selection_node_ids().contains(3));
+  EXPECT_TRUE(model().selection_node_ids().contains(4));
 }
 
 TEST_F(ReadAnythingAppModelTest,
@@ -595,12 +701,12 @@ TEST_F(ReadAnythingAppModelTest,
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = true;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
-  EXPECT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  EXPECT_TRUE(base::Contains(model().selection_node_ids(), 2));
-  EXPECT_TRUE(base::Contains(model().selection_node_ids(), 3));
-  EXPECT_TRUE(base::Contains(model().selection_node_ids(), 4));
+  EXPECT_TRUE(model().selection_node_ids().contains(1));
+  EXPECT_TRUE(model().selection_node_ids().contains(2));
+  EXPECT_TRUE(model().selection_node_ids().contains(3));
+  EXPECT_TRUE(model().selection_node_ids().contains(4));
 }
 
 TEST_F(ReadAnythingAppModelTest,
@@ -619,12 +725,12 @@ TEST_F(ReadAnythingAppModelTest,
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = false;
 
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
-  EXPECT_FALSE(base::Contains(model().display_node_ids(), 1));
-  EXPECT_FALSE(base::Contains(model().selection_node_ids(), 2));
-  EXPECT_FALSE(base::Contains(model().selection_node_ids(), 3));
-  EXPECT_FALSE(base::Contains(model().selection_node_ids(), 4));
+  EXPECT_FALSE(model().display_node_ids().contains(1));
+  EXPECT_FALSE(model().selection_node_ids().contains(2));
+  EXPECT_FALSE(model().selection_node_ids().contains(3));
+  EXPECT_FALSE(model().selection_node_ids().contains(4));
 }
 
 TEST_F(ReadAnythingAppModelTest, Reset_ResetsState) {
@@ -640,42 +746,42 @@ TEST_F(ReadAnythingAppModelTest, Reset_ResetsState) {
   ui::AXNodeData root;
   root.id = 4;
   root.child_ids = {node1.id, node2.id};
-  update.nodes = {root, node1, node2};
+  update.nodes = {std::move(root), std::move(node1), std::move(node2)};
 
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   ProcessDisplayNodes({3, 4});
-  model().set_distillation_in_progress(true);
+  model().set_screen2x_distiller_running(true);
 
   // Assert initial state before model().Resetting.
-  ASSERT_TRUE(model().distillation_in_progress());
+  ASSERT_TRUE(model().screen2x_distiller_running());
 
-  ASSERT_TRUE(base::Contains(model().display_node_ids(), 1));
-  ASSERT_TRUE(base::Contains(model().display_node_ids(), 3));
-  ASSERT_TRUE(base::Contains(model().display_node_ids(), 4));
-  ASSERT_TRUE(base::Contains(model().display_node_ids(), 5));
-  ASSERT_TRUE(base::Contains(model().display_node_ids(), 6));
+  ASSERT_TRUE(model().display_node_ids().contains(1));
+  ASSERT_TRUE(model().display_node_ids().contains(3));
+  ASSERT_TRUE(model().display_node_ids().contains(4));
+  ASSERT_TRUE(model().display_node_ids().contains(5));
+  ASSERT_TRUE(model().display_node_ids().contains(6));
 
   model().Reset({1, 2});
 
   // Assert model().Reset state.
-  ASSERT_FALSE(model().distillation_in_progress());
+  ASSERT_FALSE(model().screen2x_distiller_running());
 
-  ASSERT_TRUE(base::Contains(model().content_node_ids(), 1));
-  ASSERT_TRUE(base::Contains(model().content_node_ids(), 2));
+  ASSERT_TRUE(std::ranges::contains(model().content_node_ids(), 1));
+  ASSERT_TRUE(std::ranges::contains(model().content_node_ids(), 2));
 
-  ASSERT_FALSE(base::Contains(model().display_node_ids(), 1));
-  ASSERT_FALSE(base::Contains(model().display_node_ids(), 3));
-  ASSERT_FALSE(base::Contains(model().display_node_ids(), 4));
-  ASSERT_FALSE(base::Contains(model().display_node_ids(), 5));
-  ASSERT_FALSE(base::Contains(model().display_node_ids(), 6));
+  ASSERT_FALSE(model().display_node_ids().contains(1));
+  ASSERT_FALSE(model().display_node_ids().contains(3));
+  ASSERT_FALSE(model().display_node_ids().contains(4));
+  ASSERT_FALSE(model().display_node_ids().contains(5));
+  ASSERT_FALSE(model().display_node_ids().contains(6));
 
   // Calling model().Reset with different content nodes updates the content
   // nodes.
   model().Reset({5, 4});
-  ASSERT_FALSE(base::Contains(model().content_node_ids(), 1));
-  ASSERT_FALSE(base::Contains(model().content_node_ids(), 2));
-  ASSERT_TRUE(base::Contains(model().content_node_ids(), 5));
-  ASSERT_TRUE(base::Contains(model().content_node_ids(), 4));
+  ASSERT_FALSE(std::ranges::contains(model().content_node_ids(), 1));
+  ASSERT_FALSE(std::ranges::contains(model().content_node_ids(), 2));
+  ASSERT_TRUE(std::ranges::contains(model().content_node_ids(), 5));
+  ASSERT_TRUE(std::ranges::contains(model().content_node_ids(), 4));
 }
 
 TEST_F(ReadAnythingAppModelTest, Reset_ResetsSelectionState) {
@@ -687,13 +793,13 @@ TEST_F(ReadAnythingAppModelTest, Reset_ResetsSelectionState) {
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = true;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
 
   // Assert initial selection state.
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 2));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 3));
+  ASSERT_TRUE(model().selection_node_ids().contains(1));
+  ASSERT_TRUE(model().selection_node_ids().contains(2));
+  ASSERT_TRUE(model().selection_node_ids().contains(3));
 
   ASSERT_TRUE(model().has_selection());
 
@@ -706,9 +812,9 @@ TEST_F(ReadAnythingAppModelTest, Reset_ResetsSelectionState) {
   model().Reset({1, 2});
 
   // Assert model().Reset selection state.
-  ASSERT_FALSE(base::Contains(model().selection_node_ids(), 1));
-  ASSERT_FALSE(base::Contains(model().selection_node_ids(), 2));
-  ASSERT_FALSE(base::Contains(model().selection_node_ids(), 3));
+  ASSERT_FALSE(model().selection_node_ids().contains(1));
+  ASSERT_FALSE(model().selection_node_ids().contains(2));
+  ASSERT_FALSE(model().selection_node_ids().contains(3));
 
   ASSERT_FALSE(model().has_selection());
 
@@ -728,16 +834,16 @@ TEST_F(ReadAnythingAppModelTest, PostProcessSelection_SelectionStateCorrect) {
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
-  model().set_requires_post_process_selection(true);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+  ASSERT_TRUE(model().requires_post_process_selection());
   model().PostProcessSelection();
 
   ASSERT_FALSE(model().requires_post_process_selection());
   ASSERT_TRUE(model().has_selection());
 
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 2));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 3));
+  ASSERT_TRUE(model().selection_node_ids().contains(1));
+  ASSERT_TRUE(model().selection_node_ids().contains(2));
+  ASSERT_TRUE(model().selection_node_ids().contains(3));
 
   ASSERT_EQ(model().start_offset(), 0);
   ASSERT_EQ(model().end_offset(), 0);
@@ -746,7 +852,8 @@ TEST_F(ReadAnythingAppModelTest, PostProcessSelection_SelectionStateCorrect) {
   ASSERT_EQ(model().end_node_id(), 3);
 }
 
-TEST_F(ReadAnythingAppModelTest, PostProcessSelectionFromAction_DoesNotDraw) {
+TEST_F(ReadAnythingAppModelTest,
+       PostProcessSelectionFromReadingMode_DoesNotDraw) {
   // Initial state.
   ui::AXTreeUpdate update;
   test::SetUpdateTreeID(&update, tree_id_);
@@ -755,9 +862,9 @@ TEST_F(ReadAnythingAppModelTest, PostProcessSelectionFromAction_DoesNotDraw) {
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   ProcessDisplayNodes({2, 3});
-  model().set_selection_from_action(true);
+  model().increment_selections_from_reading_mode();
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -773,8 +880,7 @@ TEST_F(
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 5;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -789,8 +895,7 @@ TEST_F(ReadAnythingAppModelTest,
   update.tree_data.sel_anchor_offset = 5;
   update.tree_data.sel_focus_offset = 5;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -805,8 +910,7 @@ TEST_F(ReadAnythingAppModelTest,
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 5;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
 
   ASSERT_TRUE(model().PostProcessSelection());
 }
@@ -822,8 +926,7 @@ TEST_F(
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -840,8 +943,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 0;
   update1.tree_data.sel_focus_offset = 5;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Empty selection inside display nodes.
@@ -852,8 +954,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 2;
   update2.tree_data.sel_focus_offset = 2;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -870,8 +971,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 0;
   update1.tree_data.sel_focus_offset = 0;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Different empty selection inside display nodes.
@@ -882,8 +982,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 2;
   update2.tree_data.sel_focus_offset = 2;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -900,8 +999,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 2;
   update1.tree_data.sel_focus_offset = 2;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Non-empty selection inside display nodes.
@@ -912,8 +1010,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 0;
   update2.tree_data.sel_focus_offset = 5;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -930,8 +1027,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 2;
   update1.tree_data.sel_focus_offset = 6;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Different non-empty selection inside display nodes.
@@ -942,8 +1038,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 0;
   update2.tree_data.sel_focus_offset = 5;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -960,8 +1055,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 0;
   update1.tree_data.sel_focus_offset = 5;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Empty selection outside display nodes.
@@ -972,8 +1066,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 2;
   update2.tree_data.sel_focus_offset = 2;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_TRUE(model().PostProcessSelection());
 }
@@ -990,8 +1083,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 0;
   update1.tree_data.sel_focus_offset = 0;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Different empty selection outside display nodes.
@@ -1002,8 +1094,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 2;
   update2.tree_data.sel_focus_offset = 2;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -1020,8 +1111,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 2;
   update1.tree_data.sel_focus_offset = 2;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Non-empty selection outside display nodes.
@@ -1032,8 +1122,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 0;
   update2.tree_data.sel_focus_offset = 5;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_TRUE(model().PostProcessSelection());
 }
@@ -1050,8 +1139,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 2;
   update1.tree_data.sel_focus_offset = 6;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Different non-empty selection outside display nodes.
@@ -1062,8 +1150,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 0;
   update2.tree_data.sel_focus_offset = 5;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_TRUE(model().PostProcessSelection());
 }
@@ -1080,8 +1167,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 0;
   update1.tree_data.sel_focus_offset = 5;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Empty selection inside display nodes.
@@ -1092,8 +1178,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 2;
   update2.tree_data.sel_focus_offset = 2;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_TRUE(model().PostProcessSelection());
 }
@@ -1110,8 +1195,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 0;
   update1.tree_data.sel_focus_offset = 0;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Empty selection inside display nodes.
@@ -1122,8 +1206,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 2;
   update2.tree_data.sel_focus_offset = 2;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -1140,8 +1223,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 2;
   update1.tree_data.sel_focus_offset = 2;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Non-empty selection inside display nodes.
@@ -1152,8 +1234,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 0;
   update2.tree_data.sel_focus_offset = 5;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -1170,8 +1251,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 2;
   update1.tree_data.sel_focus_offset = 6;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Non-empty selection inside display nodes.
@@ -1182,8 +1262,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 0;
   update2.tree_data.sel_focus_offset = 5;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_TRUE(model().PostProcessSelection());
 }
@@ -1200,8 +1279,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 0;
   update1.tree_data.sel_focus_offset = 5;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Empty selection outside display nodes.
@@ -1212,8 +1290,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 2;
   update2.tree_data.sel_focus_offset = 2;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -1230,8 +1307,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 0;
   update1.tree_data.sel_focus_offset = 0;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Empty selection outside display nodes.
@@ -1242,8 +1318,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 2;
   update2.tree_data.sel_focus_offset = 2;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_FALSE(model().PostProcessSelection());
 }
@@ -1260,8 +1335,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 2;
   update1.tree_data.sel_focus_offset = 2;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Non-empty selection outside display nodes.
@@ -1272,8 +1346,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 0;
   update2.tree_data.sel_focus_offset = 5;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_TRUE(model().PostProcessSelection());
 }
@@ -1290,8 +1363,7 @@ TEST_F(ReadAnythingAppModelTest,
   update1.tree_data.sel_anchor_offset = 2;
   update1.tree_data.sel_focus_offset = 6;
   update1.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update1});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
   model().PostProcessSelection();
 
   // Non-empty selection outside display nodes.
@@ -1302,8 +1374,7 @@ TEST_F(ReadAnythingAppModelTest,
   update2.tree_data.sel_anchor_offset = 0;
   update2.tree_data.sel_focus_offset = 5;
   update2.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update2});
-  model().set_selection_from_action(false);
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
 
   ASSERT_TRUE(model().PostProcessSelection());
 }
@@ -1325,21 +1396,21 @@ TEST_F(ReadAnythingAppModelTest,
                            generic_container_node.id};
   generic_container_node.child_ids = {static_text_child_node1.id,
                                       static_text_child_node2.id};
-  update.nodes = {parent_node,
-                  static_text_node1,
-                  static_text_node2,
-                  generic_container_node,
-                  static_text_child_node1,
-                  static_text_child_node2};
+  update.nodes = {std::move(parent_node),
+                  std::move(static_text_node1),
+                  std::move(static_text_node2),
+                  std::move(generic_container_node),
+                  std::move(static_text_child_node1),
+                  std::move(static_text_child_node2)};
 
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {update});
 
   update.tree_data.sel_anchor_object_id = 2;
   update.tree_data.sel_focus_object_id = 5;
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
 
   ASSERT_TRUE(model().has_selection());
@@ -1347,17 +1418,17 @@ TEST_F(ReadAnythingAppModelTest,
   ASSERT_EQ(model().end_node_id(), 5);
 
   // 1 and 3 are ancestors, so they are included as selection nodes..
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 3));
+  ASSERT_TRUE(model().selection_node_ids().contains(1));
+  ASSERT_TRUE(model().selection_node_ids().contains(3));
 
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 5));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 6));
+  ASSERT_TRUE(model().selection_node_ids().contains(5));
+  ASSERT_TRUE(model().selection_node_ids().contains(6));
 
   // Even though 3 is a generic container with more than one child, its
   // sibling nodes are included in the selection because the start node
   // includes it.
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 2));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 3));
+  ASSERT_TRUE(model().selection_node_ids().contains(2));
+  ASSERT_TRUE(model().selection_node_ids().contains(3));
 }
 
 TEST_F(ReadAnythingAppModelTest,
@@ -1379,26 +1450,27 @@ TEST_F(ReadAnythingAppModelTest,
 
   ui::AXNodeData root = test::TextNode(/* id= */ 1);
   root.child_ids = {static_text_node.id, link_node.id};
-  update.nodes = {root, static_text_node, link_node, inline_block_node};
+  update.nodes = {std::move(root), std::move(static_text_node),
+                  std::move(link_node), std::move(inline_block_node)};
 
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {update});
 
   update.tree_data.sel_anchor_object_id = 4;
   update.tree_data.sel_focus_object_id = 4;
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 1;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
 
   ASSERT_TRUE(model().has_selection());
   ASSERT_EQ(model().start_node_id(), 4);
   ASSERT_EQ(model().end_node_id(), 4);
 
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  ASSERT_FALSE(base::Contains(model().selection_node_ids(), 2));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 3));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 4));
+  ASSERT_TRUE(model().selection_node_ids().contains(1));
+  ASSERT_FALSE(model().selection_node_ids().contains(2));
+  ASSERT_TRUE(model().selection_node_ids().contains(3));
+  ASSERT_TRUE(model().selection_node_ids().contains(4));
 }
 
 TEST_F(ReadAnythingAppModelTest,
@@ -1420,27 +1492,27 @@ TEST_F(ReadAnythingAppModelTest,
 
   ui::AXNodeData parent_node = test::TextNode(/* id= */ 1);
   parent_node.child_ids = {static_text_node.id, link_node.id};
-  update.nodes = {parent_node, static_text_node, link_node,
-                  static_text_list_node};
+  update.nodes = {std::move(parent_node), std::move(static_text_node),
+                  std::move(link_node), std::move(static_text_list_node)};
 
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {update});
 
   update.tree_data.sel_anchor_object_id = 4;
   update.tree_data.sel_focus_object_id = 4;
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 1;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
 
   ASSERT_TRUE(model().has_selection());
   ASSERT_EQ(model().start_node_id(), 4);
   ASSERT_EQ(model().end_node_id(), 4);
 
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  ASSERT_FALSE(base::Contains(model().selection_node_ids(), 2));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 3));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 4));
+  ASSERT_TRUE(model().selection_node_ids().contains(1));
+  ASSERT_FALSE(model().selection_node_ids().contains(2));
+  ASSERT_TRUE(model().selection_node_ids().contains(3));
+  ASSERT_TRUE(model().selection_node_ids().contains(4));
 }
 
 TEST_F(ReadAnythingAppModelTest,
@@ -1460,27 +1532,27 @@ TEST_F(ReadAnythingAppModelTest,
 
   ui::AXNodeData parent_node = test::TextNode(/* id= */ 1);
   parent_node.child_ids = {static_text_node.id, generic_container_node.id};
-  update.nodes = {parent_node, static_text_node, generic_container_node,
-                  inline_node};
+  update.nodes = {std::move(parent_node), std::move(static_text_node),
+                  std::move(generic_container_node), std::move(inline_node)};
 
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {update});
 
   update.tree_data.sel_anchor_object_id = 4;
   update.tree_data.sel_focus_object_id = 4;
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 1;
   update.tree_data.sel_is_backward = true;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
 
   ASSERT_TRUE(model().has_selection());
   ASSERT_EQ(model().start_node_id(), 4);
   ASSERT_EQ(model().end_node_id(), 4);
 
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  ASSERT_FALSE(base::Contains(model().selection_node_ids(), 2));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 3));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 4));
+  ASSERT_TRUE(model().selection_node_ids().contains(1));
+  ASSERT_FALSE(model().selection_node_ids().contains(2));
+  ASSERT_TRUE(model().selection_node_ids().contains(3));
+  ASSERT_TRUE(model().selection_node_ids().contains(4));
 }
 
 TEST_F(
@@ -1498,17 +1570,19 @@ TEST_F(
 
   ui::AXNodeData parent_node = test::TextNode(/* id= */ 1);
   parent_node.child_ids = {static_text_node.id, generic_container_node.id};
-  update.nodes = {parent_node, static_text_node, generic_container_node,
-                  static_text_child_node1, static_text_child_node2};
+  update.nodes = {std::move(parent_node), std::move(static_text_node),
+                  std::move(generic_container_node),
+                  std::move(static_text_child_node1),
+                  std::move(static_text_child_node2)};
 
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {update});
 
   update.tree_data.sel_anchor_object_id = 4;
   update.tree_data.sel_focus_object_id = 5;
   update.tree_data.sel_anchor_offset = 0;
   update.tree_data.sel_focus_offset = 0;
   update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   model().PostProcessSelection();
 
   ASSERT_TRUE(model().has_selection());
@@ -1516,14 +1590,14 @@ TEST_F(
   ASSERT_EQ(model().end_node_id(), 5);
 
   // 1 and 3 are ancestors, so they are included as selection nodes..
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 1));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 3));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 4));
-  ASSERT_TRUE(base::Contains(model().selection_node_ids(), 5));
+  ASSERT_TRUE(model().selection_node_ids().contains(1));
+  ASSERT_TRUE(model().selection_node_ids().contains(3));
+  ASSERT_TRUE(model().selection_node_ids().contains(4));
+  ASSERT_TRUE(model().selection_node_ids().contains(5));
 
   // Since 3 is a generic container with more than one child, its sibling nodes
   // are not included, so 2 is ignored.
-  ASSERT_FALSE(base::Contains(model().selection_node_ids(), 2));
+  ASSERT_FALSE(model().selection_node_ids().contains(2));
 }
 
 TEST_F(ReadAnythingAppModelTest, ResetTextSize_ReturnsTextSizeToDefault) {
@@ -1542,7 +1616,7 @@ TEST_F(ReadAnythingAppModelTest, ResetTextSize_ReturnsTextSizeToDefault) {
   EXPECT_EQ(model().font_size(), default_font_size);
 }
 
-TEST_F(ReadAnythingAppModelTest, LanguageCode_ReturnsCorrectCode) {
+TEST_F(ReadAnythingAppModelTest, BaseLanguageCode_ReturnsCorrectCode) {
   ASSERT_EQ(model().base_language_code(), "en");
 
   model().SetBaseLanguageCode("es");
@@ -1560,17 +1634,17 @@ TEST_F(ReadAnythingAppModelTest,
   EXPECT_THAT(model().supported_fonts(),
               ElementsAre("Poppins", "Sans-serif", "Serif", "Comic Neue",
                           "Lexend Deca", "EB Garamond", "STIX Two Text",
-                          "Andika", "Atkinson Hyperlegible"));
+                          "Andika", "Atkinson Hyperlegible Next"));
 }
 
 TEST_F(ReadAnythingAppModelTest,
-       SupportedFonts_SetLanguageCode_ReturnsExpectedDefaultFonts) {
+       SupportedFonts_SetBaseLanguageCode_ReturnsExpectedDefaultFonts) {
   // Spanish
   model().SetBaseLanguageCode("es");
   EXPECT_THAT(model().supported_fonts(),
               ElementsAre("Poppins", "Sans-serif", "Serif", "Comic Neue",
                           "Lexend Deca", "EB Garamond", "STIX Two Text",
-                          "Andika", "Atkinson Hyperlegible"));
+                          "Andika", "Atkinson Hyperlegible Next"));
 
   // Bulgarian
   model().SetBaseLanguageCode("bg");
@@ -1582,6 +1656,11 @@ TEST_F(ReadAnythingAppModelTest,
   model().SetBaseLanguageCode("hi");
   EXPECT_THAT(model().supported_fonts(),
               ElementsAre("Poppins", "Sans-serif", "Serif"));
+
+  // Welsh
+  model().SetBaseLanguageCode("cy");
+  EXPECT_THAT(model().supported_fonts(),
+              ElementsAre("Sans-serif", "Serif", "Atkinson Hyperlegible Next"));
 }
 
 TEST_F(ReadAnythingAppModelTest, PdfEvents_SetRequiresDistillation) {
@@ -1598,8 +1677,8 @@ TEST_F(ReadAnythingAppModelTest, PdfEvents_SetRequiresDistillation) {
   pdf_root_node.id = 1;
   pdf_root_node.role = ax::mojom::Role::kPdfRoot;
   pdf_root_node.child_ids = {embedded_node.id};
-  initial_update.nodes = {pdf_root_node, embedded_node};
-  AccessibilityEventReceived({initial_update});
+  initial_update.nodes = {std::move(pdf_root_node), std::move(embedded_node)};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(initial_update)});
 
   // Update with no new nodes added to the tree.
   ui::AXTreeUpdate update;
@@ -1609,8 +1688,8 @@ TEST_F(ReadAnythingAppModelTest, PdfEvents_SetRequiresDistillation) {
   node.id = 1;
   node.role = ax::mojom::Role::kPdfRoot;
   node.SetNameChecked("example.pdf");
-  update.nodes = {node};
-  AccessibilityEventReceived({update});
+  update.nodes = {std::move(node)};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   ASSERT_FALSE(model().requires_distillation());
 
   // Tree update with PDF contents (new nodes added).
@@ -1626,9 +1705,11 @@ TEST_F(ReadAnythingAppModelTest, PdfEvents_SetRequiresDistillation) {
 
   ui::AXNodeData static_text_node2 = test::TextNode(/* id= */ 3);
   updated_embedded_node.child_ids = {static_text_node2.id};
-  update2.nodes = {static_text_node1, updated_embedded_node, static_text_node2};
+  update2.nodes = {std::move(static_text_node1),
+                   std::move(updated_embedded_node),
+                   std::move(static_text_node2)};
 
-  AccessibilityEventReceived({update2});
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
   ASSERT_TRUE(model().requires_distillation());
 }
 
@@ -1641,8 +1722,8 @@ TEST_F(ReadAnythingAppModelTest, PdfEvents_DontSetRequiresDistillation) {
   ui::AXNodeData node;
   node.id = 1;
   node.role = ax::mojom::Role::kPdfRoot;
-  initial_update.nodes = {node};
-  AccessibilityEventReceived({initial_update});
+  initial_update.nodes = {std::move(node)};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(initial_update)});
 
   // Updates that don't create a new subtree, for example, a role change, should
   // not set requires_distillation_.
@@ -1650,94 +1731,77 @@ TEST_F(ReadAnythingAppModelTest, PdfEvents_DontSetRequiresDistillation) {
   test::SetUpdateTreeID(&update, tree_id_);
   ui::AXNodeData static_text_node = test::TextNode(/* id= */ 1);
   update.root_id = static_text_node.id;
-  update.nodes = {static_text_node};
-  AccessibilityEventReceived({update});
+  update.nodes = {std::move(static_text_node)};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
   ASSERT_FALSE(model().requires_distillation());
 }
 
-TEST_F(ReadAnythingAppModelTest, OnSelection_HandlesClickAndDragEvents) {
-  ui::AXTreeUpdate update;
-  test::SetUpdateTreeID(&update, tree_id_);
-  update.tree_data.sel_anchor_object_id = 2;
-  update.tree_data.sel_focus_object_id = 3;
-  update.tree_data.sel_anchor_offset = 0;
-  update.tree_data.sel_focus_offset = 0;
-  update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
-  model().PostProcessSelection();
-
-  // If there is a click and drag selection (the anchor object id and offset are
-  // the same as the prev selection received), the event_from eventually changes
-  // from kUser to kPage. Post process selection should be required in either
-  // case.
-  // model().set_requires_post_process_selection(false) is needed to
-  // model().Reset the flag to check that model().OnSelection(...) properly sets
-  // (or doesn't set) the flag.
-  update.tree_data.sel_anchor_object_id = 2;
-  update.tree_data.sel_focus_object_id = 3;
-  update.tree_data.sel_anchor_offset = 0;
-  update.tree_data.sel_focus_offset = 1;
-  update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
-
-  model().set_requires_post_process_selection(false);
-  model().OnSelection(ax::mojom::EventFrom::kUser);
-  EXPECT_TRUE(model().requires_post_process_selection());
-
-  model().set_requires_post_process_selection(false);
-  model().OnSelection(ax::mojom::EventFrom::kPage);
-  EXPECT_TRUE(model().requires_post_process_selection());
-
-  // If the user drags the selection so that it is backwards, post process
-  // selection should still be required.
-  update.tree_data.sel_anchor_object_id = 2;
-  update.tree_data.sel_focus_object_id = 1;
-  update.tree_data.sel_anchor_offset = 0;
-  update.tree_data.sel_focus_offset = 2;
-  update.tree_data.sel_is_backward = true;
-  AccessibilityEventReceived({update});
-  model().set_requires_post_process_selection(false);
-  model().OnSelection(ax::mojom::EventFrom::kPage);
-  EXPECT_TRUE(model().requires_post_process_selection());
-
-  // If the anchor changes (the user stopped dragging their cursor) and we
-  // receive an event with event_from kPage, post process selection should not
-  // be set to true.
-  update.tree_data.sel_anchor_object_id = 2;
-  update.tree_data.sel_focus_object_id = 3;
-  update.tree_data.sel_anchor_offset = 1;
-  update.tree_data.sel_focus_offset = 0;
-  update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({update});
-  model().set_requires_post_process_selection(false);
-  model().OnSelection(ax::mojom::EventFrom::kPage);
-  EXPECT_FALSE(model().requires_post_process_selection());
-}
-
-TEST_F(ReadAnythingAppModelTest, LastExpandedNodeNamedChanged_TriggersRedraw) {
+TEST_F(ReadAnythingAppModelTest, Expand_NodeDoesNotExist_Redistills) {
   ui::AXTreeUpdate initial_update;
   test::SetUpdateTreeID(&initial_update, tree_id_);
-  ui::AXNodeData initial_node = test::TextNode(/* id= */ 2, u"Old Name");
-  initial_update.nodes = {initial_node};
-  AccessibilityEventReceived({initial_update});
+  static constexpr int kInitialId = 2;
+  ui::AXNodeData initial_node = test::GenericContainerNode(kInitialId);
+  initial_update.nodes = {std::move(initial_node)};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(initial_update)});
+  model().Reset({kInitialId});
+
+  EXPECT_FALSE(model().requires_distillation());
+  EXPECT_FALSE(model().redraw_required());
 
   ui::AXTreeUpdate update;
   test::SetUpdateTreeID(&update, tree_id_);
-  ui::AXNodeData updated_node = test::TextNode(initial_node.id, u"New Name");
-  update.nodes = {updated_node};
-  model().set_last_expanded_node_id(initial_node.id);
-  EXPECT_EQ(model().last_expanded_node_id(), initial_node.id);
-  AccessibilityEventReceived({update});
+  static constexpr int kExpandedId = 4;
+  ui::AXNodeData updated_node = test::GenericContainerNode(kExpandedId);
+  updated_node.AddState(ax::mojom::State::kExpanded);
+  update.nodes = {std::move(updated_node)};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
 
-  EXPECT_FALSE(model().requires_post_process_selection());
+  EXPECT_TRUE(model().requires_distillation());
+  EXPECT_FALSE(model().redraw_required());
+}
+
+TEST_F(ReadAnythingAppModelTest, Expand_NodeDoesExist_Redraws) {
+  ui::AXTreeUpdate initial_update;
+  test::SetUpdateTreeID(&initial_update, tree_id_);
+  static constexpr int kInitialId = 2;
+  ui::AXNodeData initial_node = test::GenericContainerNode(kInitialId);
+  initial_update.nodes = {initial_node};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(initial_update)});
+  model().Reset({kInitialId});
+
+  EXPECT_FALSE(model().requires_distillation());
+  EXPECT_FALSE(model().redraw_required());
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  initial_node.AddState(ax::mojom::State::kExpanded);
+  update.nodes = {std::move(initial_node)};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+
+  EXPECT_FALSE(model().requires_distillation());
   EXPECT_TRUE(model().redraw_required());
-  EXPECT_EQ(model().last_expanded_node_id(), ui::kInvalidAXNodeID);
-  // Check selection model().Reset.
+}
+
+TEST_F(ReadAnythingAppModelTest, Collapse_Redraws) {
+  ui::AXTreeUpdate initial_update;
+  test::SetUpdateTreeID(&initial_update, tree_id_);
+  static constexpr int kInitialId = 2;
+  ui::AXNodeData initial_node = test::GenericContainerNode(kInitialId);
+  initial_node.AddState(ax::mojom::State::kExpanded);
+  initial_update.nodes = {initial_node};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(initial_update)});
+  model().Reset({kInitialId});
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  initial_node.AddState(ax::mojom::State::kCollapsed);
+  initial_node.RemoveState(ax::mojom::State::kExpanded);
+  update.nodes = {std::move(initial_node)};
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+
+  EXPECT_TRUE(model().redraw_required());
+  EXPECT_FALSE(model().requires_post_process_selection());
   EXPECT_FALSE(model().has_selection());
-  EXPECT_EQ(model().start_offset(), -1);
-  EXPECT_EQ(model().end_offset(), -1);
-  EXPECT_EQ(model().start_node_id(), ui::kInvalidAXNodeID);
-  EXPECT_EQ(model().end_node_id(), ui::kInvalidAXNodeID);
   EXPECT_TRUE(model().selection_node_ids().empty());
 }
 
@@ -1745,17 +1809,421 @@ TEST_F(ReadAnythingAppModelTest, ContentEditableValueChanged_ResetsDrawTimer) {
   ui::AXTreeUpdate update;
   test::SetUpdateTreeID(&update, tree_id_);
   ui::AXNodeData node1;
-  node1.id = 1;
-  update.nodes = {node1};
-  std::vector<ui::AXTreeUpdate> updates = {std::move(update)};
+  static constexpr int kId = 1;
+  node1.id = kId;
+  update.nodes = {std::move(node1)};
+  ReadAnythingAppModel::Updates updates = {std::move(update)};
 
   ui::AXEvent event;
-  event.id = node1.id;
+  event.id = kId;
   event.event_type = ax::mojom::Event::kValueChanged;
+  event.event_from = ax::mojom::EventFrom::kUser;
+  ui::AXEventIntent eventIntent;
+  event.event_intents = {std::move(eventIntent)};
   std::vector<ui::AXEvent> events = {std::move(event)};
   // This update changes the structure of the tree. When the controller receives
   // it in AccessibilityEventReceived, it will re-distill the tree.
-  model().AccessibilityEventReceived(update.tree_data.tree_id, updates, events,
-                                     false);
-  EXPECT_TRUE(model().reset_draw_timer());
+  model().ApplyAccessibilityUpdates(tree_id_, updates, events);
+  ASSERT_TRUE(model().reset_draw_timer());
+}
+
+TEST_F(ReadAnythingAppModelTest,
+       ContentEditableValueChanged_FromPage_DoesNotResetDrawTimer) {
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  ui::AXNodeData node1;
+  static constexpr int kId = 1;
+  node1.id = kId;
+  update.nodes = {std::move(node1)};
+  ReadAnythingAppModel::Updates updates = {std::move(update)};
+
+  ui::AXEvent event;
+  event.id = kId;
+  event.event_type = ax::mojom::Event::kValueChanged;
+  event.event_from = ax::mojom::EventFrom::kPage;
+  ui::AXEventIntent eventIntent;
+  event.event_intents = {std::move(eventIntent)};
+  std::vector<ui::AXEvent> events = {std::move(event)};
+  // This update changes the structure of the tree. When the controller receives
+  // it in AccessibilityEventReceived, it will re-distill the tree.
+  model().ApplyAccessibilityUpdates(tree_id_, updates, events);
+  ASSERT_FALSE(model().reset_draw_timer());
+}
+
+TEST_F(ReadAnythingAppModelTest,
+       ContentEditableValueChanged_NoIntents_DoesNotResetDrawTimer) {
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  ui::AXNodeData node1;
+  static constexpr int kId = 1;
+  node1.id = kId;
+  update.nodes = {std::move(node1)};
+  ReadAnythingAppModel::Updates updates = {std::move(update)};
+
+  ui::AXEvent event;
+  event.id = kId;
+  event.event_type = ax::mojom::Event::kValueChanged;
+  event.event_from = ax::mojom::EventFrom::kUser;
+  std::vector<ui::AXEvent> events = {std::move(event)};
+  // This update changes the structure of the tree. When the controller receives
+  // it in AccessibilityEventReceived, it will re-distill the tree.
+  model().ApplyAccessibilityUpdates(tree_id_, updates, events);
+  ASSERT_FALSE(model().reset_draw_timer());
+}
+
+TEST_F(ReadAnythingAppModelTest, SetUkmSourceId_TreeExists) {
+  ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id);
+  ui::AXNodeData node1;
+  static constexpr int kId = 1;
+  node1.id = kId;
+  update.root_id = node1.id;
+  update.nodes = {std::move(node1)};
+
+  ukm::SourceId source_id = ukm::AssignNewSourceId();
+
+  // The UKM source should be invalid before the tree is made active.
+  ApplyAccessibilityUpdates(tree_id, {std::move(update)});
+  EXPECT_EQ(model().GetUkmSourceId(), ukm::kInvalidSourceId);
+
+  // After the tree is made active, the UKM source should be valid.
+  model().SetActiveTreeId(tree_id);
+  model().SetUkmSourceIdForTree(tree_id, source_id);
+  EXPECT_EQ(model().GetUkmSourceId(), source_id);
+}
+
+TEST_F(ReadAnythingAppModelTest, SetUkmSourceId_TreeDoesNotExistInitially) {
+  ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id);
+  ui::AXNodeData node1;
+  static constexpr int kId = 1;
+  node1.id = kId;
+  update.root_id = node1.id;
+  update.nodes = {std::move(node1)};
+
+  ukm::SourceId source_id = ukm::AssignNewSourceId();
+
+  // The UKM source should be invalid when the tree is made active but before
+  // a representation of it is actually stored.
+  model().SetActiveTreeId(tree_id);
+  model().SetUkmSourceIdForTree(tree_id, source_id);
+  EXPECT_EQ(model().GetUkmSourceId(), ukm::kInvalidSourceId);
+
+  // The UKM source should be valid once an accessibility event is received for
+  // the active tree.
+  ApplyAccessibilityUpdates(tree_id, {std::move(update)});
+  EXPECT_EQ(model().GetUkmSourceId(), source_id);
+}
+
+TEST_F(ReadAnythingAppModelTest, SelectionNodesContainedInDistilledContent) {
+  // content_node_ids = {3, 4}.
+  // display_node_ids will be computed from this, and will include ancestors,
+  // so {1, 3, 4}.
+  ProcessDisplayNodes({3, 4});
+
+  // Selection is outside content/display nodes: {2}.
+  // This will populate selection_node_ids with {1, 2}.
+  ui::AXTreeUpdate update1;
+  test::SetUpdateTreeID(&update1, tree_id_);
+  update1.tree_data.sel_anchor_object_id = 2;
+  update1.tree_data.sel_focus_object_id = 2;
+  update1.tree_data.sel_anchor_offset = 0;
+  update1.tree_data.sel_focus_offset = 1;
+  update1.tree_data.sel_is_backward = false;
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update1)});
+  model().PostProcessSelection();
+
+  // selection_node_ids_ is {1, 2}. content_node_ids_ is {3, 4}. The new method
+  // should return false.
+  EXPECT_FALSE(model().SelectionNodesContainedInDistilledContent());
+
+  // Now, let's test the true case.
+  // content_node_ids = {1, 2, 3, 4}.
+  model().Reset({1, 2, 3, 4});
+
+  // Selection is {2}.
+  ui::AXTreeUpdate update2;
+  test::SetUpdateTreeID(&update2, tree_id_);
+  update2.tree_data.sel_anchor_object_id = 2;
+  update2.tree_data.sel_focus_object_id = 2;
+  update2.tree_data.sel_anchor_offset = 0;
+  update2.tree_data.sel_focus_offset = 1;
+  update2.tree_data.sel_is_backward = false;
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update2)});
+  model().PostProcessSelection();
+
+  // selection_node_ids_ will be {1, 2}. content_node_ids_ is {1, 2, 3, 4}.
+  // The new method should return true.
+  EXPECT_TRUE(model().SelectionNodesContainedInDistilledContent());
+}
+
+TEST_F(ReadAnythingAppModelTest,
+       AccessibilityEventReceived_ChildTreeFound_RequiresDistillation) {
+  // Create a parent tree and a child tree.
+  ui::AXTreeID parent_tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  ui::AXTreeUpdate parent_update;
+  test::SetUpdateTreeID(&parent_update, parent_tree_id);
+  ui::AXNodeData root_node;
+  root_node.id = 1;
+  ui::AXNodeData child_host_node;
+  child_host_node.id = 2;
+  root_node.child_ids = {child_host_node.id};
+
+  ui::AXTreeID child_tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  child_host_node.AddChildTreeId(child_tree_id);
+  parent_update.root_id = root_node.id;
+  parent_update.nodes = {root_node, child_host_node};
+
+  ui::AXNodeData child_root;
+  child_root.id = 10;
+
+  // Send an update for the child.
+  ui::AXTreeUpdate early_child_update;
+  test::SetUpdateTreeID(&early_child_update, child_tree_id);
+  early_child_update.root_id = child_root.id;
+  early_child_update.nodes = {child_root};
+  early_child_update.tree_data.parent_tree_id = parent_tree_id;
+  ApplyAccessibilityUpdates(child_tree_id, {early_child_update});
+
+  // Send event for parent tree to create it in the model.
+  ApplyAccessibilityUpdates(parent_tree_id, {parent_update});
+
+  // Set parent tree as active tree.
+  model().SetRootTreeId(parent_tree_id);
+  EXPECT_EQ(model().active_tree_id(), parent_tree_id);
+
+  // Enable child tree usage. This will populate child_tree_ids_.
+  model().AllowChildTreeForActiveTree(true);
+
+  // Create an update for the child tree.
+  ui::AXTreeUpdate child_update;
+  test::SetUpdateTreeID(&child_update, child_tree_id);
+  child_update.root_id = child_root.id;
+  child_update.nodes = {child_root};
+  child_update.tree_data.parent_tree_id = parent_tree_id;
+
+  // Send event for child tree.
+  ApplyAccessibilityUpdates(child_tree_id, {child_update});
+
+  // Assert requires_distillation is true and the active tree has changed.
+  EXPECT_TRUE(model().requires_distillation());
+  EXPECT_EQ(model().active_tree_id(), child_tree_id);
+}
+
+class ReadAnythingAppModelReadabilityTest : public ReadAnythingAppModelTest {
+ public:
+  ReadAnythingAppModelReadabilityTest() {
+    scoped_feature_list_.InitWithFeatures(
+        {features::kReadAnythingWithReadability,
+         features::kReadAnythingWithReadabilityAllowLinks},
+        {});
+  }
+  ~ReadAnythingAppModelReadabilityTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(ReadAnythingAppModelReadabilityTest,
+       GetAXTreeAnchors_ExtractsBasicLink) {
+  std::string url = "https://www.google.com";
+  std::string link_text = "Ir a Google";
+
+  ui::AXNodeData link_node;
+  link_node.id = 2;
+  link_node.role = ax::mojom::Role::kLink;
+  link_node.SetName(link_text);
+  link_node.AddStringAttribute(ax::mojom::StringAttribute::kUrl, url);
+  link_node.AddStringAttribute(ax::mojom::StringAttribute::kHtmlId,
+                               "link-id-1");
+  link_node.AddStringAttribute(ax::mojom::StringAttribute::kLinkTarget,
+                               "_blank");
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {link_node.id};
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  update.root_id = root.id;
+  update.nodes = {std::move(root), std::move(link_node)};
+
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+  model().SetActiveTreeId(tree_id_);
+
+  model().set_should_extract_anchors_from_tree_for_readability(true);
+  model().ProcessAXTreeAnchors();
+  const auto& result = model().ax_tree_anchors();
+
+  // Validates that only one link is processed
+  ASSERT_EQ(1u, result.size());
+  ASSERT_TRUE(result.count(url));
+
+  const auto& links = result.at(url);
+  // Validates a single link is mapped to the given URL
+  ASSERT_EQ(1u, links.size());
+  EXPECT_EQ(2, links[0].id);
+  EXPECT_EQ(link_text, links[0].name);
+  EXPECT_EQ("link-id-1", links[0].html_id);
+  EXPECT_EQ("_blank", links[0].target);
+}
+
+TEST_F(ReadAnythingAppModelReadabilityTest, GetAXTreeAnchors_MultipleLinks) {
+  std::string google_url = "https://www.google.com";
+  std::string wikipedia_url = "https://www.wikipedia.org";
+
+  ui::AXNodeData text_prev_1;
+  text_prev_1.id = 2;
+  text_prev_1.role = ax::mojom::Role::kStaticText;
+  text_prev_1.SetName("Visit ");
+
+  ui::AXNodeData link_google_1;
+  link_google_1.id = 3;
+  link_google_1.role = ax::mojom::Role::kLink;
+  link_google_1.SetName("Google Homepage");
+  link_google_1.AddStringAttribute(ax::mojom::StringAttribute::kUrl,
+                                   google_url);
+  link_google_1.AddStringAttribute(ax::mojom::StringAttribute::kHtmlId, "g1");
+
+  ui::AXNodeData text_next_1;
+  text_next_1.id = 4;
+  text_next_1.role = ax::mojom::Role::kStaticText;
+  text_next_1.SetName(" now.");
+
+  ui::AXNodeData paragraph_1;
+  paragraph_1.id = 10;
+  paragraph_1.role = ax::mojom::Role::kParagraph;
+  paragraph_1.child_ids = {text_prev_1.id, link_google_1.id, text_next_1.id};
+
+  // Setup 2nd Google Anchor
+  ui::AXNodeData link_google_2;
+  link_google_2.id = 5;
+  link_google_2.role = ax::mojom::Role::kLink;
+  link_google_2.SetName("Google Footer");
+  link_google_2.AddStringAttribute(ax::mojom::StringAttribute::kUrl,
+                                   google_url);
+  link_google_2.AddStringAttribute(ax::mojom::StringAttribute::kHtmlId, "g2");
+
+  ui::AXNodeData paragraph_2;
+  paragraph_2.id = 11;
+  paragraph_2.role = ax::mojom::Role::kParagraph;
+  paragraph_2.child_ids = {link_google_2.id};
+
+  // Setup Wikipedia anchor
+  ui::AXNodeData link_wiki;
+  link_wiki.id = 6;
+  link_wiki.role = ax::mojom::Role::kLink;
+  link_wiki.SetName("Wiki");
+  link_wiki.AddStringAttribute(ax::mojom::StringAttribute::kUrl, wikipedia_url);
+
+  ui::AXNodeData text_next_wiki;
+  text_next_wiki.id = 7;
+  text_next_wiki.role = ax::mojom::Role::kStaticText;
+  text_next_wiki.SetName(" is free.");
+
+  ui::AXNodeData paragraph_3;
+  paragraph_3.id = 12;
+  paragraph_3.role = ax::mojom::Role::kParagraph;
+  paragraph_3.child_ids = {link_wiki.id, text_next_wiki.id};
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {paragraph_1.id, paragraph_2.id, paragraph_3.id};
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  update.root_id = root.id;
+  update.nodes = {std::move(root),          std::move(paragraph_1),
+                  std::move(text_prev_1),   std::move(link_google_1),
+                  std::move(text_next_1),   std::move(paragraph_2),
+                  std::move(link_google_2), std::move(paragraph_3),
+                  std::move(link_wiki),     std::move(text_next_wiki)};
+
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+  model().SetActiveTreeId(tree_id_);
+
+  model().set_should_extract_anchors_from_tree_for_readability(true);
+  model().ProcessAXTreeAnchors();
+
+  auto result = model().ax_tree_anchors();
+  // Validate that there are two links in the dictionary
+  ASSERT_EQ(2u, result.size());
+  ASSERT_TRUE(result.count(google_url));
+  ASSERT_TRUE(result.count(wikipedia_url));
+
+  auto& google_links = result[google_url];
+  ASSERT_EQ(2u, google_links.size());
+  std::sort(google_links.begin(), google_links.end(),
+            [](const auto& a, const auto& b) { return a.id < b.id; });
+
+  // Validate first Google anchor
+  EXPECT_EQ(3, google_links[0].id);
+  EXPECT_EQ("Google Homepage", google_links[0].name);
+  EXPECT_EQ("Visit ", google_links[0].text_before);
+  EXPECT_EQ(" now.", google_links[0].text_after);
+  EXPECT_EQ("g1", google_links[0].html_id);
+
+  // Validate second Google anchor
+  EXPECT_EQ(5, google_links[1].id);
+  EXPECT_EQ("Google Footer", google_links[1].name);
+  EXPECT_TRUE(google_links[1].text_before.empty());
+  EXPECT_TRUE(google_links[1].text_after.empty());
+  EXPECT_EQ("g2", google_links[1].html_id);
+
+  // Validate Wiki anchor
+  const auto& wiki_links = result[wikipedia_url];
+  ASSERT_EQ(1u, wiki_links.size());
+  EXPECT_EQ(6, wiki_links[0].id);
+  EXPECT_EQ("Wiki", wiki_links[0].name);
+  EXPECT_TRUE(wiki_links[0].text_before.empty());
+  EXPECT_EQ(" is free.", wiki_links[0].text_after);
+}
+
+TEST_F(ReadAnythingAppModelReadabilityTest,
+       GetAXTreeAnchors_IgnoresInvalidLinks) {
+  std::string js_url = "javascript:alert(1)";
+  ui::AXNodeData js_link_node;
+  js_link_node.id = 2;
+  js_link_node.role = ax::mojom::Role::kLink;
+  js_link_node.SetName("Click me for XSS");
+  js_link_node.AddStringAttribute(ax::mojom::StringAttribute::kUrl, js_url);
+
+  std::string data_url = "data:text/html,<b>Hi</b>";
+  ui::AXNodeData data_link_node;
+  data_link_node.id = 3;
+  data_link_node.role = ax::mojom::Role::kLink;
+  data_link_node.SetName("Data Link");
+  data_link_node.AddStringAttribute(ax::mojom::StringAttribute::kUrl, data_url);
+
+  std::string empty_url = "";
+  ui::AXNodeData empty_link_node;
+  empty_link_node.id = 4;
+  empty_link_node.role = ax::mojom::Role::kLink;
+  empty_link_node.SetName("Empty Link");
+  empty_link_node.AddStringAttribute(ax::mojom::StringAttribute::kUrl,
+                                     empty_url);
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {js_link_node.id, data_link_node.id, empty_link_node.id};
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  update.root_id = root.id;
+  update.nodes = {std::move(root), std::move(js_link_node),
+                  std::move(data_link_node), std::move(empty_link_node)};
+
+  ApplyAccessibilityUpdates(tree_id_, {std::move(update)});
+  model().SetActiveTreeId(tree_id_);
+
+  model().set_should_extract_anchors_from_tree_for_readability(true);
+  model().ProcessAXTreeAnchors();
+
+  const auto& result = model().ax_tree_anchors();
+  ASSERT_TRUE(result.empty());
 }

@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "chrome/chrome_elf/third_party_dlls/logs.h"
 
@@ -13,6 +9,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "base/containers/heap_array.h"
 #include "base/synchronization/waitable_event.h"
@@ -111,8 +108,9 @@ DWORD WINAPI NotificationHandler(LPVOID parameter) {
 
   do {
     if (!args->notification_event->TimedWait(
-            base::Milliseconds(kWaitTimeoutMs)))
+            base::Milliseconds(std::to_underlying(kWaitTimeoutMs)))) {
       break;
+    }
 
     bytes_written = DrainLog(buffer.data(), buffer_size, nullptr);
     log_counter += GetLogCount(buffer.data(), bytes_written);

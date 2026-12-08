@@ -65,7 +65,11 @@ public class WebsiteRowPreferenceTest {
         Website website = new Website(WebsiteAddress.create("https://test.com"), null);
         mPreference =
                 new WebsiteRowPreference(
-                        mActivity, mDelegate, website, LayoutInflater.from(mActivity));
+                        mActivity,
+                        mDelegate,
+                        website,
+                        LayoutInflater.from(mActivity),
+                        /* isClickable= */ true);
         mPreference.setOnDeleteCallback(mOnDeleteCallback);
         mPreference.resetEntry();
         verify(mOnDeleteCallback).run();
@@ -82,7 +86,11 @@ public class WebsiteRowPreferenceTest {
                         Arrays.asList(origin1, origin2));
         mPreference =
                 new WebsiteRowPreference(
-                        mActivity, mDelegate, group, LayoutInflater.from(mActivity));
+                        mActivity,
+                        mDelegate,
+                        group,
+                        LayoutInflater.from(mActivity),
+                        /* isClickable= */ true);
         mPreference.setOnDeleteCallback(mOnDeleteCallback);
         mPreference.resetEntry();
         verify(mOnDeleteCallback).run();

@@ -12,6 +12,9 @@ if (is_android) {
 if (is_mac) {
   import("//build/config/mac/rules.gni")
 }
+if (is_ios) {
+  import("//build/config/apple/mobile_config.gni")  # For `target_platform`
+}
 
 component("shell_dialogs") {
   sources = [
@@ -26,6 +29,11 @@ component("shell_dialogs") {
     "selected_file_info.cc",
     "selected_file_info.h",
     "shell_dialogs_export.h",
+  ]
+
+  configs += [
+    "//build/config/compiler:wexit_time_destructors",
+    "//build/config/compiler:wglobal_constructors",
   ]
 
   defines = [ "SHELL_DIALOGS_IMPLEMENTATION" ]
@@ -48,10 +56,7 @@ component("shell_dialogs") {
     sources += [
       "select_file_dialog_linux.cc",
       "select_file_dialog_linux.h",
-      "select_file_dialog_linux_kde.cc",
-      "select_file_dialog_linux_kde.h",
       "shell_dialog_linux.cc",
-      "shell_dialog_linux.h",
     ]
     deps += [ "//ui/linux:linux_ui" ]
     if (use_dbus) {
@@ -75,10 +80,14 @@ component("shell_dialogs") {
   }
 
   if (is_ios) {
-    sources += [
-      "select_file_dialog_ios.h",
-      "select_file_dialog_ios.mm",
-    ]
+    if (target_platform == "tvos") {
+      sources += [ "select_file_dialog_tvos.mm" ]
+    } else {
+      sources += [
+        "select_file_dialog_ios.h",
+        "select_file_dialog_ios.mm",
+      ]
+    }
   }
 
   if (is_win) {
@@ -163,6 +172,15 @@ test("shell_dialogs_unittests") {
     "//ui/resources:ui_test_pak_data",
     "//ui/strings",
   ]
+
+  if (is_linux && !is_castos && use_dbus) {
+    sources += [ "select_file_dialog_linux_portal_unittest.cc" ]
+    deps += [
+      "//components/dbus",
+      "//dbus",
+      "//dbus:test_support",
+    ]
+  }
 
   if (is_mac) {
     deps += [ "//components/remote_cocoa/app_shim" ]

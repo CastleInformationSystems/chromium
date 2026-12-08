@@ -23,14 +23,12 @@
 #import "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/strings/grit/components_strings.h"
-#import "components/sync/test/mock_sync_service.h"
+#import "components/sync/test/test_sync_service.h"
 #import "components/sync_preferences/pref_service_mock_factory.h"
 #import "components/sync_preferences/pref_service_syncable.h"
 #import "components/sync_preferences/testing_pref_service_syncable.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
-#import "ios/chrome/browser/incognito_reauth/ui_bundled/features.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
-#import "ios/chrome/browser/settings/ui_bundled/privacy/privacy_guide/features.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
@@ -39,9 +37,7 @@
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
 #import "ios/chrome/browser/shared/ui/table_view/legacy_chrome_table_view_controller_test.h"
-#import "ios/chrome/browser/sync/model/mock_sync_service_utils.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
-#import "ios/chrome/browser/web/model/features.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
@@ -65,13 +61,14 @@ BOOL DeviceSupportsAuthentication() {
 }
 
 std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
-    web::BrowserState* context) {
+    ProfileIOS* profile) {
   return std::make_unique<feature_engagement::test::MockTracker>();
 }
 
 class PrivacyTableViewControllerTest
     : public LegacyChromeTableViewControllerTest,
-      public testing::WithParamInterface<std::tuple<IncognitoModePrefs, bool>> {
+      public testing::WithParamInterface<
+          std::tuple<IncognitoModePrefs, bool, bool>> {
  protected:
   PrivacyTableViewControllerTest() {}
 
@@ -79,12 +76,18 @@ class PrivacyTableViewControllerTest
     LegacyChromeTableViewControllerTest::SetUp();
 
     TestProfileIOS::Builder builder;
-    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateMockSyncService));
+    builder.AddTestingFactory(
+        SyncServiceFactory::GetInstance(),
+        base::BindOnce(
+            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
+              return std::make_unique<syncer::TestSyncService>();
+            }));
     builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindRepeating(&BuildFeatureEngagementMockTracker));
+        base::BindOnce(&BuildFeatureEngagementMockTracker));
     profile_ = std::move(builder).Build();
+
+    test_sync_service()->SetSignedOut();
 
     browser_ = std::make_unique<TestBrowser>(profile_.get());
 
@@ -100,7 +103,9 @@ class PrivacyTableViewControllerTest
             static_cast<int>(IncognitoModeAvailability())));
 
     feature_list_.InitWithFeatureStates(
-        {{kPrivacyGuideIos, YES}, {kIOSSoftLock, SoftLockEnabled()}});
+        {{kIOSSoftLock, SoftLockEnabled()},
+         {safe_browsing::kMovePasswordLeakDetectionToggleIos,
+          PasswordLeakCheckMoveEnabled()}});
   }
 
   void TearDown() override {
@@ -122,8 +127,8 @@ class PrivacyTableViewControllerTest
                                         reauthenticationModule:nil];
   }
 
-  syncer::MockSyncService* mock_sync_service() {
-    return static_cast<syncer::MockSyncService*>(
+  syncer::TestSyncService* test_sync_service() {
+    return static_cast<syncer::TestSyncService*>(
         SyncServiceFactory::GetForProfile(profile_.get()));
   }
 
@@ -148,6 +153,8 @@ class PrivacyTableViewControllerTest
 
   bool SoftLockEnabled() { return std::get<1>(GetParam()); }
 
+  bool PasswordLeakCheckMoveEnabled() { return std::get<2>(GetParam()); }
+
   web::WebTaskEnvironment task_environment_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   std::unique_ptr<TestProfileIOS> profile_;
@@ -164,9 +171,9 @@ TEST_P(PrivacyTableViewControllerTest, TestModel) {
   CheckController();
 
   int expectedNumberOfSections = 7;
-
-  // IncognitoInterstitial section.
-  expectedNumberOfSections++;
+  if (PasswordLeakCheckMoveEnabled()) {
+    expectedNumberOfSections += 1;
+  }
   EXPECT_EQ(expectedNumberOfSections, NumberOfSections());
 
   int currentSection = 0;
@@ -175,13 +182,6 @@ TEST_P(PrivacyTableViewControllerTest, TestModel) {
   CheckTextCellTextAndDetailText(
       l10n_util::GetNSString(IDS_IOS_CLEAR_BROWSING_DATA_TITLE), nil,
       currentSection, 0);
-
-  // PrivacyGuide section.
-  currentSection++;
-  EXPECT_EQ(1, NumberOfItemsInSection(currentSection));
-  CheckTextCellTextAndDetailText(
-      l10n_util::GetNSString(IDS_IOS_PRIVACY_GUIDE_TITLE), nil, currentSection,
-      0);
 
   // SafeBrowsing section.
   currentSection++;
@@ -195,6 +195,15 @@ TEST_P(PrivacyTableViewControllerTest, TestModel) {
   EXPECT_EQ(1, NumberOfItemsInSection(currentSection));
   CheckSwitchCellStateAndTextWithId(NO, IDS_IOS_SETTINGS_HTTPS_ONLY_MODE_TITLE,
                                     currentSection, 0);
+
+  // Password leak check section.
+  if (PasswordLeakCheckMoveEnabled()) {
+    currentSection++;
+    EXPECT_EQ(1, NumberOfItemsInSection(currentSection));
+    CheckSwitchCellStateAndTextWithId(
+        YES, IDS_IOS_SAFE_BROWSING_STANDARD_PROTECTION_LEAK_CHECK_TITLE,
+        currentSection, 0);
+  }
 
   // WebServices section.
   currentSection++;
@@ -259,51 +268,24 @@ TEST_P(PrivacyTableViewControllerTest, TestModel) {
 
   // Testing section index and text of the privacy footer.
   CheckSectionFooter(l10n_util::GetNSString(IDS_IOS_PRIVACY_SIGNED_OUT_FOOTER),
-                     /* section= */ expectedNumberOfSections - 1);
+                     /* section= */ NumberOfSections() - 1);
 }
 
 // Tests PrivacyTableViewController sets the correct privacy footer for a
-// non-syncing user.
-TEST_P(PrivacyTableViewControllerTest, TestModelFooterWithSyncDisabled) {
-  ON_CALL(*mock_sync_service()->GetMockUserSettings(),
-          IsInitialSyncFeatureSetupComplete())
-      .WillByDefault(Return(false));
-
+// signed out user.
+TEST_P(PrivacyTableViewControllerTest, TestModelFooterSignedOut) {
   CreateController();
   CheckController();
 
   int expectedNumberOfSections = 7;
-
-  // IncognitoInterstitial section.
-  expectedNumberOfSections++;
+  if (PasswordLeakCheckMoveEnabled()) {
+    expectedNumberOfSections += 1;
+  }
   EXPECT_EQ(expectedNumberOfSections, NumberOfSections());
 
   // Testing section index and text of the privacy footer.
   CheckSectionFooter(l10n_util::GetNSString(IDS_IOS_PRIVACY_SIGNED_OUT_FOOTER),
-                     /* section= */ expectedNumberOfSections - 1);
-}
-
-// Tests PrivacyTableViewController sets the correct privacy footer for a
-// syncing user.
-TEST_P(PrivacyTableViewControllerTest, TestModelFooterWithSyncEnabled) {
-  ON_CALL(*mock_sync_service()->GetMockUserSettings(),
-          IsInitialSyncFeatureSetupComplete())
-      .WillByDefault(Return(true));
-  ON_CALL(*mock_sync_service(), HasSyncConsent()).WillByDefault(Return(true));
-
-  CreateController();
-  CheckController();
-
-  int expectedNumberOfSections = 7;
-
-  // IncognitoInterstitial section.
-  expectedNumberOfSections++;
-  EXPECT_EQ(expectedNumberOfSections, NumberOfSections());
-
-  // Testing section index and text of the privacy footer.
-  CheckSectionFooter(
-      l10n_util::GetNSString(IDS_IOS_PRIVACY_SYNC_AND_GOOGLE_SERVICES_FOOTER),
-      /* section= */ expectedNumberOfSections - 1);
+                     /* section= */ NumberOfSections() - 1);
 }
 
 // Tests that the Enhanced Safe Browsing Inline Promo is triggered when a
@@ -338,5 +320,6 @@ INSTANTIATE_TEST_SUITE_P(
                          IncognitoModePrefs::kEnabled,
                          IncognitoModePrefs::kDisabled,
                          IncognitoModePrefs::kForced),
-                     /*softLockEnabled*/ testing::Bool()));
+                     /*softLockEnabled*/ testing::Bool(),
+                     /*passwordLeakCheckMoveEnabled*/ testing::Bool()));
 }  // namespace

@@ -35,28 +35,34 @@ class FieldTrialsHandler : public content::WebUIMessageHandler {
 
   // Returns the state of all field trials. Returns a `FieldTrialState` from
   // components/metrics/debug/browser_proxy.ts.
-  base::Value::Dict GetFieldTrialStateValue();
+  base::DictValue GetFieldTrialStateValue();
 
   // Handlers for js calls.
 
   // fetchTrialState() grabs the state of studies and calls populateState() with
   // the result.
-  void HandleFetchState(const base::Value::List& args);
+  void HandleFetchState(const base::ListValue& args);
 
   // setTrialEnrollState(callback, trial, group, enabled) overrides the enroll
   // state of a field trial which will be realized after a restart.
-  void HandleSetEnrollState(const base::Value::List& args);
+  void HandleSetEnrollState(const base::ListValue& args);
 
   // restart() triggers a restart of Chrome.
-  void HandleRestart(const base::Value::List& args);
+  void HandleRestart(const base::ListValue& args);
 
   // lookupTrialOrGroupName(name) is called when the user types in a a study or
   // experiment name. If the name matches a known study or experiment, this
   // provides the page a mapping from hash to name for presentation.
-  void HandleLookupTrialOrGroupName(const base::Value::List& args);
+  void HandleLookupTrialOrGroupName(const base::ListValue& args);
 
   // One-time initialization for this class.
-  void InitializeFieldTrials();
+  void InitializeFieldTrials(
+      base::OnceCallback<void(base::ValueView)> done_callback);
+
+  // Refreshes the field trial overrides with the given `studies`.
+  void RefreshFieldTrialOverrides(
+      base::OnceCallback<void(base::ValueView)> done_callback,
+      std::vector<variations::StudyGroupNames> studies);
 
   // Turns on or off an experiment override, which will be realized after a
   // restart.
@@ -65,9 +71,14 @@ class FieldTrialsHandler : public content::WebUIMessageHandler {
   raw_ptr<Profile> profile_;
   bool show_names_ = false;
   bool restart_required_ = false;
-  bool initialized_field_trials_ = false;
-  std::vector<variations::StudyGroupNames> studies_;
+
+  // The studies available to force. This is only populated after the first
+  // call to `InitializeFieldTrials()`.
+  std::optional<std::vector<variations::StudyGroupNames>> studies_;
+
   base::flat_map<std::string, std::string> overrides_;
+
+  base::WeakPtrFactory<FieldTrialsHandler> weak_ptr_factory_{this};
 };
 
 #endif  // CHROME_BROWSER_UI_WEBUI_METRICS_INTERNALS_FIELD_TRIALS_HANDLER_H_

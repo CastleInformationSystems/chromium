@@ -89,6 +89,7 @@ declare global {
         NEED_PASSWORD = 'need_password',
         CANCELLED = 'cancelled',
         BUSY = 'busy',
+        CORRUPTED = 'corrupted',
       }
 
       export enum FormatFileSystemType {
@@ -367,10 +368,11 @@ declare global {
         ONEDRIVE = 'onedrive',
       }
 
-      export enum CloudProvider {
+      export enum MigrationDestination {
         NOT_SPECIFIED = 'not_specified',
         GOOGLE_DRIVE = 'google_drive',
         ONEDRIVE = 'onedrive',
+        DELETE = 'delete',
       }
 
       export interface FileTaskDescriptor {
@@ -560,7 +562,8 @@ declare global {
         driveFsBulkPinningEnabled: boolean;
         localUserFilesAllowed: boolean;
         defaultLocation: DefaultLocation;
-        skyVaultMigrationDestination: CloudProvider;
+        skyVaultMigrationDestination: MigrationDestination;
+        skyVaultMigrationStartTime?: string;
       }
 
       export interface PreferencesChange {
@@ -985,14 +988,6 @@ declare global {
       export function getCrostiniSharedPaths(
           observeFirstForSession: boolean, vmName: string,
           callback: (response: CrostiniSharedPathResponse) => void): void;
-
-      export function getLinuxPackageInfo(
-          entry: Entry,
-          callback: (linux_package_info: LinuxPackageInfo) => void): void;
-
-      export function installLinuxPackage(
-          entry: Entry,
-          callback: (status: InstallLinuxPackageStatus) => void): void;
 
       export function importCrostiniImage(entry: Entry): void;
 

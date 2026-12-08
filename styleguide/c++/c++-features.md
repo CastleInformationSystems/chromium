@@ -9,11 +9,13 @@ subprojects can choose to be more restrictive if necessary for toolchain
 support._
 
 The C++ language has in recent years received an updated standard every three
-years (C++11, C++14, etc.). For various reasons, Chromium does not immediately
-allow new features on the publication of such a standard. Instead, once
-Chromium supports the toolchain to a certain extent (e.g., build support is
-ready), a standard is declared "_initially supported_", with new
-language/library features banned pending discussion but not yet allowed.
+years (C++11, C++14, etc.).
+[For various reasons](https://chromium.googlesource.com/chromium/src/+/main/docs/process/c++_version_upgrades.md),
+Chromium does not immediately allow new features on the publication of such a
+standard. Instead, once Chromium supports the toolchain to a certain extent
+(e.g., build support is ready), a standard is declared "_initially supported_",
+with new language/library features banned pending discussion but not yet
+allowed.
 
 You can propose changing the status of a feature by sending an email to
 [cxx@chromium.org](https://groups.google.com/a/chromium.org/forum/#!forum/cxx).
@@ -33,8 +35,14 @@ The current status of existing standards and Abseil features is:
 *   **C++17:** _Default allowed; see banned features below_
 *   **C++20:** _Initially supported November 13, 2023; see allowed/banned/TBD
     features below_
-*   **C++23:** _Not yet supported_
-*   **Abseil:** _Default allowed; see banned features below_
+*   **C++23:** _Initially supported January 2026; see allowed/banned/TBD
+    features below_
+*   **C++26:** _Not yet supported_
+*   **Abseil:** _Default allowed; see banned/TBD features below. The following
+    dates represent the start of the two-year TBD periods for certain parts of
+    Abseil:_
+      * absl::linked_hash_set & map: Initially added to third_party Dec 30, 2025
+      * absl::optional_ref: Initially added to third_party Feb 25, 2026
 
 ## Banned features and third-party code
 
@@ -585,29 +593,6 @@ Overlaps with utilities in `base/strings/string_number_conversions.h`, which are
 easier to use correctly.
 ***
 
-### std::in_place{_type,_index}[_t] <sup>[banned]</sup>
-
-```c++
-std::variant<int, float> v{std::in_place_type<int>, 1.4};
-```
-
-**Description:** `std::in_place_type` and `std::in_place_index` are
-disambiguation tags for `std::variant` and `std::any` to indicate that the
-object should be constructed in-place.
-
-**Documentation:**
-[`std::in_place_type`](https://en.cppreference.com/w/cpp/utility/in_place)
-
-**Notes:**
-*** promo
-Banned for now because `std::variant` and `std::any` are banned. Because
-`absl::variant` is used instead, and it requires `absl::in_place_type`, use
-`absl::in_place_type` for non-Abseil Chromium
-code.
-
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZspmuJPpv6s)
-***
-
 ### std::{pmr::memory_resource,polymorphic_allocator} <sup>[banned]</sup>
 
 ```c++
@@ -660,24 +645,6 @@ int count = std::uncaught_exceptions();
 **Notes:**
 *** promo
 Banned because exceptions are banned.
-***
-
-### std::variant <sup>[banned]</sup>
-
-```c++
-std::variant<int, double> v = 12;
-```
-
-**Description:** The class template `std::variant` represents a type-safe
-`union`. An instance of `std::variant` at any given time holds a value of one of
-its alternative types (it's also possible for it to be valueless).
-
-**Documentation:**
-[`std::variant`](https://en.cppreference.com/w/cpp/utility/variant)
-
-**Notes:**
-*** promo
-[Will be allowed soon](https://crbug.com/1373620); for now, use `absl::variant`.
 ***
 
 ### Transparent std::owner_less <sup>[banned]</sup>
@@ -748,6 +715,31 @@ declaring a template type for each such parameter.
 **Notes:**
 *** promo
 [Migration bug](https://crbug.com/1414526)
+***
+
+### Aggregate initialization using parentheses <sup>[allowed]</sup>
+
+```c++
+struct B {
+  int a;
+  int&& r;
+} b2(1, 1);  // Warning: dangling reference
+```
+
+**Description:** Allows initialization of aggregates using parentheses, not just
+braces.
+
+**Documentation:**
+[Aggregate initialization](https://en.cppreference.com/w/cpp/language/aggregate_initialization),
+[Direct initialization](https://en.cppreference.com/w/cpp/language/direct_initialization)
+
+**Notes:**
+*** promo
+There are subtle but important differences between brace-init and paren-init of
+aggregates. The parenthesis style has some pitfalls, e.g. allowing narrowing
+conversions and not extending lifetimes of temporaries bound to references, but
+this matches the behavior of paren-init of non-aggregate types which is already
+allowed.
 ***
 
 ### consteval <sup>[allowed]</sup>
@@ -1348,9 +1340,8 @@ it's an implementation detail that the data is contiguous (e.g.
 ### std::remove_cvref[_t] <sup>[allowed]</sup>
 
 ```c++
-template <typename T,
-          typename = std::enable_if_t<std::is_same_v<std::remove_cvref_t<T>,
-                                                     int>>>
+template <typename T>
+  requires (std::is_same_v<std::remove_cvref_t<T>, int>)
 void foo(T t);
 ```
 
@@ -1427,6 +1418,28 @@ of data is string-like and not an arbitrary binary blob, prefer
 `std::string[_view]` over `char*`.
 ***
 
+### Coroutines <sup>[banned]</sup>
+
+```c++
+co_return 1;
+```
+
+**Description:** Allows writing functions that logically block while physically
+returning control to a caller. This enables writing some kinds of async code in
+simple, straight-line ways without storing state in members or binding
+callbacks.
+
+**Documentation:**
+[Coroutines](https://en.cppreference.com/w/cpp/language/coroutines)
+
+**Notes:**
+*** promo
+Requires significant support code and planning around API and migration, see
+[discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ehMerLApxr8/m/5vzoHqCgCwAJ).
+Re-evaluate once supported on win32 and there is a plan for how to integrate
+with Chrome task scheduling.
+***
+
 ### Modules <sup>[banned]</sup>
 
 ```c++
@@ -1478,28 +1491,6 @@ form) on members of unions due to
 ## C++20 Banned Library Features {#library-blocklist-20}
 
 The following C++20 library features are not allowed in the Chromium codebase.
-
-### std::atomic_ref <sup>[banned]</sup>
-
-```c++
-struct S { int a; int b; };
-S not_atomic;
-std::atomic_ref<S> is_atomic(not_atomic);
-```
-
-**Description:** Allows atomic access to objects that might not themselves be
-atomic types. While any atomic_ref to an object exists, the object must be
-accessed exclusively through atomic_ref instances.
-
-**Documentation:**
-[`std::atomic_ref`](https://en.cppreference.com/w/cpp/atomic/atomic_ref)
-
-**Notes:**
-*** promo
-Banned due to being [unimplemented in libc++](https://reviews.llvm.org/D72240).
-
-[Migration bug](https://crbug.com/1422701) (once this is allowed)
-***
 
 ### std::bind_front <sup>[banned]</sup>
 
@@ -1569,6 +1560,41 @@ encoded using the current C locale.
 Chromium functionality should not vary with the C locale.
 ***
 
+### &lt;coroutine&gt; <sup>[banned]</sup>
+
+```c++
+#include <coroutine>
+```
+
+**Description:** Header which defines various core coroutine types.
+
+**Documentation:**
+[Coroutine support](https://en.cppreference.com/w/cpp/coroutine)
+
+**Notes:**
+*** promo
+See notes on "Coroutines" above.
+***
+
+### &lt;format&gt; <sup>[banned]</sup>
+
+```c++
+std::cout << std::format("Hello {}!\n", "world");
+```
+
+**Description:** Utilities for producing formatted strings.
+
+**Documentation:**
+[Formatting library](https://en.cppreference.com/w/cpp/utility/format)
+
+**Notes:**
+*** promo
+Has both pros and cons compared to `absl::StrFormat` (which we use internally in
+base::StringPrintf). Migration would be nontrivial due to string format
+specifiers being different. The external {fmt} library might be a better
+candidate to switch to.
+***
+
 ### Range factories and range adaptors <sup>[banned]</sup>
 
 ```c++
@@ -1616,6 +1642,24 @@ primarily allow authors to create similar functionality.
 [Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZnIbkfJ0Glw)
 ***
 
+### &lt;source_location&gt; <sup>[banned]</sup>
+
+```c++
+#include <source_location>
+```
+
+**Description:** Provides a class that can hold source code details such as
+filenames, function names, and line numbers.
+
+**Documentation:**
+[Standard library header `<source_location>`](https://en.cppreference.com/w/cpp/header/source_location)
+
+**Notes:**
+*** promo
+Regresses binary size vs. `base::Location`, see
+[discussion here](https://groups.google.com/a/chromium.org/g/cxx/c/2BsvGgWfNWo/m/2SO4F2b4AAAJ).
+***
+
 ### &lt;span&gt; <sup>[banned]</sup>
 
 ```c++
@@ -1652,6 +1696,23 @@ Banned because it is not guaranteed to be SFINAE-compatible. Use
 base::to_address, which does guarantee this.
 ***
 
+### std::u8string <sup>[banned]</sup>
+
+```c++
+std::u8string str = u8"Foo";
+```
+
+**Description:** A string whose character type is `char8_t`, intended to hold
+UTF-8-encoded text.
+
+**Documentation:**
+[`std::basic_string`](https://en.cppreference.com/w/cpp/string/basic_string)
+
+**Notes:**
+*** promo
+See notes on `char8_t` above.
+***
+
 ### &lt;syncstream&gt; <sup>[banned]</sup>
 
 ```c++
@@ -1670,126 +1731,570 @@ Banned due to being unimplemented per
 Reevaluate usefulness once implemented.
 ***
 
-## C++20 TBD Language Features {#core-review-20}
+## C++23 Allowed Language Features {#core-allowlist-23}
 
-The following C++20 language features are not allowed in the Chromium codebase.
+The following C++23 language features are allowed in the Chromium codebase.
+
+### #elifdef, #elifndef <sup>[allowed]</sup>
+
+```c++
+#ifdef FOO
+...
+#elifdef BAR  // New.
+...
+#elifndef BAZ  // New.
+...
+#endif
+```
+
+**Description:** New conditional inclusion preprocessor directives.
+
+**Documentation:**
+[Conditional inclusion](https://en.cppreference.com/w/cpp/preprocessor/conditional.html)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/V6YD6hOjnE8)
+***
+
+### if consteval <sup>[allowed]</sup>
+
+```c++
+if consteval {
+  ...
+}
+```
+
+**Description:** consteval if statement. This removes some gotchas with
+[std::is_constant_evaluated()](https://en.cppreference.com/w/cpp/types/is_constant_evaluated.html#Notes),
+which needs to be used with a runtime if (rather than constexpr if) to be
+meaningful.
+
+**Documentation:**
+[if statement](https://en.cppreference.com/w/cpp/language/if)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/1e90vNHYVFc)
+***
+
+### Static operators () and [] <sup>[allowed]</sup>
+
+```
+struct FooHash {
+  // Does not take an implicit pointer to `this`, which would have been useless.
+  static size_t operator()(const Foo& foo) {
+    return ...;
+  }
+};
+```
+
+**Description:** Static operators () and []
+
+**Documentation:**
+[Operator overloading](https://en.cppreference.com/w/cpp/language/operators.html)
+
+**Notes:**
+*** promo
+Avoids unnecessary `this` argument for functors, improving performance.
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/_-d7yyX8EeU).
+***
+
+## C++23 Allowed Library Features {#library-allowlist-23}
+
+The following C++23 library features are allowed in the Chromium codebase.
+
+### std::basic_string::contains <sup>[allowed]</sup>
+
+```c++
+if (str.contains("foo")) ...
+```
+
+**Description:** More concise substring check.
+
+**Documentation:**
+[std::basic_string::contains](https://en.cppreference.com/w/cpp/string/basic_string/contains)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/2RuNgRdeeYg)
+***
+
+### std::byteswap <sup>[allowed]</sup>
+
+```c++
+auto x = std::byteswap(y);
+```
+
+**Description:** Reverses the bytes of an integer.
+
+**Documentation:**
+[std::byteswap](https://en.cppreference.com/w/cpp/numeric/byteswap)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/U2zUF-xOj6A/m/ZiRRZdr7AwAJ)
+***
+
+### Various new ranges algorithms <sup>[allowed]</sup>
+
+```c++
+std::ranges::contains, std::ranges::contains_subrange
+std::ranges::starts_with
+std::ranges::ends_with
+std::ranges::find_last, std::ranges::find_last_if, std::ranges::find_last_if_not
+std::ranges::iota
+std::ranges::fold_left
+std::ranges::fold_left_with_iter
+// The ones below are pending libc++ implementation as of 01/2026.
+std::ranges::shift_left, std::ranges::shift_right
+std::ranges::fold_left_first
+std::ranges::fold_right
+std::ranges::fold_right_last
+std::ranges::fold_left_first_with_iter
+```
+
+**Description:** Various new ranges algorithms
+
+**Documentation:**
+[`<algorithm>`](https://en.cppreference.com/w/cpp/header/algorithm.html)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/wZg3s5m6rOE).
+Migration of base::Contains() tracked [here](https://crbug.com/470391351).
+***
+
+### Constructing containers with std::from_range <sup>[allowed]</sup>
+
+```c++
+std::set<int> a_very_long_container_name = {1, 2, 3};
+std::vector<int> old_way(
+  a_very_long_container_name.begin(), a_very_long_container_name.end());
+std::vector<int> new_way(std::from_range, a_very_long_container_name);
+```
+
+**Description:** More concise conversion from one container type to another.
+
+**Documentation:**
+[std::from_range](https://en.cppreference.com/w/cpp/ranges/from_range.html)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZzSLYf6-KwQ).
+See also std::ranges::to which offers something similar.
+***
+
+### std::to_underlying <sup>[allowed]</sup>
+
+```c++
+auto x = std::to_underlying(enum_val);
+```
+
+**Description:** Converts an enumeration to its underlying type.
+
+**Documentation:**
+[std::to_underlying](https://en.cppreference.com/w/cpp/utility/to_underlying)
+
+**Notes:**
+*** promo
+Migration from `base::to_underlying` is tracked in https://crbug.com/470039537.
+***
+
+### Monadic operations for std::optional <sup>[allowed]</sup>
+
+```c++
+opt.and_then(f).transform(g).or_else(h);
+```
+
+**Description:** `and_then`, `transform`, `or_else` member functions.
+
+**Documentation:**
+[std::optional](https://en.cppreference.com/w/cpp/utility/optional)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/7V8Oe67I6WE).
+***
+
+## C++23 TBD Language Features {#core-review-23}
+
+The following C++23 language features are not allowed in the Chromium codebase.
 See the top of this page on how to propose moving a feature from this list into
 the allowed or banned sections.
 
-### Aggregate initialization using parentheses <sup>[tbd]</sup>
+### Explicit object parameter <sup>[tbd]</sup>
 
 ```c++
-struct B {
-  int a;
-  int&& r;
-} b2(1, 1);  // Warning: dangling reference
+struct S {
+  void f(this S& self);
+};
 ```
 
-**Description:** Allows initialization of aggregates using parentheses, not just
-braces.
+**Description:** Allows explicit specification of the object parameter (deducing `this`) in member functions.
 
 **Documentation:**
-[Aggregate initialization](https://en.cppreference.com/w/cpp/language/aggregate_initialization),
-[Direct initialization](https://en.cppreference.com/w/cpp/language/direct_initialization)
+[Explicit object parameter](https://en.cppreference.com/w/cpp/language/member_functions#Explicit_object_parameter)
 
 **Notes:**
 *** promo
-There are subtle but important differences between brace- and paren-init of
-aggregates. The parenthesis style appears to have more pitfalls (allowing
-narrowing conversions, not extending lifetimes of temporaries bound to
-references).
+None
 ***
 
-### Coroutines <sup>[tbd]</sup>
+### Multidimensional subscript operator <sup>[tbd]</sup>
 
 ```c++
-co_return 1;
+struct S {
+  int operator[](int i, int j);
+};
 ```
 
-**Description:** Allows writing functions that logically block while physically
-returning control to a caller. This enables writing some kinds of async code in
-simple, straight-line ways without storing state in members or binding
-callbacks.
+**Description:** Allows multiple arguments in the subscript operator.
 
 **Documentation:**
-[Coroutines](https://en.cppreference.com/w/cpp/language/coroutines)
+[Operator overloading](https://en.cppreference.com/w/cpp/language/operators#Array_subscript_operator)
 
 **Notes:**
 *** promo
-Requires significant support code and planning around API and migration.
+None
 ***
 
-## C++20 TBD Library Features {#library-review-20}
+### auto(x), auto{x} <sup>[tbd]</sup>
 
-The following C++20 library features are not allowed in the Chromium codebase.
+```c++
+void f(const int& i) {
+  auto copy = auto(i);
+}
+```
+
+**Description:** Prvalue copy (decay-copy).
+
+**Documentation:**
+[Functional cast](https://en.cppreference.com/w/cpp/language/explicit_cast)
+
+**Notes:**
+*** promo
+None
+***
+
+### [[assume]] <sup>[tbd]</sup>
+
+```c++
+[[assume(n > 0)]];
+```
+
+**Description:** Provides a hint to the optimizer.
+
+**Documentation:**
+[dcl.attr.assume](https://en.cppreference.com/w/cpp/language/attributes/assume)
+
+**Notes:**
+*** promo
+None
+***
+
+### #warning <sup>[tbd]</sup>
+
+```c++
+#warning "This is a warning"
+```
+
+**Description:** Standardized preprocessor warning directive.
+
+**Documentation:**
+[#warning](https://en.cppreference.com/w/cpp/preprocessor/warning)
+
+**Notes:**
+*** promo
+This was standardized in C++23, but was already supported by clang.
+From thakis@: #warning doesn't honor -Werror, and we want things to either be
+errors, or silent.
+***
+
+### Literal suffix for size_t <sup>[tbd]</sup>
+
+```c++
+auto s = 10uz;
+```
+
+**Description:** Literal suffix `z` or `uz` for `std::size_t`.
+
+**Documentation:**
+[Integer literal](https://en.cppreference.com/w/cpp/language/integer_literal)
+
+**Notes:**
+*** promo
+None
+***
+
+### Named character escapes <sup>[tbd]</sup>
+
+```c++
+auto c = "\N{LATIN CAPITAL LETTER A}";
+```
+
+**Description:** Universal character names using `\N{...}`.
+
+**Documentation:**
+[Escape sequences](https://en.cppreference.com/w/cpp/language/escape)
+
+**Notes:**
+*** promo
+None
+***
+
+## C++23 TBD Library Features {#library-review-23}
+
+The following C++23 library features are not allowed in the Chromium codebase.
 See the top of this page on how to propose moving a feature from this list into
 the allowed or banned sections.
 
-### &lt;coroutine&gt; <sup>[tbd]</sup>
+### std::expected <sup>[tbd]</sup>
 
 ```c++
-#include <coroutine>
+std::expected<int, std::string> e;
 ```
 
-**Description:** Header which defines various core coroutine types.
+**Description:** A vocabulary type that contains an expected value or an error.
 
 **Documentation:**
-[Coroutine support](https://en.cppreference.com/w/cpp/coroutine)
+[std::expected](https://en.cppreference.com/w/cpp/utility/expected)
 
 **Notes:**
 *** promo
-See notes on "Coroutines" above.
+Overlaps with `base::expected`.
 ***
 
-### &lt;format&gt; <sup>[tbd]</sup>
+### std::flat_map, std::flat_multimap, std::flat_set, std::flat_multiset <sup>[tbd]</sup>
 
 ```c++
-std::cout << std::format("Hello {}!\n", "world");
+std::flat_map<int, std::string> map;
 ```
 
-**Description:** Utilities for producing formatted strings.
+**Description:** Container adaptors that provide the functionality of associative containers using sorted vectors.
 
 **Documentation:**
-[Formatting library](https://en.cppreference.com/w/cpp/utility/format)
+[std::flat_map](https://en.cppreference.com/w/cpp/container/flat_map)
+[std::flat_multimap](https://en.cppreference.com/w/cpp/container/flat_multimap)
+[std::flat_set](https://en.cppreference.com/w/cpp/container/flat_set)
+[std::flat_multiset](https://en.cppreference.com/w/cpp/container/flat_multiset)
 
 **Notes:**
 *** promo
-Has both pros and cons compared to `absl::StrFormat` (which we don't yet use).
-Migration would be nontrivial.
+Overlaps with `base::flat_map` and `base::flat_set`.
 ***
 
-### &lt;source_location&gt; <sup>[tbd]</sup>
+### std::out_ptr, std::inout_ptr <sup>[tbd]</sup>
 
 ```c++
-#include <source_location>
+std::unique_ptr<T> p;
+void GetT(T** out);
+GetT(std::out_ptr(p));
 ```
 
-**Description:** Provides a class that can hold source code details such as
-filenames, function names, and line numbers.
+**Description:** Smart pointer adapters for functions that take raw pointers as
+out-parameters.
 
 **Documentation:**
-[Standard library header `<source_location>`](https://en.cppreference.com/w/cpp/header/source_location)
+[std::out_ptr](https://en.cppreference.com/w/cpp/memory/out_ptr_t/out_ptr),
+[std::inout_ptr](https://en.cppreference.com/w/cpp/memory/inout_ptr_t/inout_ptr)
 
 **Notes:**
 *** promo
-Seems to regress code size vs. `base::Location`.
+None
 ***
 
-### std::u8string <sup>[tbd]</sup>
+### std::mdspan <sup>[tbd]</sup>
 
 ```c++
-std::u8string str = u8"Foo";
+std::mdspan m(ptr, 10, 10);
 ```
 
-**Description:** A string whose character type is `char8_t`, intended to hold
-UTF-8-encoded text.
+**Description:** Multidimensional array view.
 
 **Documentation:**
-[`std::basic_string`](https://en.cppreference.com/w/cpp/string/basic_string)
+[std::mdspan](https://en.cppreference.com/w/cpp/container/mdspan)
 
 **Notes:**
 *** promo
-See notes on `char8_t` above.
+We ban std::span in favor of base::span, which has better safety guarantees.
+If we want to support this, maybe we should implement base::mdspan.
+***
+
+### std::ranges::to <sup>[tbd]</sup>
+
+```c++
+std::set<int> s = {1, 2, 3};
+auto u = std::ranges::to<std::vector>(s);
+auto v = s | std::ranges::to<std::vector>();
+```
+
+**Description:** Converts a range to a container.
+
+**Documentation:**
+[std::ranges::to](https://en.cppreference.com/w/cpp/ranges/to)
+
+**Notes:**
+*** promo
+We should ban the 2nd case in the snippet (use as an adaptor), but might want to
+allow the 1st case (simple container conversion). Note there's also
+std::from_range for use cases like the 1st one.
+***
+
+### Range Formatting <sup>[tbd]</sup>
+
+```c++
+LOG(INFO) << std::format("Values: {}", my_vector);
+```
+
+**Description:** Extends `<format>` to support printing containers and ranges.
+
+**Documentation:**
+[`<format>`](https://en.cppreference.com/w/cpp/utility/format/format.html)
+
+**Notes:**
+*** promo
+As of 01/2026, `<format>` is still a TBD feature from C++20.
+***
+
+### std::print <sup>[tbd]</sup>
+
+```c++
+std::print("Hello {}", "world");
+```
+
+**Description:** Formatted output.
+
+**Documentation:**
+[Print functions](https://en.cppreference.com/w/cpp/io/print)
+
+**Notes:**
+*** promo
+Overlaps with LOG() and friends.
+***
+
+### std::generator <sup>[tbd]</sup>
+
+```c++
+std::generator<int> gen() { co_yield 1; }
+```
+
+**Description:** Coroutine generator.
+
+**Documentation:**
+[std::generator](https://en.cppreference.com/w/cpp/coroutine/generator)
+
+**Notes:**
+*** promo
+As of 01/2026, coroutine support in Chromium is still TBD.
+***
+
+### std::stacktrace <sup>[tbd]</sup>
+
+```c++
+auto trace = std::stacktrace::current();
+```
+
+**Description:** Captures a stack trace.
+
+**Documentation:**
+[std::stacktrace](https://en.cppreference.com/w/cpp/utility/stacktrace)
+
+**Notes:**
+*** promo
+Overlaps with `base::debug::StackTrace`.
+***
+
+### std::move_only_function <sup>[tbd]</sup>
+
+```c++
+std::move_only_function<void()> f = [x = std::make_unique<int>(1)] {};
+```
+
+**Description:** Function wrapper for move-only objects.
+
+**Documentation:**
+[std::move_only_function](https://en.cppreference.com/w/cpp/utility/functional/move_only_function)
+
+**Notes:**
+*** promo
+Overlaps with `base::OnceCallback`.
+***
+
+### std::unreachable <sup>[tbd]</sup>
+
+```c++
+std::unreachable();
+```
+
+**Description:** Indicates a codepath that is unreachable and invokes undefined
+behavior if executed.
+
+**Documentation:**
+[std::unreachable](https://en.cppreference.com/w/cpp/utility/unreachable)
+
+**Notes:**
+*** promo
+Standard version of `__builtin_unreachable()`. Unlike `NOTREACHED()`, which
+cleanly aborts, this hints the compiler to optimize assuming this point is
+unreachable, with no bounds on how the program behaves if the annotation was
+wrong. This and `__builtin_unreachable()` should only be used in rare
+circumstances.
+***
+
+### std::spanstream <sup>[tbd]</sup>
+
+```c++
+std::spanstream s(buffer);
+```
+
+**Description:** Input/output stream using a span as buffer.
+
+**Documentation:**
+[std::spanstream](https://en.cppreference.com/w/cpp/header/spanstream.html)
+
+**Notes:**
+*** promo
+None
+***
+
+### Fixed width floating-point types <sup>[tbd]</sup>
+
+```c++
+#include <stdfloat>
+
+int main()
+{
+    std::float64_t f = 0.1f64;
+}
+```
+
+**Description:** Similar to int32_t and friends but for floats.
+
+**Documentation:**
+[<stdfloat>](https://en.cppreference.com/w/cpp/types/floating-point.html#Fixed_width_floating-point_types)
+
+**Notes:**
+*** promo
+None
+***
+
+### std::start_lifetime_as <sup>[tbd]</sup>
+
+```c++
+void* storage = std::malloc(sizeof(T));
+T* p = std::start_lifetime_as<T>(storage);
+```
+
+**Description:** Explicitly starts the lifetime of an object of type T in the
+given storage.
+
+**Documentation:**
+[std::start_lifetime_as](https://en.cppreference.com/w/cpp/memory/start_lifetime_as)
+
+**Notes:**
+*** promo
+None
 ***
 
 ## Abseil Banned Library Features {#absl-blocklist}
@@ -2028,7 +2533,7 @@ const std::string& MyString() {
 type T that behaves as an object of type T but never calls T's destructor.
 
 **Documentation:**
-[no_destructor.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/base/no_desctructor.h)
+[no_destructor.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/base/no_destructor.h)
 
 **Notes:**
 *** promo
@@ -2041,7 +2546,7 @@ this and migrate to it.
 ### Nullability annotations <sup>[banned]</sup>
 
 ```c++
-void PaySalary(absl::NotNull<Employee *> employee) {
+void PaySalary(Employee* absl_nonnull employee) {
   pay(*employee);  // OK to dereference
 }
 ```
@@ -2061,7 +2566,7 @@ enforcement.
 
 ```c++
 absl::optional<int> Func(bool b) {
-  return b ? absl::make_optional(1) : abl::nullopt;
+  return b ? absl::make_optional(1) : absl::nullopt;
 }
 ```
 
@@ -2137,7 +2642,7 @@ absl::string_view
 **Notes:**
 *** promo
 Originally banned due to only working with 8-bit characters. Now it is
-unnecessary because, in Chromium, it is the same type as `std::string_view`.
+unnecessary because it is the same type as `std::string_view`.
 Please use `std::string_view` instead.
 ***
 
@@ -2205,3 +2710,101 @@ absolute time and civil time.
 *** promo
 Overlaps with `base/time/`.
 ***
+
+### Variant <sup>[banned]</sup>
+
+```c++
+absl::bad_variant_access;
+absl::get;
+absl::get_if;
+absl::holds_alternative;
+absl::monostate;
+absl::variant;
+absl::variant_alternative;
+absl::variant_alternative_t;
+absl::variant_npos;
+absl::variant_size;
+absl::variant_size_v;
+absl::visit;
+```
+
+**Description:** A backport of C++17's std::variant type-safe union and related utilities.
+
+**Notes:**
+*** promo
+These are just aliases to the std counterparts these days. Use std instead.
+***
+
+### Utility library <sup>[banned]</sup>
+
+```c++
+absl::apply;
+absl::exchange;
+absl::forward;
+absl::in_place;
+absl::in_place_index;
+absl::in_place_index_t;
+absl::in_place_t;
+absl::in_place_type;
+absl::in_place_type_t;
+absl::index_sequence;
+absl::index_sequence_for;
+absl::integer_sequence;
+absl::make_from_tuple;
+absl::make_index_sequence;
+absl::make_integer_sequence;
+absl::move;
+```
+
+**Description:** Backports of various C++17 template utilities.
+
+**Notes:**
+*** promo
+These are just aliases to the std counterparts these days. Use std instead.
+***
+
+## Abseil TBD Features {#absl-review}
+
+The following Abseil library features are not allowed in the Chromium codebase.
+See the top of this page on how to propose moving a feature from this list into
+the allowed or banned sections.
+
+### absl::linked_hash_set, absl::linked_hash_map <sup>[tbd]</sup>
+
+```c++
+absl::linked_hash_set<int> m;
+m.insert(2);
+m.insert(1);
+m.insert(3);
+EXPECT_THAT(m, ElementsAre(2, 1, 3));
+```
+
+**Description:** A simple insertion-ordered set or map. It provides O(1)
+amortized insertions and lookups, as well as iteration in the insertion order.
+
+**Documentation:**
+*   [linked_hash_set.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/container/linked_hash_set.h)
+*   [linked_hash_map.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/container/linked_hash_map.h)
+
+
+### absl::optional_ref <sup>[tbd]</sup>
+
+```c++
+   void ProcessT(absl::optional_ref<const T> input) {
+     if (!input.has_value()) {
+       // Handle empty case.
+       return;
+     }
+     const T& val = *input;
+     // Do something with val.
+   }
+
+   ProcessT(std::nullopt);
+   ProcessT(BuildT());
+```
+
+**Description:** A `std::optional`-like interface around `T*`.
+It is similar to C++26's `std::optional<T&>`, but with slight enhancements.
+
+**Documentation:**
+*   [optional_ref.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/types/optional_ref.h)

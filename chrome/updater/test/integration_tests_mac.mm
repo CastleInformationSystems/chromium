@@ -5,6 +5,7 @@
 #include "chrome/updater/test/integration_tests_mac.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -34,6 +35,7 @@
 #include "base/test/test_timeouts.h"
 #include "base/time/time.h"
 #include "base/version.h"
+#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/updater/activity.h"
@@ -55,6 +57,8 @@
 #include "components/crx_file/crx_verifier.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+#include "third_party/crashpad/crashpad/client/crash_report_database.h"
+#include "third_party/crashpad/crashpad/client/settings.h"
 #include "url/gurl.h"
 
 namespace updater::test {
@@ -77,10 +81,10 @@ std::optional<base::FilePath> GetActiveFile(UpdaterScope /*scope*/,
     return std::nullopt;
   }
 
-  return path->AppendASCII(COMPANY_SHORTNAME_STRING)
-      .AppendASCII(COMPANY_SHORTNAME_STRING "SoftwareUpdate")
-      .AppendASCII("Actives")
-      .AppendASCII(id);
+  return path->Append(COMPANY_SHORTNAME_STRING)
+      .Append(COMPANY_SHORTNAME_STRING "SoftwareUpdate")
+      .Append("Actives")
+      .Append(id);
 }
 
 }  // namespace
@@ -118,8 +122,7 @@ void Clean(UpdaterScope scope) {
 
   // TODO(crbug.com/394302692): Delete after CIPD updater versions are M136+.
   EXPECT_TRUE(base::DeletePathRecursively(
-      base::FilePath("/Library/Caches/")
-          .AppendASCII(MAC_BUNDLE_IDENTIFIER_STRING)));
+      base::FilePath("/Library/Caches/").Append(MAC_BUNDLE_IDENTIFIER_STRING)));
 
   EXPECT_TRUE(RemoveWakeJobFromLaunchd(scope));
 
@@ -163,8 +166,10 @@ void ExpectClean(UpdaterScope scope) {
     // If the path exists, then expect only the log and json files to be
     // present.
     int count = CountDirectoryFiles(*path);
-    for (const auto& file_name : {"updater.log", "prefs.json"}) {
-      if (base::PathExists(path->AppendASCII(file_name))) {
+    for (const auto& file_name :
+         {"updater.log", "updater.log.old", "prefs.json",
+          "updater_history.jsonl", "updater_history.jsonl.old"}) {
+      if (base::PathExists(path->Append(file_name))) {
         count -= 1;
       }
     }
@@ -184,7 +189,7 @@ void ExpectClean(UpdaterScope scope) {
   EXPECT_TRUE(keystone_path);
   if (keystone_path) {
     EXPECT_FALSE(
-        base::PathExists(keystone_path->AppendASCII(KEYSTONE_NAME ".bundle")));
+        base::PathExists(keystone_path->Append(KEYSTONE_NAME ".bundle")));
   }
   ASSERT_NO_FATAL_FAILURE(ExpectEnterpriseCompanionAppNotInstalled());
 }
@@ -297,14 +302,15 @@ std::vector<TestUpdaterVersion> GetRealUpdaterLowerVersions(
   old_updater_path = old_updater_path.Append("cipd");
 #endif
 
+  const base::FilePath updater_bundle_path =
+      old_updater_path.Append(PRODUCT_FULLNAME_STRING "_test.app");
   const base::FilePath updater_setup_path =
-      old_updater_path.Append(PRODUCT_FULLNAME_STRING "_test.app")
-          .Append("Contents")
+      updater_bundle_path.Append("Contents")
           .Append("MacOS")
           .Append(PRODUCT_FULLNAME_STRING "_test");
   return {{updater_setup_path,
            base::Version(base::UTF16ToUTF8(
-               FileVersionInfo::CreateFileVersionInfo(updater_setup_path)
+               FileVersionInfo::CreateFileVersionInfo(updater_bundle_path)
                    ->file_version()))}};
 }
 
@@ -320,11 +326,11 @@ void SetupFakeLegacyUpdater(UpdaterScope scope) {
       keystone_path.Append(FILE_PATH_LITERAL("TicketStore"));
   ASSERT_TRUE(base::CreateDirectory(keystone_ticket_store_path));
   ASSERT_TRUE(base::CopyFile(
-      updater_test_data_path.AppendASCII("Keystone.legacy.ticketstore"),
-      keystone_ticket_store_path.AppendASCII("Keystone.ticketstore")));
-  ASSERT_TRUE(base::CopyFile(
-      updater_test_data_path.AppendASCII("CountingMetrics.plist"),
-      keystone_path.AppendASCII("CountingMetrics.plist")));
+      updater_test_data_path.Append("Keystone.legacy.ticketstore"),
+      keystone_ticket_store_path.Append("Keystone.ticketstore")));
+  ASSERT_TRUE(
+      base::CopyFile(updater_test_data_path.Append("CountingMetrics.plist"),
+                     keystone_path.Append("CountingMetrics.plist")));
 }
 
 void ExpectLegacyUpdaterMigrated(UpdaterScope scope) {
@@ -386,7 +392,7 @@ void InstallApp(UpdaterScope scope,
                 const base::Version& version) {
   RegistrationRequest registration;
   registration.app_id = app_id;
-  registration.version = version;
+  registration.version = version.GetString();
   RegisterApp(scope, registration);
 }
 
@@ -406,7 +412,7 @@ base::CommandLine MakeElevated(base::CommandLine command_line) {
   return command_line;
 }
 
-void SetPlatformPolicies(const base::Value::Dict& values) {
+void SetPlatformPolicies(const base::DictValue& values) {
   const CFStringRef domain = CFSTR(LEGACY_GOOGLE_UPDATE_APPID);
 
   // Synchronize just to be safe. Ignore spurious errors if the domain
@@ -432,8 +438,8 @@ void SetPlatformPolicies(const base::Value::Dict& values) {
 
     NSURL* const managed_preferences_url = base::apple::FilePathToNSURL(
         GetLibraryFolderPath(UpdaterScope::kSystem)
-            ->AppendASCII("Managed Preferences")
-            .AppendASCII(LEGACY_GOOGLE_UPDATE_APPID ".plist"));
+            ->Append("Managed Preferences")
+            .Append(LEGACY_GOOGLE_UPDATE_APPID ".plist"));
     ASSERT_TRUE([[NSDictionary dictionaryWithObject:all_policies
                                              forKey:@"updatePolicies"]
         writeToURL:managed_preferences_url
@@ -558,6 +564,20 @@ void ExpectKSAdminFetchTag(UpdaterScope scope,
   }
 
   ExpectKSAdminResult(scope, elevate, switches, std::move(want_tag), want_exit);
+}
+
+void ExpectKSAdminXattrBrand(UpdaterScope scope,
+                             bool elevate,
+                             const base::FilePath& path,
+                             std::optional<std::string> want_brand) {
+  int want_exit = EXIT_FAILURE;
+  if (want_brand) {
+    *want_brand = base::StrCat({*want_brand, "\n"});
+    want_exit = EXIT_SUCCESS;
+  }
+  ExpectKSAdminResult(scope, elevate,
+                      {{"--print-xattr-tag-brand", path.value()}},
+                      std::move(want_brand), want_exit);
 }
 
 void ExpectCRURegistrationCannotFindKSAdmin() {
@@ -748,8 +768,8 @@ std::optional<base::FilePath> GetRegistrationTestAppPath() {
     return std::nullopt;
   }
   const base::FilePath test_app_path =
-      exe_path.AppendASCII("registration_test_app_bundle.app/Contents/MacOS/"
-                           "registration_test_app_bundle");
+      exe_path.Append("registration_test_app_bundle.app/Contents/MacOS/"
+                      "registration_test_app_bundle");
   if (test_app_path.empty() || !base::PathExists(test_app_path)) {
     return std::nullopt;
   }
@@ -775,6 +795,36 @@ void ExpectRegistrationTestAppRegisterSuccess() {
 
 void ExpectRegistrationTestAppInstallAndRegisterSuccess() {
   ExpectRegistrationTestAppSuccess("--install_and_register");
+}
+
+void SetAppAllowsUsageStats(UpdaterScope scope,
+                            const std::string& identifier,
+                            bool allowed) {
+  std::optional<base::FilePath> application_support_dir =
+      GetApplicationSupportDirectory(scope);
+  ASSERT_TRUE(application_support_dir);
+  base::FilePath app_dir =
+      application_support_dir->Append(COMPANY_SHORTNAME_STRING)
+          .Append(identifier);
+
+  LOG(ERROR) << __func__ << " : " << app_dir;
+
+  ASSERT_TRUE(base::CreateDirectory(app_dir));
+  std::unique_ptr<crashpad::CrashReportDatabase> database =
+      crashpad::CrashReportDatabase::Initialize(app_dir.Append("Crashpad"));
+  ASSERT_TRUE(database && database->GetSettings()->SetUploadsEnabled(allowed));
+}
+
+void ClearAppAllowsUsageStats(UpdaterScope scope,
+                              const std::string& identifier) {
+  std::optional<base::FilePath> application_support_dir =
+      GetApplicationSupportDirectory(scope);
+  ASSERT_TRUE(application_support_dir);
+  base::FilePath app_dir =
+      application_support_dir->Append(COMPANY_SHORTNAME_STRING)
+          .Append(identifier);
+
+  ASSERT_TRUE(base::DeletePathRecursively(app_dir));
 }
 
 }  // namespace updater::test

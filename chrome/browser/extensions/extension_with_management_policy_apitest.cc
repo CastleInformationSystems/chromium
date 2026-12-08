@@ -4,15 +4,19 @@
 
 #include "chrome/browser/extensions/extension_with_management_policy_apitest.h"
 
-#include "base/containers/contains.h"
+#include <algorithm>
+
 #include "base/functional/bind.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
+#include "extensions/buildflags/buildflags.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/http_request.h"
 
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+
 ExtensionApiTestWithManagementPolicy::ExtensionApiTestWithManagementPolicy(
     ContextType context_type)
-    : ExtensionApiTestBase(context_type) {}
+    : extensions::ExtensionApiTest(context_type) {}
 ExtensionApiTestWithManagementPolicy::~ExtensionApiTestWithManagementPolicy() =
     default;
 
@@ -26,11 +30,11 @@ void ExtensionApiTestWithManagementPolicy::SetUp() {
   policy_provider_.SetAutoRefresh();
   policy::BrowserPolicyConnector::SetPolicyProviderForTesting(
       &policy_provider_);
-  ExtensionApiTestBase::SetUp();
+  extensions::ExtensionApiTest::SetUp();
 }
 
 void ExtensionApiTestWithManagementPolicy::SetUpOnMainThread() {
-  ExtensionApiTestBase::SetUpOnMainThread();
+  extensions::ExtensionApiTest::SetUpOnMainThread();
   host_resolver()->AddRule("*", "127.0.0.1");
 }
 
@@ -47,8 +51,8 @@ void ExtensionApiTestWithManagementPolicy::MonitorRequestHandler(
 
 bool ExtensionApiTestWithManagementPolicy::BrowsedTo(
     const std::string& test_host) {
-  return base::Contains(request_log_, test_host,
-                        &ManagementPolicyRequestLog::host);
+  return std::ranges::contains(request_log_, test_host,
+                               &ManagementPolicyRequestLog::host);
 }
 
 void ExtensionApiTestWithManagementPolicy::ClearRequestLog() {

@@ -12,8 +12,8 @@
 #include "components/autofill/core/browser/ui/payments/payments_ui_closed_reasons.h"
 #include "components/autofill/core/browser/ui/payments/save_payment_method_and_virtual_card_enroll_confirmation_ui_params.h"
 #include "components/signin/public/base/signin_buildflags.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
 
-class PageActionIconView;
 class ToolbarButtonProvider;
 
 namespace content {
@@ -21,13 +21,12 @@ class WebContents;
 }
 
 namespace views {
-class View;
+class Button;
 }
 
 namespace autofill {
 class AutofillBubbleBase;
 class FilledCardInformationBubbleController;
-class LocalCardMigrationBubbleController;
 class SaveCardBubbleController;
 class IbanBubbleController;
 enum class IbanBubbleType;
@@ -53,17 +52,16 @@ class AutofillBubbleHandlerImpl : public AutofillBubbleHandler {
                                      bool is_user_gesture,
                                      IbanBubbleType bubble_type) override;
 
-  AutofillBubbleBase* ShowLocalCardMigrationBubble(
-      content::WebContents* web_contents,
-      LocalCardMigrationBubbleController* controller,
-      bool is_user_gesture) override;
   AutofillBubbleBase* ShowOfferNotificationBubble(
       content::WebContents* contents,
       OfferNotificationBubbleController* controller,
       bool is_user_gesture) override;
   AutofillBubbleBase* ShowSaveAutofillAiDataBubble(
       content::WebContents* web_contents,
-      autofill_ai::SaveOrUpdateAutofillAiDataController* controller) override;
+      AutofillAiImportDataController* controller) override;
+  AutofillBubbleBase* ShowAutofillAiLocalSaveNotification(
+      content::WebContents* web_contents,
+      AutofillAiImportDataController* controller) override;
   AutofillBubbleBase* ShowSaveAddressProfileBubble(
       content::WebContents* web_contents,
       std::unique_ptr<SaveAddressBubbleController> controller,
@@ -103,10 +101,10 @@ class AutofillBubbleHandlerImpl : public AutofillBubbleHandler {
  private:
   // Show the save card and virtual card enrollment confirmation bubble.
   AutofillBubbleBase* ShowSaveCardAndVirtualCardEnrollConfirmationBubble(
-      views::View* anchor_view,
+      views::BubbleAnchor anchor,
       content::WebContents* web_contents,
       base::OnceCallback<void(PaymentsUiClosedReason)> controller_hide_callback,
-      PageActionIconView* icon_view,
+      views::Button* icon_view,
       SavePaymentMethodAndVirtualCardEnrollConfirmationUiParams ui_params);
 
   raw_ptr<ToolbarButtonProvider> toolbar_button_provider_ = nullptr;

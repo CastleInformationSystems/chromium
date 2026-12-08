@@ -4,9 +4,12 @@
 
 package org.chromium.chrome.browser.ui.appmenu;
 
+import android.view.View;
+
 import androidx.annotation.IntDef;
 
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -21,12 +24,13 @@ public interface AppMenuHandler {
     @IntDef({
         AppMenuItemType.STANDARD,
         AppMenuItemType.TITLE_BUTTON,
-        AppMenuItemType.THREE_BUTTON_ROW,
-        AppMenuItemType.FOUR_BUTTON_ROW,
-        AppMenuItemType.FIVE_BUTTON_ROW
+        AppMenuItemType.BUTTON_ROW,
+        AppMenuItemType.MENU_ITEM_WITH_SUBMENU,
+        AppMenuItemType.SUBMENU_HEADER,
+        AppMenuItemType.DIVIDER
     })
     @Retention(RetentionPolicy.SOURCE)
-    public @interface AppMenuItemType {
+    @interface AppMenuItemType {
         /** Regular Android menu item that contains a title and an icon if icon is specified. */
         int STANDARD = 0;
 
@@ -36,20 +40,26 @@ public interface AppMenuHandler {
          */
         int TITLE_BUTTON = 1;
 
-        /** Menu item that has three buttons. Every one of these buttons is displayed as an icon. */
-        int THREE_BUTTON_ROW = 2;
+        /**
+         * Menu item that has multiple buttons (no more than 5). Every one of these buttons is
+         * displayed as an icon.
+         */
+        int BUTTON_ROW = 2;
 
-        /** Menu item that has four buttons. Every one of these buttons is displayed as an icon. */
-        int FOUR_BUTTON_ROW = 3;
+        /** Menu item that when contains submenus. */
+        int MENU_ITEM_WITH_SUBMENU = 3;
 
-        /** Menu item that has five buttons. Every one of these buttons is displayed as an icon. */
-        int FIVE_BUTTON_ROW = 4;
+        /** The header for submenus when submenus are displayed in drilldown. */
+        int SUBMENU_HEADER = 4;
+
+        /** A divider item to distinguish between menu item groupings. */
+        int DIVIDER = 5;
 
         /**
          * The number of menu item types specified above. If you add a menu item type you MUST
          * increment this.
          */
-        int NUM_ENTRIES = 5;
+        int NUM_ENTRIES = 6;
     }
 
     /**
@@ -60,24 +70,17 @@ public interface AppMenuHandler {
 
     /**
      * Removes the observer from the App Menu.
+     *
      * @param observer Observer that should no longer be notified about App Menu changes.
      */
     void removeObserver(AppMenuObserver observer);
 
     /**
-     * Notifies the menu that the contents of the menu item specified by {@code menuRowId} have
-     * changed.  This should be called if icons, titles, etc. are changing for a particular menu
-     * item while the menu is open.
-     * @param menuRowId The id of the menu item to change.  This must be a row id and not a child
-     *                  id.
-     */
-    void menuItemContentChanged(int menuRowId);
-
-    /**
-     * Calls attention to this menu and a particular item in it.  The menu will only stay
-     * highlighted for one menu usage.  After that the highlight will be cleared.
+     * Calls attention to this menu and a particular item in it. The menu will only stay highlighted
+     * for one menu usage. After that the highlight will be cleared.
+     *
      * @param highlightItemId The id of a menu item to highlight or {@code null} to turn off the
-     *                        highlight.
+     *     highlight.
      */
     void setMenuHighlight(Integer highlightItemId);
 
@@ -103,10 +106,28 @@ public interface AppMenuHandler {
     void hideAppMenu();
 
     /**
+     * Show the app menu.
+     *
+     * @param anchorView Anchor view used for the popup
+     * @param startDragging Whether dragging is started
+     * @return True, if the menu is shown, false, if menu is not shown.
+     */
+    boolean showAppMenu(@Nullable View anchorView, boolean startDragging);
+
+    /**
      * @return A new {@link AppMenuButtonHelper} to hook up to a view containing a menu button.
      */
     AppMenuButtonHelper createAppMenuButtonHelper();
 
-    /** Call to cause a redraw when an item in the app menu changes. */
-    void invalidateAppMenu();
+    /**
+     * @return {@link AppMenuPropertiesDelegate} that builds the menu list.
+     */
+    AppMenuPropertiesDelegate getMenuPropertiesDelegate();
+
+    /**
+     * Sets the content description text for the app menu view.
+     *
+     * @param desc Content description.
+     */
+    void setContentDescription(@Nullable String desc);
 }

@@ -50,6 +50,7 @@ namespace {
 constexpr int kSuccessUploadCode = 200;
 constexpr char kIdentityName[] = "IdentityName";
 constexpr char kTempIdentityName[] = "TempIdentityName";
+constexpr char kLoggingContext[] = "Profile";
 
 scoped_refptr<net::X509Certificate> LoadTestCert() {
   static constexpr char kTestCertFileName[] = "client_1.pem";
@@ -89,7 +90,8 @@ class CertificateProvisioningServiceTest : public testing::Test {
   }
 
   void VerifySuccessState(scoped_refptr<PrivateKey> expected_private_key,
-                          scoped_refptr<net::X509Certificate> expected_cert) {
+                          scoped_refptr<net::X509Certificate> expected_cert,
+                          bool was_uploaded = true) {
     ASSERT_TRUE(service_);
 
     base::test::TestFuture<std::optional<ClientIdentity>> test_future;
@@ -105,8 +107,11 @@ class CertificateProvisioningServiceTest : public testing::Test {
     EXPECT_FALSE(status.is_provisioning);
     ASSERT_TRUE(status.identity.has_value());
     EXPECT_EQ(status.identity.value(), managed_identity.value());
-    ASSERT_TRUE(status.last_upload_code.has_value());
-    EXPECT_EQ(status.last_upload_code.value(), kSuccessUploadCode);
+
+    ASSERT_EQ(status.last_upload_code.has_value(), was_uploaded);
+    if (was_uploaded) {
+      EXPECT_EQ(status.last_upload_code.value(), kSuccessUploadCode);
+    }
   }
 
   void VerifyIdleWithCache(scoped_refptr<PrivateKey> expected_private_key,
@@ -142,6 +147,19 @@ class CertificateProvisioningServiceTest : public testing::Test {
     task_environment_.AdvanceClock(base::Days(500 * 365));
   }
 
+  std::unique_ptr<MockContextDelegate> CreateContextDelegate() {
+    auto context_delegate = std::make_unique<MockContextDelegate>();
+    EXPECT_CALL(*context_delegate, GetPolicyPref())
+        .WillRepeatedly(Return(pref()));
+    EXPECT_CALL(*context_delegate, GetIdentityName())
+        .WillRepeatedly(Return(kIdentityName));
+    EXPECT_CALL(*context_delegate, GetTemporaryIdentityName())
+        .WillRepeatedly(Return(kTempIdentityName));
+    EXPECT_CALL(*context_delegate, GetLoggingContext())
+        .WillRepeatedly(Return(kLoggingContext));
+    return context_delegate;
+  }
+
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
 
@@ -161,18 +179,6 @@ TEST_F(CertificateProvisioningServiceTest,
   EXPECT_CALL(mock_store_, GetIdentity(kIdentityName, _))
       .WillOnce(RunOnceCallback<1>(std::nullopt));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(11)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(4)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kTempIdentityName));
-
   auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
   auto fake_cert = LoadTestCert();
   EXPECT_CALL(mock_store_, CreatePrivateKey(kTempIdentityName, _))
@@ -187,8 +193,7 @@ TEST_F(CertificateProvisioningServiceTest,
               CommitIdentity(kTempIdentityName, kIdentityName, fake_cert, _))
       .WillOnce(RunOnceCallback<3>(std::nullopt));
 
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
 
   VerifySuccessState(mocked_private_key, fake_cert);
 
@@ -228,18 +233,6 @@ TEST_F(CertificateProvisioningServiceTest,
   EXPECT_CALL(mock_store_, GetIdentity(kIdentityName, _))
       .WillOnce(RunOnceCallback<1>(std::nullopt));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(8)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(4)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kTempIdentityName));
-
   auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
   auto fake_cert = LoadTestCert();
   EXPECT_CALL(mock_store_, CreatePrivateKey(kTempIdentityName, _))
@@ -254,8 +247,7 @@ TEST_F(CertificateProvisioningServiceTest,
               CommitIdentity(kTempIdentityName, kIdentityName, fake_cert, _))
       .WillOnce(RunOnceCallback<3>(std::nullopt));
 
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
 
   SetPolicyPref(true);
 
@@ -279,19 +271,10 @@ TEST_F(CertificateProvisioningServiceTest,
 }
 
 // When the service is created, the policy is enabled and the store has an
-// existing identity, the service will simply load it up and sync the key.
+// existing identity, the service will simply load it up.
 TEST_F(CertificateProvisioningServiceTest,
        CreatedWithPref_ExistingIdentityLoaded) {
   SetPolicyPref(true);
-
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kIdentityName));
 
   auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
   auto fake_cert = LoadTestCert();
@@ -301,29 +284,19 @@ TEST_F(CertificateProvisioningServiceTest,
   EXPECT_CALL(mock_store_, GetIdentity(kIdentityName, _))
       .WillOnce(RunOnceCallback<1>(existing_permanent_identity));
 
-  auto mock_client = std::make_unique<StrictMock<MockKeyUploadClient>>();
-  EXPECT_CALL(*mock_client, SyncKey(testing::Eq(mocked_private_key), _))
-      .WillOnce(RunOnceCallback<1>(kSuccessUploadCode));
+  CreateProvisioningService(
+      CreateContextDelegate(),
+      std::make_unique<StrictMock<MockKeyUploadClient>>());
 
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
-
-  VerifySuccessState(mocked_private_key, fake_cert);
-
+  VerifySuccessState(mocked_private_key, fake_cert, /*was_uploaded=*/false);
   histogram_tester_.ExpectUniqueSample(
-      "Enterprise.ClientCertificate.Profile.PublicKeySync.UploadCode",
-      kSuccessUploadCode, 1);
-  histogram_tester_.ExpectUniqueSample(
-      "Enterprise.ClientCertificate.Profile.Provisioning.PublicKeySync.Outcome",
+      "Enterprise.ClientCertificate.Profile.Provisioning.ExistingIdentity."
+      "Outcome",
       true, 1);
   histogram_tester_.ExpectTotalCount(
-      "Enterprise.ClientCertificate.Profile.Provisioning.PublicKeySync.Success."
-      "Latency",
+      "Enterprise.ClientCertificate.Profile.Provisioning.ExistingIdentity."
+      "Success.Latency",
       1);
-  EXPECT_EQ(
-      histogram_tester_.GetTotalCountsForPrefix("Enterprise.ClientCertificate")
-          .size(),
-      3U);
 }
 
 // When the service is created, the policy is enabled and the store has an
@@ -332,15 +305,6 @@ TEST_F(CertificateProvisioningServiceTest,
 TEST_F(CertificateProvisioningServiceTest,
        CreatedWithPref_ExistingIdentity_NoCertificate) {
   SetPolicyPref(true);
-
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(4)
-      .WillRepeatedly(Return(kIdentityName));
 
   auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
   ClientIdentity existing_permanent_identity(kIdentityName, mocked_private_key,
@@ -357,8 +321,7 @@ TEST_F(CertificateProvisioningServiceTest,
 
   EXPECT_CALL(mock_store_, CommitCertificate(kIdentityName, fake_cert, _))
       .WillOnce(RunOnceCallback<2>(std::nullopt));
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
 
   VerifySuccessState(mocked_private_key, fake_cert);
 
@@ -387,23 +350,13 @@ TEST_F(CertificateProvisioningServiceTest,
        CreatedWithPref_Empty_GetIdentityFails) {
   SetPolicyPref(true);
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kIdentityName));
-
   base::OnceCallback<void(StoreErrorOr<std::optional<ClientIdentity>>)>
       get_identity_callback;
   EXPECT_CALL(mock_store_, GetIdentity(kIdentityName, _))
       .WillOnce(MoveArg<1>(&get_identity_callback));
 
   auto mock_client = std::make_unique<StrictMock<MockKeyUploadClient>>();
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
   ASSERT_TRUE(service_);
 
   base::test::TestFuture<std::optional<ClientIdentity>> test_future;
@@ -435,6 +388,36 @@ TEST_F(CertificateProvisioningServiceTest,
       4U);
 }
 
+// Tests what happens when the GetIdentity provisioning step fails with
+// a key loading store error. The provisioning service should then provision
+// a new identity.
+TEST_F(CertificateProvisioningServiceTest,
+       CreatedWithPref_Empty_GetIdentityFailsDueToKeyLoad_Fallback) {
+  EXPECT_CALL(mock_store_, GetIdentity(kIdentityName, _))
+      .WillOnce(
+          RunOnceCallback<1>(base::unexpected(StoreError::kLoadKeyFailed)));
+
+  auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
+  auto fake_cert = LoadTestCert();
+  EXPECT_CALL(mock_store_, CreatePrivateKey(kTempIdentityName, _))
+      .WillOnce(RunOnceCallback<1>(mocked_private_key));
+
+  auto mock_client = std::make_unique<StrictMock<MockKeyUploadClient>>();
+  EXPECT_CALL(*mock_client,
+              CreateCertificate(testing::Eq(mocked_private_key), _))
+      .WillOnce(RunOnceCallback<1>(kSuccessUploadCode, fake_cert));
+
+  EXPECT_CALL(mock_store_,
+              CommitIdentity(kTempIdentityName, kIdentityName, fake_cert, _))
+      .WillOnce(RunOnceCallback<3>(std::nullopt));
+
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
+  ASSERT_TRUE(service_);
+  SetPolicyPref(true);
+
+  VerifySuccessState(mocked_private_key, fake_cert);
+}
+
 // Tests what happens when the CreateKey provisioning step fails.
 TEST_F(CertificateProvisioningServiceTest,
        CreatedWithPref_Empty_CreateKeyFails) {
@@ -449,19 +432,7 @@ TEST_F(CertificateProvisioningServiceTest,
 
   auto mock_client = std::make_unique<StrictMock<MockKeyUploadClient>>();
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .WillOnce(Return(kTempIdentityName));
-
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
   ASSERT_TRUE(service_);
 
   base::test::TestFuture<std::optional<ClientIdentity>> test_future;
@@ -482,17 +453,6 @@ TEST_F(CertificateProvisioningServiceTest,
   EXPECT_CALL(mock_store_, GetIdentity(kIdentityName, _))
       .WillOnce(RunOnceCallback<1>(std::nullopt));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .WillOnce(Return(kTempIdentityName));
-
   auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
   EXPECT_CALL(mock_store_, CreatePrivateKey(kTempIdentityName, _))
       .WillOnce(RunOnceCallback<1>(mocked_private_key));
@@ -503,8 +463,7 @@ TEST_F(CertificateProvisioningServiceTest,
               CreateCertificate(testing::Eq(mocked_private_key), _))
       .WillOnce(MoveArg<1>(&create_certificate_callback));
 
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
   ASSERT_TRUE(service_);
 
   base::test::TestFuture<std::optional<ClientIdentity>> test_future;
@@ -527,17 +486,6 @@ TEST_F(CertificateProvisioningServiceTest,
   EXPECT_CALL(mock_store_, GetIdentity(kIdentityName, _))
       .WillOnce(RunOnceCallback<1>(std::nullopt));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .WillOnce(Return(kTempIdentityName));
-
   auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
   EXPECT_CALL(mock_store_, CreatePrivateKey(kTempIdentityName, _))
       .WillOnce(RunOnceCallback<1>(mocked_private_key));
@@ -548,8 +496,7 @@ TEST_F(CertificateProvisioningServiceTest,
               CreateCertificate(testing::Eq(mocked_private_key), _))
       .WillOnce(MoveArg<1>(&create_certificate_callback));
 
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
   ASSERT_TRUE(service_);
 
   base::test::TestFuture<std::optional<ClientIdentity>> test_future;
@@ -572,18 +519,6 @@ TEST_F(CertificateProvisioningServiceTest, ConflictTemporaryKey_Resolves) {
       .WillOnce(RunOnceCallback<1>(
           base::unexpected(StoreError::kConflictingIdentity)));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(4)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .Times(3)
-      .WillRepeatedly(Return(kTempIdentityName));
-
   auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
   ClientIdentity existing_temporary_identity(kTempIdentityName,
                                              mocked_private_key,
@@ -601,8 +536,7 @@ TEST_F(CertificateProvisioningServiceTest, ConflictTemporaryKey_Resolves) {
               CommitIdentity(kTempIdentityName, kIdentityName, fake_cert, _))
       .WillOnce(RunOnceCallback<3>(std::nullopt));
 
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
 
   VerifySuccessState(mocked_private_key, fake_cert);
 }
@@ -621,20 +555,8 @@ TEST_F(CertificateProvisioningServiceTest, ConflictTemporaryKey_FailsLoad) {
       .WillOnce(RunOnceCallback<1>(
           base::unexpected(StoreError::kInvalidDatabaseState)));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(5)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kTempIdentityName));
-
   CreateProvisioningService(
-      std::move(mock_context_delegate),
+      CreateContextDelegate(),
       std::make_unique<StrictMock<MockKeyUploadClient>>());
 
   VerifyIdledWithoutCache();
@@ -653,20 +575,8 @@ TEST_F(CertificateProvisioningServiceTest, ConflictTemporaryKey_LoadEmpty) {
   EXPECT_CALL(mock_store_, GetIdentity(kTempIdentityName, _))
       .WillOnce(RunOnceCallback<1>(std::nullopt));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(5)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kTempIdentityName));
-
   CreateProvisioningService(
-      std::move(mock_context_delegate),
+      CreateContextDelegate(),
       std::make_unique<StrictMock<MockKeyUploadClient>>());
 
   VerifyIdledWithoutCache();
@@ -690,20 +600,8 @@ TEST_F(CertificateProvisioningServiceTest,
   EXPECT_CALL(mock_store_, GetIdentity(kTempIdentityName, _))
       .WillOnce(RunOnceCallback<1>(existing_temporary_identity));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(5)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kTempIdentityName));
-
   CreateProvisioningService(
-      std::move(mock_context_delegate),
+      CreateContextDelegate(),
       std::make_unique<StrictMock<MockKeyUploadClient>>());
 
   VerifyIdledWithoutCache();
@@ -731,20 +629,7 @@ TEST_F(CertificateProvisioningServiceTest,
               CommitIdentity(kTempIdentityName, kIdentityName, fake_cert, _))
       .WillOnce(MoveArg<3>(&commit_identity_callback));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(3)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kTempIdentityName));
-
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
   ASSERT_TRUE(service_);
 
   base::test::TestFuture<std::optional<ClientIdentity>> test_future;
@@ -780,17 +665,7 @@ TEST_F(CertificateProvisioningServiceTest,
   EXPECT_CALL(mock_store_, CommitCertificate(kIdentityName, fake_cert, _))
       .WillOnce(MoveArg<2>(&commit_cert_callback));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(7)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(3)
-      .WillRepeatedly(Return(kIdentityName));
-
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
   ASSERT_TRUE(service_);
 
   base::test::TestFuture<std::optional<ClientIdentity>> test_future;
@@ -825,14 +700,7 @@ TEST_F(CertificateProvisioningServiceTest,
               CreateCertificate(testing::Eq(mocked_private_key), _))
       .WillOnce(RunOnceCallback<1>(kSuccessUploadCode, fake_cert));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(5)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(4)
-      .WillRepeatedly(Return(kIdentityName));
+  auto mock_context_delegate = CreateContextDelegate();
   EXPECT_CALL(*mock_context_delegate,
               OnClientCertificateDeleted(expired_test_cert));
 
@@ -887,15 +755,8 @@ TEST_F(
               CreateCertificate(testing::Eq(mocked_private_key), _))
       .WillOnce(RunOnceCallback<1>(kSuccessUploadCode, nullptr));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
+  auto mock_context_delegate = CreateContextDelegate();
   auto* mock_context_delegate_ptr = mock_context_delegate.get();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(11)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(6)
-      .WillRepeatedly(Return(kIdentityName));
 
   CreateProvisioningService(std::move(mock_context_delegate),
                             std::move(mock_client));
@@ -950,20 +811,7 @@ TEST_F(CertificateProvisioningServiceTest, ConcurrentGetManagedIdentityCalls) {
               CommitIdentity(kTempIdentityName, kIdentityName, fake_cert, _))
       .WillOnce(RunOnceCallback<3>(std::nullopt));
 
-  auto mock_context_delegate =
-      std::make_unique<StrictMock<MockContextDelegate>>();
-  EXPECT_CALL(*mock_context_delegate, GetPolicyPref())
-      .Times(9)
-      .WillRepeatedly(Return(pref()));
-  EXPECT_CALL(*mock_context_delegate, GetIdentityName())
-      .Times(4)
-      .WillRepeatedly(Return(kIdentityName));
-  EXPECT_CALL(*mock_context_delegate, GetTemporaryIdentityName())
-      .Times(2)
-      .WillRepeatedly(Return(kTempIdentityName));
-
-  CreateProvisioningService(std::move(mock_context_delegate),
-                            std::move(mock_client));
+  CreateProvisioningService(CreateContextDelegate(), std::move(mock_client));
 
   ASSERT_TRUE(service_);
 
@@ -990,6 +838,83 @@ TEST_F(CertificateProvisioningServiceTest, ConcurrentGetManagedIdentityCalls) {
   EXPECT_EQ(managed_identity_2->name, kIdentityName);
 
   VerifyIdleWithCache(mocked_private_key, fake_cert, kSuccessUploadCode);
+}
+
+TEST_F(CertificateProvisioningServiceTest, DeleteManagedIdentities_Success) {
+  SetPolicyPref(true);
+
+  auto mocked_private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
+  auto test_cert = LoadTestCert();
+  ClientIdentity existing_identity(kIdentityName, mocked_private_key,
+                                   test_cert);
+
+  auto mock_context_delegate = CreateContextDelegate();
+  auto* mock_context_delegate_ptr = mock_context_delegate.get();
+
+  // This will be called on service creation since policy is enabled.
+  EXPECT_CALL(mock_store_, GetIdentity(kIdentityName, _))
+      .WillOnce(RunOnceCallback<1>(existing_identity));
+
+  CreateProvisioningService(
+      std::move(mock_context_delegate),
+      std::make_unique<StrictMock<MockKeyUploadClient>>());
+  ASSERT_TRUE(service_);
+
+  // Let the service initialize.
+  task_environment_.RunUntilIdle();
+
+  // Verify that the identity is cached.
+  auto status_before_delete = service_->GetCurrentStatus();
+  ASSERT_TRUE(status_before_delete.identity.has_value());
+  EXPECT_TRUE(test_cert->EqualsIncludingChain(
+      status_before_delete.identity->certificate.get()));
+
+  // Set up expectations for deletion.
+  EXPECT_CALL(mock_store_,
+              DeleteIdentities(
+                  testing::ElementsAre(kIdentityName, kTempIdentityName), _))
+      .WillOnce(RunOnceCallback<1>(std::nullopt));
+  EXPECT_CALL(*mock_context_delegate_ptr,
+              OnClientCertificateDeleted(test_cert));
+
+  base::test::TestFuture<bool> delete_future;
+  service_->DeleteManagedIdentities(delete_future.GetCallback());
+  EXPECT_TRUE(delete_future.Get());
+
+  // Verify the cache is cleared.
+  auto status_after_delete = service_->GetCurrentStatus();
+  EXPECT_FALSE(status_after_delete.identity.has_value());
+}
+
+TEST_F(CertificateProvisioningServiceTest, DeleteManagedIdentities_NoIdentity) {
+  CreateProvisioningService(
+      CreateContextDelegate(),
+      std::make_unique<StrictMock<MockKeyUploadClient>>());
+
+  EXPECT_CALL(mock_store_,
+              DeleteIdentities(
+                  testing::ElementsAre(kIdentityName, kTempIdentityName), _))
+      .WillOnce(RunOnceCallback<1>(std::nullopt));
+
+  base::test::TestFuture<bool> delete_future;
+  service_->DeleteManagedIdentities(delete_future.GetCallback());
+  EXPECT_TRUE(delete_future.Get());
+}
+
+TEST_F(CertificateProvisioningServiceTest,
+       DeleteManagedIdentities_StoreDeleteFailure) {
+  CreateProvisioningService(
+      CreateContextDelegate(),
+      std::make_unique<StrictMock<MockKeyUploadClient>>());
+
+  EXPECT_CALL(mock_store_,
+              DeleteIdentities(
+                  testing::ElementsAre(kIdentityName, kTempIdentityName), _))
+      .WillOnce(RunOnceCallback<1>(StoreError::kDeleteIdentityFailed));
+
+  base::test::TestFuture<bool> delete_future;
+  service_->DeleteManagedIdentities(delete_future.GetCallback());
+  EXPECT_FALSE(delete_future.Get());
 }
 
 }  // namespace client_certificates

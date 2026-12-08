@@ -43,7 +43,7 @@ class ChromiumSystemIdentityManager final : public SystemIdentityManager {
   void IterateOverIdentities(IdentityIteratorCallback callback) final;
   void ForgetIdentity(id<SystemIdentity> identity,
                       ForgetIdentityCallback callback) final;
-  bool IdentityRemovedByUser(NSString* gaia_id) final;
+  bool IdentityRemovedByUser(const GaiaId& gaia_id) final;
   void GetAccessToken(id<SystemIdentity> identity,
                       const std::set<std::string>& scopes,
                       AccessTokenCallback callback) final;
@@ -59,10 +59,15 @@ class ChromiumSystemIdentityManager final : public SystemIdentityManager {
   void FetchCapabilities(id<SystemIdentity> identity,
                          const std::vector<std::string>& names,
                          FetchCapabilitiesCallback callback) final;
+  void BuildExternalPrivacyContext(
+      id<SystemIdentity> identity,
+      UIViewController* view_controller,
+      BuildExternalPrivacyContextCallback callback) final;
   bool HandleMDMNotification(id<SystemIdentity> identity,
                              NSArray<id<SystemIdentity>>* active_identities,
                              id<RefreshAccessTokenError> error,
                              HandleMDMCallback callback) final;
+  bool IsScopeLimitedError(id<RefreshAccessTokenError> error) final;
   bool IsMDMError(id<SystemIdentity> identity, NSError* error) final;
   void FetchTokenAuthURL(id<SystemIdentity> identity,
                          NSURL* target_url,
@@ -133,7 +138,8 @@ void ChromiumSystemIdentityManager::ForgetIdentity(
   NOTREACHED();
 }
 
-bool ChromiumSystemIdentityManager::IdentityRemovedByUser(NSString* gaia_id) {
+bool ChromiumSystemIdentityManager::IdentityRemovedByUser(
+    const GaiaId& gaia_id) {
   NOTREACHED();
 }
 
@@ -180,11 +186,23 @@ void ChromiumSystemIdentityManager::FetchCapabilities(
   NOTREACHED();
 }
 
+void ChromiumSystemIdentityManager::BuildExternalPrivacyContext(
+    id<SystemIdentity> identity,
+    UIViewController* view_controller,
+    BuildExternalPrivacyContextCallback callback) {
+  NOTREACHED();
+}
+
 bool ChromiumSystemIdentityManager::HandleMDMNotification(
     id<SystemIdentity> identity,
     NSArray<id<SystemIdentity>>* active_identities,
     id<RefreshAccessTokenError> error,
     HandleMDMCallback callback) {
+  NOTREACHED();
+}
+
+bool ChromiumSystemIdentityManager::IsScopeLimitedError(
+    id<RefreshAccessTokenError> error) {
   NOTREACHED();
 }
 

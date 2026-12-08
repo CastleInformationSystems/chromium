@@ -10,6 +10,7 @@
 #include <iosfwd>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "base/containers/flat_set.h"
@@ -21,7 +22,6 @@
 #include "components/attribution_reporting/suitable_origin.h"
 #include "content/browser/attribution_reporting/attribution_config.h"
 #include "services/network/public/mojom/attribution.mojom-forward.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "url/gurl.h"
 
 namespace net {
@@ -72,7 +72,13 @@ struct AttributionSimulationEvent {
     int64_t request_id;
   };
 
-  using Data = absl::variant<StartRequest, Response, EndRequest>;
+  // TODO(crbug.com/426412563): Scope connection events to individual report
+  // URLs.
+  struct Connection {
+    bool connected;
+  };
+
+  using Data = std::variant<StartRequest, Response, EndRequest, Connection>;
 
   base::Time time;
   Data data;
@@ -93,7 +99,7 @@ struct AttributionSimulationEvent {
 // schema.
 
 base::expected<std::vector<AttributionSimulationEvent>, std::string>
-    ParseAttributionInteropInput(base::Value::Dict);
+    ParseAttributionInteropInput(base::DictValue);
 
 struct AttributionInteropConfig {
   AttributionConfig attribution_config;
@@ -117,10 +123,10 @@ struct AttributionInteropConfig {
 };
 
 base::expected<AttributionInteropConfig, std::string>
-    ParseAttributionInteropConfig(base::Value::Dict);
+    ParseAttributionInteropConfig(base::DictValue);
 
 base::expected<void, std::string> MergeAttributionInteropConfig(
-    base::Value::Dict,
+    base::DictValue,
     AttributionInteropConfig&);
 
 struct AttributionInteropOutput {
@@ -136,7 +142,7 @@ struct AttributionInteropOutput {
     Report(const Report&);
     Report& operator=(const Report&);
 
-    base::Value::Dict ToJson() const;
+    base::DictValue ToJson() const;
 
     // TODO(apaseltiner): The payload comparison here is too brittle. Reports
     // can be logically equivalent without having exactly the same JSON
@@ -155,10 +161,10 @@ struct AttributionInteropOutput {
   AttributionInteropOutput(AttributionInteropOutput&&);
   AttributionInteropOutput& operator=(AttributionInteropOutput&&);
 
-  base::Value::Dict ToJson() const;
+  base::DictValue ToJson() const;
 
   static base::expected<AttributionInteropOutput, std::string> Parse(
-      base::Value::Dict);
+      base::DictValue);
 };
 
 std::ostream& operator<<(std::ostream&,
@@ -171,7 +177,7 @@ struct AttributionInteropRun {
   AttributionInteropConfig config;
 
   static base::expected<AttributionInteropRun, std::string> Parse(
-      base::Value::Dict,
+      base::DictValue,
       const AttributionInteropConfig& default_config);
 
   AttributionInteropRun();

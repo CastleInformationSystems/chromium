@@ -6,7 +6,6 @@
 
 #include <algorithm>
 
-#include "base/containers/contains.h"
 #include "base/trace_event/trace_event.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_inline_text.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_text_path.h"
@@ -175,8 +174,8 @@ void SvgTextLayoutAlgorithm::SetFlags(
                            item.TextLength());
     // 2.2. Set middle to true if the character at index i is the second or
     // later character that corresponds to a typographic character.
-    WTF::CodePointIterator iterator = item_string.begin();
-    const WTF::CodePointIterator end = item_string.end();
+    CodePointIterator iterator = item_string.begin();
+    const CodePointIterator end = item_string.end();
     for (++iterator; iterator != end; ++iterator) {
       SvgPerCharacterInfo middle_info;
       middle_info.middle = true;
@@ -385,8 +384,9 @@ void SvgTextLayoutAlgorithm::ResolveTextLength(
       // 2.4.6.2. If the "middle" flag for result[k] is not true and k is not a
       // character in a resolved descendant node other than the first character
       // then shift = shift + small-delta.
-      if (!info.middle && (base::Contains(resolved_descendant_node_starts, k) ||
-                           !info.text_length_resolved)) {
+      if (!info.middle &&
+          (std::ranges::contains(resolved_descendant_node_starts, k) ||
+           !info.text_length_resolved)) {
         shift += character_delta;
       }
       info.text_length_resolved = true;
@@ -608,7 +608,7 @@ void SvgTextLayoutAlgorithm::PositionOnPath(
   }
 
   wtf_size_t range_index = 0;
-  wtf_size_t in_path_index = WTF::kNotFound;
+  wtf_size_t in_path_index = kNotFound;
   std::unique_ptr<PathPositionMapper> path_mapper;
 
   // 2. Set the "in path" flag to false.
@@ -857,9 +857,11 @@ PhysicalSize SvgTextLayoutAlgorithm::WriteBackToFragmentItems(
     const float scaling_factor = layout_object->ScalingFactor();
     DCHECK_NE(scaling_factor, 0.0f);
     gfx::RectF unscaled_rect = gfx::ScaleRect(scaled_rect, 1 / scaling_factor);
-    auto* data = MakeGarbageCollected<SvgFragmentData>();
+    auto* data = MakeGarbageCollected<TextFragmentRareData>();
     data->rect = scaled_rect;
     data->length_adjust_scale = info.length_adjust_scale;
+    data->is_svg = true;
+    data->is_fit_text_inline = false;
     data->angle = info.rotate.value_or(0.0f);
     data->baseline_shift = info.baseline_shift;
     data->in_text_path = info.in_text_path;
@@ -896,8 +898,8 @@ bool SvgTextLayoutAlgorithm::IsFirstCharacterInTextPath(
   // This implementation is O(N) where N is the number of <textPath>s in
   // a <text>. If this function is a performance bottleneck, we should add
   // |first_in_text_path| flag to SvgCharacterData.
-  return base::Contains(inline_node_.SvgTextPathRangeList(), index,
-                        &SvgTextContentRange::start_index);
+  return std::ranges::contains(inline_node_.SvgTextPathRangeList(), index,
+                               &SvgTextContentRange::start_index);
 }
 
 }  // namespace blink

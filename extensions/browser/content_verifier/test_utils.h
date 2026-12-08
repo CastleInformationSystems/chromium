@@ -18,7 +18,6 @@
 #include "base/task/sequenced_task_runner.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/test/test_utils.h"
-#include "crypto/rsa_private_key.h"
 #include "extensions/browser/content_hash_reader.h"
 #include "extensions/browser/content_verifier/content_hash.h"
 #include "extensions/browser/content_verifier/content_verifier.h"
@@ -49,7 +48,9 @@ class TestContentVerifySingleJobObserver {
   [[nodiscard]] ContentVerifyJob::FailureReason WaitForJobFinished();
 
   // Waits for ContentVerifyJob to finish the attempt to read content hashes.
-  ContentHashReader::InitStatus WaitForOnHashesReady();
+  // Returns std::nullopt if hashes were successfully read, otherwise returns
+  // failure status.
+  std::optional<ContentHashReaderInitStatus> WaitForOnHashesReady();
 
  private:
   class ObserverClient : public ContentVerifyJob::TestObserver {
@@ -61,18 +62,18 @@ class TestContentVerifySingleJobObserver {
     ObserverClient& operator=(const ObserverClient&) = delete;
 
     // ContentVerifyJob::TestObserver:
-    void JobStarted(const ExtensionId& extension_id,
-                    const base::FilePath& relative_path) override {}
     void JobFinished(const ExtensionId& extension_id,
                      const base::FilePath& relative_path,
                      ContentVerifyJob::FailureReason reason) override;
-    void OnHashesReady(const ExtensionId& extension_id,
-                       const base::FilePath& relative_path,
-                       const ContentHashReader& hash_reader) override;
+    void OnHashesReady(
+        const ExtensionId& extension_id,
+        const base::FilePath& relative_path,
+        const base::expected<ContentHashData, ContentHashReaderInitStatus>&
+            hashes) override;
 
     // Passed methods from ContentVerifySingleJobObserver:
     [[nodiscard]] ContentVerifyJob::FailureReason WaitForJobFinished();
-    ContentHashReader::InitStatus WaitForOnHashesReady();
+    std::optional<ContentHashReaderInitStatus> WaitForOnHashesReady();
 
    private:
     ~ObserverClient() override;
@@ -80,7 +81,7 @@ class TestContentVerifySingleJobObserver {
     void OnHashesReadyOnCreationThread(
         const ExtensionId& extension_id,
         const base::FilePath& relative_path,
-        ContentHashReader::InitStatus content_hash_status);
+        std::optional<ContentHashReaderInitStatus> content_hash_status);
 
     content::BrowserThread::ID creation_thread_;
 
@@ -91,7 +92,7 @@ class TestContentVerifySingleJobObserver {
     base::FilePath relative_path_;
     std::optional<ContentVerifyJob::FailureReason> failure_reason_;
     bool seen_on_hashes_ready_ = false;
-    ContentHashReader::InitStatus hashes_status_;
+    std::optional<ContentHashReaderInitStatus> hashes_status_;
   };
 
   scoped_refptr<ObserverClient> client_;
@@ -127,14 +128,14 @@ class TestContentVerifyJobObserver {
     ObserverClient& operator=(const ObserverClient&) = delete;
 
     // ContentVerifyJob::TestObserver:
-    void JobStarted(const ExtensionId& extension_id,
-                    const base::FilePath& relative_path) override {}
     void JobFinished(const ExtensionId& extension_id,
                      const base::FilePath& relative_path,
                      ContentVerifyJob::FailureReason failure_reason) override;
-    void OnHashesReady(const ExtensionId& extension_id,
-                       const base::FilePath& relative_path,
-                       const ContentHashReader& hash_reader) override {}
+    void OnHashesReady(
+        const ExtensionId& extension_id,
+        const base::FilePath& relative_path,
+        const base::expected<ContentHashData, ContentHashReaderInitStatus>&
+            hashes) override {}
 
     // Passed methods from TestContentVerifyJobObserver:
     void ExpectJobResult(const ExtensionId& extension_id,
@@ -159,7 +160,7 @@ class TestContentVerifyJobObserver {
 
     std::list<ExpectedResult> expectations_;
     content::BrowserThread::ID creation_thread_;
-    // Accessed on |creation_thread_|.
+    // Accessed on `creation_thread_`.
     base::OnceClosure job_quit_closure_;
   };
 
@@ -214,7 +215,7 @@ class VerifierObserver : public ContentVerifier::TestObserver {
   }
   bool did_hash_mismatch() const { return did_hash_mismatch_; }
 
-  // Ensures that |extension_id| has seen OnFetchComplete, waits for it to
+  // Ensures that `extension_id` has seen OnFetchComplete, waits for it to
   // complete if it hasn't already.
   void EnsureFetchCompleted(const ExtensionId& extension_id);
 
@@ -228,7 +229,7 @@ class VerifierObserver : public ContentVerifier::TestObserver {
   scoped_refptr<const ContentHash> content_hash_;
   bool did_hash_mismatch_ = true;
 
-  // Created and accessed on |creation_thread_|.
+  // Created and accessed on `creation_thread_`.
   scoped_refptr<content::MessageLoopRunner> loop_runner_;
   content::BrowserThread::ID creation_thread_;
 
@@ -325,16 +326,15 @@ class TestExtensionBuilder {
 
   std::unique_ptr<base::Value> CreateVerifiedContentsPayload() const;
 
-  std::unique_ptr<crypto::RSAPrivateKey> test_content_verifier_key_;
   ExtensionId extension_id_;
   std::vector<ExtensionResource> extension_resources_;
 
   TestExtensionDir extension_dir_;
 };
 
-// Unzips the extension source from |extension_zip| into |unzip_dir|
+// Unzips the extension source from `extension_zip` into `unzip_dir`
 // directory and loads it. Returns the resulting Extension object.
-// |destination| points to the path where the extension was extracted.
+// `destination` points to the path where the extension was extracted.
 //
 // TODO(lazyboy): Move this function to a generic file.
 scoped_refptr<Extension> UnzipToDirAndLoadExtension(

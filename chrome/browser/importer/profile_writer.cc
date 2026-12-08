@@ -12,6 +12,7 @@
 #include <string>
 
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/threading/thread.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -22,7 +23,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
-#include "chrome/common/importer/imported_bookmark_entry.h"
 #include "chrome/common/pref_names.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/bookmarks/browser/bookmark_model.h"
@@ -30,12 +30,14 @@
 #include "components/bookmarks/common/bookmark_pref_names.h"
 #include "components/favicon/core/favicon_service.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/user_data_importer/common/imported_bookmark_entry.h"
 
 using bookmarks::BookmarkModel;
 using bookmarks::BookmarkNode;
@@ -107,6 +109,41 @@ void ProfileWriter::AddHistoryPage(const history::URLRows& page,
   }
 }
 
+void ProfileWriter::AddHistoryVisits(
+    std::vector<chrome::mojom::ImporterVisitRowPtr> visits) {
+  if (visits.empty()) {
+    return;
+  }
+
+  history::HistoryService* history_service =
+      HistoryServiceFactory::GetForProfile(profile_,
+                                           ServiceAccessType::EXPLICIT_ACCESS);
+  if (history_service) {
+    // Translate from the chrome::mojom layer to the components/history layer
+    std::vector<history::ImportedExternalVisit> history_visits;
+    history_visits.reserve(visits.size());
+    
+    for (const auto& mojo_row : visits) {
+      history::ImportedExternalVisit row;
+      row.url = mojo_row->url;
+      row.title = mojo_row->title;
+      row.visit_count = mojo_row->visit_count;
+      row.typed_count = mojo_row->typed_count;
+      row.hidden = mojo_row->hidden;
+      row.source_visit_id = mojo_row->source_visit_id;
+      row.source_from_visit_id = mojo_row->source_from_visit_id;
+      row.visit_time = mojo_row->visit_time;
+      row.visit_duration = mojo_row->visit_duration;
+      row.transition = mojo_row->transition;
+      row.external_referrer_url = mojo_row->external_referrer_url;
+      
+      history_visits.push_back(std::move(row));
+    }
+
+    history_service->AddImportedVisits(std::move(history_visits));
+  }
+}
+
 void ProfileWriter::AddHomepage(const GURL& home_page) {
   DCHECK(profile_);
 
@@ -119,7 +156,7 @@ void ProfileWriter::AddHomepage(const GURL& home_page) {
 }
 
 void ProfileWriter::AddBookmarks(
-    const std::vector<ImportedBookmarkEntry>& bookmarks,
+    const std::vector<user_data_importer::ImportedBookmarkEntry>& bookmarks,
     const std::u16string& top_level_folder_name) {
   if (bookmarks.empty())
     return;
@@ -135,8 +172,8 @@ void ProfileWriter::AddBookmarks(
   bool import_to_top_level = bookmark_bar->children().empty();
 
   // Reorder bookmarks so that the toolbar entries come first.
-  std::vector<ImportedBookmarkEntry> toolbar_bookmarks;
-  std::vector<ImportedBookmarkEntry> reordered_bookmarks;
+  std::vector<user_data_importer::ImportedBookmarkEntry> toolbar_bookmarks;
+  std::vector<user_data_importer::ImportedBookmarkEntry> reordered_bookmarks;
   for (auto it = bookmarks.begin(); it != bookmarks.end(); ++it) {
     if (it->in_toolbar)
       toolbar_bookmarks.push_back(*it);
@@ -157,8 +194,8 @@ void ProfileWriter::AddBookmarks(
 
   std::set<const BookmarkNode*> folders_added_to;
   const BookmarkNode* top_level_folder = nullptr;
-  for (std::vector<ImportedBookmarkEntry>::const_iterator bookmark =
-           reordered_bookmarks.begin();
+  for (std::vector<user_data_importer::ImportedBookmarkEntry>::const_iterator
+           bookmark = reordered_bookmarks.begin();
        bookmark != reordered_bookmarks.end(); ++bookmark) {
     // Disregard any bookmarks with invalid urls.
     if (!bookmark->is_folder && !bookmark->url.is_valid())
@@ -236,7 +273,7 @@ typedef std::map<std::string, TemplateURL*> HostPathMap;
 // Returns the key for the map built by BuildHostPathMap. If url_string is not
 // a valid URL, an empty string is returned, otherwise host+path is returned.
 static std::string HostPathKeyForURL(const GURL& url) {
-  return url.is_valid() ? url.host() + url.path() : std::string();
+  return url.is_valid() ? url.GetHost() + url.GetPath() : std::string();
 }
 
 // Builds the key to use in HostPathMap for the specified TemplateURL. Returns

@@ -12,12 +12,12 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/histogram_functions.h"
-#include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "components/accessibility_annotator/core/storage/accessibility_annotator_backend.h"
 #include "components/autofill/core/browser/payments/autofill_wallet_data_type_controller.h"
+#include "components/autofill/core/browser/webdata/account_settings/account_setting_service.h"
 #include "components/autofill/core/browser/webdata/addresses/autofill_profile_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/addresses/contact_info_data_type_controller.h"
 #include "components/autofill/core/browser/webdata/addresses/contact_info_local_data_batch_uploader.h"
@@ -29,11 +29,20 @@
 #include "components/autofill/core/browser/webdata/payments/autofill_wallet_offer_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/payments/autofill_wallet_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/payments/autofill_wallet_usage_data_sync_bridge.h"
+#include "components/autofill/core/browser/webdata/valuables/valuable_data_type_controller.h"
+#include "components/autofill/core/browser/webdata/valuables/valuable_metadata_sync_bridge.h"
+#include "components/autofill/core/browser/webdata/valuables/valuable_sync_bridge.h"
+#include "components/collaboration/public/collaboration_service.h"
+#include "components/collaboration/public/data_type_controller/collaboration_group_data_type_controller.h"
+#include "components/collaboration/public/data_type_controller/shared_tab_group_account_data_type_controller.h"
+#include "components/collaboration/public/data_type_controller/shared_tab_group_data_type_controller.h"
 #include "components/commerce/core/commerce_feature_list.h"
-#include "components/commerce/core/product_specifications/product_specifications_service.h"
 #include "components/consent_auditor/consent_auditor.h"
+#include "components/contextual_tasks/public/ai_thread_data_type_controller.h"
+#include "components/contextual_tasks/public/contextual_tasks_service.h"
 #include "components/data_sharing/public/data_sharing_service.h"
 #include "components/data_sharing/public/features.h"
+#include "components/data_sharing/public/personal_collaboration_data/personal_collaboration_data_service.h"
 #include "components/history/core/browser/sync/history_data_type_controller.h"
 #include "components/history/core/browser/sync/history_delete_directives_data_type_controller.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
@@ -43,11 +52,9 @@
 #include "components/password_manager/core/browser/sharing/password_sender_service.h"
 #include "components/password_manager/core/browser/sync/password_data_type_controller.h"
 #include "components/password_manager/core/browser/sync/password_local_data_batch_uploader.h"
-#include "components/plus_addresses/settings/plus_address_setting_service.h"
-#include "components/plus_addresses/sync_utils/plus_address_data_type_controller.h"
-#include "components/plus_addresses/webdata/plus_address_webdata_service.h"
-#include "components/power_bookmarks/core/power_bookmark_features.h"
-#include "components/power_bookmarks/core/power_bookmark_service.h"
+#include "components/plus_addresses/core/browser/settings/plus_address_setting_service.h"
+#include "components/plus_addresses/core/browser/sync_utils/plus_address_data_type_controller.h"
+#include "components/plus_addresses/core/browser/webdata/plus_address_webdata_service.h"
 #include "components/prefs/pref_service.h"
 #include "components/reading_list/core/dual_reading_list_model.h"
 #include "components/reading_list/core/reading_list_local_data_batch_uploader.h"
@@ -58,6 +65,9 @@
 #include "components/sharing_message/sharing_message_bridge.h"
 #include "components/sharing_message/sharing_message_data_type_controller.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "components/skills/features.h"
+#include "components/skills/public/skills_service.h"
+#include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/report_unrecoverable_error.h"
 #include "components/sync/model/forwarding_data_type_controller_delegate.h"
@@ -80,8 +90,8 @@
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(ENABLE_SUPERVISED_USERS)
-#include "components/supervised_user/core/browser/supervised_user_settings_data_type_controller.h"
-#include "components/supervised_user/core/browser/supervised_user_settings_service.h"
+#include "components/supervised_user/core/browser/family_link_settings_data_type_controller.h"
+#include "components/supervised_user/core/browser/family_link_settings_service.h"
 #endif  // BUILDFLAG(ENABLE_SUPERVISED_USER)
 
 namespace browser_sync {
@@ -101,6 +111,24 @@ AutocompleteDelegateFromDataService(autofill::AutofillWebDataService* service) {
       ->change_processor()
       ->GetControllerDelegate();
 }
+
+#if !BUILDFLAG(IS_IOS)
+base::WeakPtr<syncer::DataTypeControllerDelegate>
+AutofillValuableDelegateFromDataService(
+    autofill::AutofillWebDataService* service) {
+  return autofill::ValuableSyncBridge::FromWebDataService(service)
+      ->change_processor()
+      ->GetControllerDelegate();
+}
+
+base::WeakPtr<syncer::DataTypeControllerDelegate>
+AutofillValuableMetadataDelegateFromDataService(
+    autofill::AutofillWebDataService* service) {
+  return autofill::ValuableMetadataSyncBridge::FromWebDataService(service)
+      ->change_processor()
+      ->GetControllerDelegate();
+}
+#endif
 
 base::WeakPtr<syncer::DataTypeControllerDelegate>
 AutofillProfileDelegateFromDataService(
@@ -169,78 +197,6 @@ base::WeakPtr<syncer::SyncableService> SyncableServiceForPrefs(
                        : nullptr;
 }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-// Enum representing all possible combination of two booleans: the first one
-// distinguishes whether the user is signed in explicitly vs implicitly, and the
-// second one represents whether account wallet data is stored in-memory only vs
-// on-disk. See function below implementation the conversion from bools to enum.
-//
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// LINT.IfChange(PaymentsAccountStorageUponConfiguration)
-enum class PaymentsAccountStorageUponConfiguration {
-  // kDeprecatedSignedInImplicitlyWithInMemoryStorage = 0,
-  kSignedInExplicitlyWithOnDiskStorage = 1,
-  kSignedInExplicitlyWithInMemoryStorage = 2,
-  // kDeprecatedSignedInImplicitlyWithUnexpectedOnDiskStorage = 3,
-  kSignedInImplicitlyWithInMemoryStorage = 4,
-  kSignedInImplicitlyWithUnexpectedOnDiskStorage = 5,
-  // Account storage isn't normally configured if Sync-the-feature is enabled
-  // and therefore this metric isn't recorded. However this is not always the
-  // case, for example if the user went to settings during the sync flow and
-  // didn't complete the initial setup. Whether or not this case uses on-disk
-  // storage or not isn't particularly interesting.
-  kSignedInAndLegacySyncEnabledWithOnDiskStorage = 6,
-  kSignedInAndLegacySyncEnabledWithInMemoryStorage = 7,
-  kMaxValue = kSignedInAndLegacySyncEnabledWithInMemoryStorage
-};
-// LINT.ThenChange(/tools/metrics/histograms/metadata/sync/enums.xml:PaymentsAccountStorageUponConfiguration)
-
-PaymentsAccountStorageUponConfiguration
-DeterminePaymentsAccountStorageUponConfiguration(bool signed_in_explicitly,
-                                                 bool has_sync_consent,
-                                                 bool uses_in_memory_database) {
-  if (signed_in_explicitly) {
-    return uses_in_memory_database ? PaymentsAccountStorageUponConfiguration::
-                                         kSignedInExplicitlyWithInMemoryStorage
-                                   : PaymentsAccountStorageUponConfiguration::
-                                         kSignedInExplicitlyWithOnDiskStorage;
-  }
-
-  if (has_sync_consent) {
-    // This case should be rare when logging the metric at hands, recorded only
-    // during sync-the-transport configuration, but it is for example reachable
-    // by users that didn't complete the sync setup flow.
-    return uses_in_memory_database
-               ? PaymentsAccountStorageUponConfiguration::
-                     kSignedInAndLegacySyncEnabledWithInMemoryStorage
-               : PaymentsAccountStorageUponConfiguration::
-                     kSignedInAndLegacySyncEnabledWithOnDiskStorage;
-  }
-
-  return uses_in_memory_database
-             ? PaymentsAccountStorageUponConfiguration::
-                   kSignedInImplicitlyWithInMemoryStorage
-             : PaymentsAccountStorageUponConfiguration::
-                   kSignedInImplicitlyWithUnexpectedOnDiskStorage;
-}
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-
-void LogPaymentsAccountStorageOnDbSequence(
-    const autofill::AutofillWebDataService* account_autofill_web_data_service,
-    bool signed_in_explicitly,
-    bool has_sync_consent) {
-  // Don't even bother recording the metric on mobile platforms, because it is
-  // known to always use kSignedInExplicitlyWithOnDiskStorage.
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-  base::UmaHistogramEnumeration(
-      "Sync.PaymentsAccountStorageUponSyncConfiguration",
-      DeterminePaymentsAccountStorageUponConfiguration(
-          signed_in_explicitly, has_sync_consent,
-          account_autofill_web_data_service->UsesInMemoryDatabaseForMetrics()));
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-}
-
 bool ArePreferencesAllowedInTransportMode() {
   if (!base::FeatureList::IsEnabled(
           switches::kEnablePreferencesAccountStorage)) {
@@ -260,6 +216,17 @@ CommonControllerBuilder::CommonControllerBuilder() = default;
 
 CommonControllerBuilder::~CommonControllerBuilder() = default;
 
+void CommonControllerBuilder::SetAccessibilityAnnotatorBackend(
+    accessibility_annotator::AccessibilityAnnotatorBackend*
+        accessibility_annotator_backend) {
+  accessibility_annotator_backend_.Set(accessibility_annotator_backend);
+}
+
+void CommonControllerBuilder::SetAccountSettingService(
+    autofill::AccountSettingService* account_setting_service) {
+  account_setting_service_.Set(account_setting_service);
+}
+
 void CommonControllerBuilder::SetAddressDataManagerGetter(
     base::RepeatingCallback<autofill::AddressDataManager*()>
         address_data_manager_getter) {
@@ -275,6 +242,11 @@ void CommonControllerBuilder::SetAutofillWebDataService(
   autofill_web_data_ui_thread_.Set(ui_thread);
   profile_autofill_web_data_service_.Set(web_data_service_on_disk);
   account_autofill_web_data_service_.Set(web_data_service_in_memory);
+}
+
+void CommonControllerBuilder::SetAimEligibilityService(
+    AimEligibilityService* aim_eligibility_service) {
+  aim_eligibility_service_.Set(aim_eligibility_service);
 }
 
 void CommonControllerBuilder::SetBookmarkModel(
@@ -294,6 +266,22 @@ void CommonControllerBuilder::SetBookmarkSyncService(
 void CommonControllerBuilder::SetConsentAuditor(
     consent_auditor::ConsentAuditor* consent_auditor) {
   consent_auditor_.Set(consent_auditor);
+}
+
+void CommonControllerBuilder::SetCollaborationService(
+    collaboration::CollaborationService* collaboration_service) {
+  collaboration_service_.Set(collaboration_service);
+}
+
+void CommonControllerBuilder::SetContextualTasksService(
+    contextual_tasks::ContextualTasksService* contextual_tasks_service) {
+  contextual_tasks_service_.Set(contextual_tasks_service);
+}
+
+void CommonControllerBuilder::SetPersonalCollaborationDataService(
+    data_sharing::personal_collaboration_data::PersonalCollaborationDataService*
+        personal_collaboration_data_service) {
+  personal_collaboration_data_service_.Set(personal_collaboration_data_service);
 }
 
 void CommonControllerBuilder::SetDataSharingService(
@@ -331,6 +319,11 @@ void CommonControllerBuilder::SetDataTypeStoreService(
   data_type_store_service_.Set(data_type_store_service);
 }
 
+void CommonControllerBuilder::SetSkillsService(
+    skills::SkillsService* skills_service) {
+  skills_service_.Set(skills_service);
+}
+
 #if !BUILDFLAG(IS_ANDROID)
 void CommonControllerBuilder::SetPasskeyModel(
     webauthn::PasskeyModel* passkey_model) {
@@ -365,11 +358,6 @@ void CommonControllerBuilder::SetPlusAddressServices(
   plus_address_webdata_service_.Set(plus_address_webdata_service);
 }
 
-void CommonControllerBuilder::SetPowerBookmarkService(
-    power_bookmarks::PowerBookmarkService* power_bookmark_service) {
-  power_bookmark_service_.Set(power_bookmark_service);
-}
-
 void CommonControllerBuilder::SetPrefService(PrefService* pref_service) {
   pref_service_.Set(pref_service);
 }
@@ -377,11 +365,6 @@ void CommonControllerBuilder::SetPrefService(PrefService* pref_service) {
 void CommonControllerBuilder::SetPrefServiceSyncable(
     sync_preferences::PrefServiceSyncable* pref_service_syncable) {
   pref_service_syncable_.Set(pref_service_syncable);
-}
-
-void CommonControllerBuilder::SetProductSpecificationsService(
-    commerce::ProductSpecificationsService* product_specifications_service) {
-  product_specifications_service_.Set(product_specifications_service);
 }
 
 void CommonControllerBuilder::SetDualReadingListModel(
@@ -405,10 +388,9 @@ void CommonControllerBuilder::SetSharingMessageBridge(
 }
 
 #if BUILDFLAG(ENABLE_SUPERVISED_USERS)
-void CommonControllerBuilder::SetSupervisedUserSettingsService(
-    supervised_user::SupervisedUserSettingsService*
-        supervised_user_settings_service) {
-  supervised_user_settings_service_.Set(supervised_user_settings_service);
+void CommonControllerBuilder::SetFamilyLinkSettingsService(
+    supervised_user::FamilyLinkSettingsService* family_link_settings_service) {
+  family_link_settings_service_.Set(family_link_settings_service);
 }
 #endif  // BUILDFLAG(ENABLE_SUPERVISED_USERS)
 
@@ -513,7 +495,7 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
           base::BindRepeating(&AutofillWalletMetadataDelegateFromDataService),
           sync_service, /*with_transport_mode_support=*/
           base::FeatureList::IsEnabled(
-              syncer::kSyncEnableWalletMetadataInTransportMode)));
+              syncer::kReplaceSyncPromosWithSignInPromos)));
     }
 
     // Wallet offer sync depends on Wallet data sync.
@@ -524,7 +506,7 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
           base::BindRepeating(&AutofillWalletOfferDelegateFromDataService),
           sync_service, /*with_transport_mode_support=*/
           base::FeatureList::IsEnabled(
-              syncer::kSyncEnableWalletOfferInTransportMode)));
+              syncer::kReplaceSyncPromosWithSignInPromos)));
     }
 
     // Wallet usage data sync depends on Wallet data sync.
@@ -572,40 +554,13 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
           std::make_unique<sync_bookmarks::BookmarkDataTypeController>(
               std::move(full_mode_delegate), std::move(transport_mode_delegate),
               std::make_unique<sync_bookmarks::BookmarkLocalDataBatchUploader>(
-                  bookmark_model_.value())));
+                  bookmark_model_.value(), pref_service_.value())));
     }
-
-    if (!disabled_types.Has(syncer::POWER_BOOKMARK) &&
-        power_bookmark_service_.value() &&
-        base::FeatureList::IsEnabled(power_bookmarks::kPowerBookmarkBackend)) {
-      // TODO(crbug.com/40261319): Support transport mode for POWER_BOOKMARK.
-      controllers.push_back(std::make_unique<DataTypeController>(
-          syncer::POWER_BOOKMARK,
-          power_bookmark_service_.value()->CreateSyncControllerDelegate(),
-          /*delegate_for_transport_mode=*/nullptr));
-    }
-  }
-
-  if (!disabled_types.Has(syncer::PRODUCT_COMPARISON) &&
-      product_specifications_service_.value() &&
-      base::FeatureList::IsEnabled(commerce::kProductSpecifications)) {
-    syncer::DataTypeControllerDelegate* delegate =
-        product_specifications_service_.value()
-            ->GetSyncControllerDelegate()
-            .get();
-    controllers.push_back(std::make_unique<DataTypeController>(
-        syncer::PRODUCT_COMPARISON,
-        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
-            delegate),
-        /*delegate_for_transport_mode= */
-        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
-            delegate)));
   }
 
   if (!disabled_types.Has(syncer::HISTORY)) {
     controllers.push_back(std::make_unique<history::HistoryDataTypeController>(
-        sync_service, identity_manager_.value(), history_service_.value(),
-        pref_service_.value()));
+        sync_service, history_service_.value(), pref_service_.value()));
   }
 
   if (!disabled_types.Has(syncer::HISTORY_DELETE_DIRECTIVES)) {
@@ -643,8 +598,8 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
               ? account_password_store_.value()->CreateSyncControllerDelegate()
               : nullptr,
           std::make_unique<password_manager::PasswordLocalDataBatchUploader>(
-              profile_password_store_.value(), account_password_store_.value()),
-          pref_service_.value(), identity_manager_.value(), sync_service));
+              profile_password_store_.value(),
+              account_password_store_.value())));
 
       // Couple password sharing invitations with password data type.
       if (!disabled_types.Has(syncer::INCOMING_PASSWORD_SHARING_INVITATION) &&
@@ -748,13 +703,8 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
             delegate)));
   }
 
-  // TODO(crbug.com/381505059): Check if the collab service status should be
-  // used.
   bool data_sharing_enabled =
-      base::FeatureList::IsEnabled(
-          data_sharing::features::kDataSharingFeature) ||
-      base::FeatureList::IsEnabled(
-          data_sharing::features::kDataSharingJoinOnly);
+      data_sharing::features::IsDataSharingFunctionalityEnabled();
   if (!disabled_types.Has(syncer::SHARED_TAB_GROUP_DATA) &&
       tab_group_sync_service_.value() && data_sharing_enabled) {
     syncer::DataTypeControllerDelegate* delegate =
@@ -762,14 +712,15 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
             ->GetSharedTabGroupControllerDelegate()
             .get();
 
-    controllers.push_back(std::make_unique<syncer::DataTypeController>(
-        syncer::SHARED_TAB_GROUP_DATA,
-        /*delegate_for_full_sync_mode=*/
-        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
-            delegate),
-        /*delegate_for_transport_mode=*/
-        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
-            delegate)));
+    controllers.push_back(
+        std::make_unique<collaboration::SharedTabGroupDataTypeController>(
+            /*delegate_for_full_sync_mode=*/
+            std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                delegate),
+            /*delegate_for_transport_mode=*/
+            std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                delegate),
+            sync_service, collaboration_service_.value()));
   }
 
   if (!disabled_types.Has(syncer::SHARING_MESSAGE) &&
@@ -871,9 +822,169 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
   }
 
 #if !BUILDFLAG(IS_IOS)
-  if (!disabled_types.Has(syncer::AUTOFILL_LOYALTY_CARD) &&
+  if (!disabled_types.Has(syncer::AUTOFILL_VALUABLE) &&
       base::FeatureList::IsEnabled(syncer::kSyncAutofillLoyaltyCard)) {
-    // TODO(crbug.com/393119606): In CL #4, register the type, i.e. instantiate
+    scoped_refptr<autofill::AutofillWebDataService> autofill_web_data_service =
+        profile_autofill_web_data_service_.value();
+    if (autofill_web_data_service) {
+      controllers.push_back(
+          std::make_unique<autofill::AutofillValuableDataTypeController>(
+              syncer::AUTOFILL_VALUABLE,
+              std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+                  autofill_web_data_service->GetDBTaskRunner(),
+                  base::BindRepeating(
+                      &AutofillValuableDelegateFromDataService,
+                      base::RetainedRef(autofill_web_data_service))),
+              std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+                  autofill_web_data_service->GetDBTaskRunner(),
+                  base::BindRepeating(
+                      &AutofillValuableDelegateFromDataService,
+                      base::RetainedRef(autofill_web_data_service)))));
+    }
+  }
+
+  if (!disabled_types.Has(syncer::AUTOFILL_VALUABLE_METADATA) &&
+      base::FeatureList::IsEnabled(syncer::kSyncAutofillValuableMetadata) &&
+      profile_autofill_web_data_service_.value()) {
+    // Both `AUTOFILL_VALUABLE` and `AUTOFILL_VALUABLE_METADATA` use the same
+    // controller as they share the same behaviour.
+    controllers.push_back(
+        std::make_unique<autofill::AutofillValuableDataTypeController>(
+            syncer::AUTOFILL_VALUABLE_METADATA,
+            std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+                profile_autofill_web_data_service_.value()->GetDBTaskRunner(),
+                base::BindRepeating(
+                    &AutofillValuableMetadataDelegateFromDataService,
+                    base::RetainedRef(
+                        profile_autofill_web_data_service_.value()))),
+            std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+                profile_autofill_web_data_service_.value()->GetDBTaskRunner(),
+                base::BindRepeating(
+                    &AutofillValuableMetadataDelegateFromDataService,
+                    base::RetainedRef(
+                        profile_autofill_web_data_service_.value())))));
+  }
+
+#endif
+
+#if !BUILDFLAG(IS_IOS)
+  if (!disabled_types.Has(syncer::ACCOUNT_SETTING) &&
+      account_setting_service_.value() &&
+      base::FeatureList::IsEnabled(syncer::kSyncAccountSettings)) {
+    controllers.push_back(std::make_unique<DataTypeController>(
+        syncer::ACCOUNT_SETTING,
+        /*delegate_for_full_sync_mode=*/
+        account_setting_service_.value()->GetSyncControllerDelegate(),
+        /*delegate_for_transport_mode=*/
+        account_setting_service_.value()->GetSyncControllerDelegate()));
+  }
+#endif
+
+  if (!disabled_types.Has(syncer::SHARED_TAB_GROUP_ACCOUNT_DATA) &&
+      base::FeatureList::IsEnabled(syncer::kSyncSharedTabGroupAccountData) &&
+      data_sharing_enabled) {
+    syncer::DataTypeControllerDelegate* delegate = nullptr;
+    if (personal_collaboration_data_service_.value()) {
+      delegate = personal_collaboration_data_service_.value()
+                     ->GetControllerDelegate()
+                     .get();
+    } else if (tab_group_sync_service_.value()) {
+      delegate = tab_group_sync_service_.value()
+                     ->GetSharedTabGroupAccountControllerDelegate()
+                     .get();
+    }
+
+    if (delegate) {
+      controllers.push_back(
+          std::make_unique<
+              collaboration::SharedTabGroupAccountDataTypeController>(
+              /*delegate_for_full_sync_mode=*/
+              std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                  delegate),
+              /*delegate_for_transport_mode=*/
+              std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                  delegate),
+              sync_service, collaboration_service_.value()));
+    }
+  }
+
+  if (!disabled_types.Has(syncer::SHARED_COMMENT) &&
+      base::FeatureList::IsEnabled(syncer::kSyncSharedComment)) {
+    // TODO(crbug.com/433556051): In a future CL, register the type, i.e.
+    // instantiate the DataTypeController. There is more than one way to go
+    // about it, but one option is:
+    // - Create a trivial implementation of DataTypeSyncBridge which lives in
+    //   your feature's directory. It should have synchronous access to your
+    //   data model (e.g. DualReadingListModel) and be (indirectly) owned by a
+    //   CoolKeyedService (often the model itself).
+    // - Expose CoolKeyedService::GetControllerDelegate() which calls
+    //   bridge->change_processor()->GetControllerDelegate().
+    // - Inject CoolKeyedService in this class and call GetControllerDelegate()
+    //   on it to create the DataTypeController.
+    // In following CLs implement the bridge and keep adding unit tests.
+  }
+
+  if (!disabled_types.Has(syncer::AI_THREAD) &&
+      base::FeatureList::IsEnabled(syncer::kSyncAIThread) &&
+      contextual_tasks_service_.value() && aim_eligibility_service_.value()) {
+    syncer::DataTypeControllerDelegate* delegate =
+        contextual_tasks_service_.value()
+            ->GetAiThreadControllerDelegate()
+            .get();
+    if (delegate) {
+      controllers.push_back(
+          std::make_unique<contextual_tasks::AIThreadDataTypeController>(
+              aim_eligibility_service_.value(),
+              /*delegate_for_full_sync_mode= */
+              std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                  delegate),
+              /*delegate_for_transport_mode= */
+              std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                  delegate)));
+    }
+  }
+
+  if (!disabled_types.Has(syncer::GEMINI_THREAD) &&
+      base::FeatureList::IsEnabled(syncer::kSyncGeminiThread) &&
+      contextual_tasks_service_.value()) {
+    syncer::DataTypeControllerDelegate* delegate =
+        contextual_tasks_service_.value()
+            ->GetGeminiThreadControllerDelegate()
+            .get();
+    if (delegate) {
+      controllers.push_back(std::make_unique<DataTypeController>(
+          /*type= */ syncer::GEMINI_THREAD,
+          /*delegate_for_full_sync_mode= */
+          std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+              delegate),
+          /*delegate_for_transport_mode= */
+          std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+              delegate)));
+    }
+  }
+
+  if (!disabled_types.Has(syncer::ACCESSIBILITY_ANNOTATION) &&
+      base::FeatureList::IsEnabled(syncer::kSyncAccessibilityAnnotation) &&
+      accessibility_annotator_backend_.value()) {
+    syncer::DataTypeControllerDelegate* delegate =
+        accessibility_annotator_backend_.value()
+            ->GetAccessibilityAnnotationControllerDelegate()
+            .get();
+    if (delegate) {
+      controllers.push_back(std::make_unique<DataTypeController>(
+          /*type= */ syncer::ACCESSIBILITY_ANNOTATION,
+          /*delegate_for_full_sync_mode= */
+          std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+              delegate),
+          /*delegate_for_transport_mode= */
+          std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+              delegate)));
+    }
+  }
+
+  if (!disabled_types.Has(syncer::CONTEXTUAL_TASK) &&
+      base::FeatureList::IsEnabled(syncer::kSyncContextualTask)) {
+    // TODO(crbug.com/445840788): In CL #4, register the type, i.e. instantiate
     // the DataTypeController. There is more than one way to go about it,
     // but one option is:
     // - Create a trivial implementation of DataTypeSyncBridge which lives in
@@ -886,14 +997,39 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
     //   on it to create the DataTypeController.
     // In CLs #5, #6, ..., implement the bridge and keep adding unit tests.
   }
-#endif
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  if (!disabled_types.Has(syncer::SKILL) &&
+      base::FeatureList::IsEnabled(features::kSkillsEnabled)) {
+    // TODO(rushans): In CL #4, register the type, i.e. instantiate
+    // the DataTypeController. There is more than one way to go about it,
+    // but one option is:
+    // - Create a trivial implementation of DataTypeSyncBridge which lives in
+    //   your feature's directory. It should have synchronous access to your
+    //   data model (e.g. DualReadingListModel) and be (indirectly) owned by a
+    //   CoolKeyedService (often the model itself).
+    // - Expose CoolKeyedService::GetControllerDelegate() which calls
+    //   bridge->change_processor()->GetControllerDelegate().
+    // - Inject CoolKeyedService in this class and call GetControllerDelegate()
+    //   on it to create the DataTypeController.
+    // In CLs #5, #6, ..., implement the bridge and keep adding unit tests.
+    syncer::DataTypeControllerDelegate* delegate =
+        skills_service_.value()->GetControllerDelegate().get();
+    if (delegate) {
+      controllers.push_back(std::make_unique<syncer::DataTypeController>(
+          syncer::SKILL,
+          /*delegate_for_full_sync_mode=*/
+          std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+              delegate),
+          /*delegate_for_transport_mode=*/
+          std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+              delegate)));
+    }
+  }
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 #if !BUILDFLAG(IS_ANDROID)
-  if (!disabled_types.Has(syncer::WEBAUTHN_CREDENTIAL)
-#if BUILDFLAG(IS_IOS)
-      && syncer::IsWebauthnCredentialSyncEnabled()
-#endif  // BUILDFLAG(IS_IOS)
-  ) {
+  if (!disabled_types.Has(syncer::WEBAUTHN_CREDENTIAL)) {
     syncer::DataTypeControllerDelegate* delegate =
         passkey_model_.value()->GetDataTypeControllerDelegate().get();
 
@@ -909,11 +1045,11 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
 #endif
 
 #if BUILDFLAG(ENABLE_SUPERVISED_USERS)
-  if (supervised_user_settings_service_.value()) {
+  if (family_link_settings_service_.value()) {
     controllers.push_back(
-        std::make_unique<SupervisedUserSettingsDataTypeController>(
+        std::make_unique<FamilyLinkSettingsDataTypeController>(
             dump_stack, data_type_store_service_.value()->GetStoreFactory(),
-            supervised_user_settings_service_.value()->AsWeakPtr(),
+            family_link_settings_service_.value()->AsWeakPtr(),
             pref_service_.value()));
   }
 #endif  // BUILDFLAG(ENABLE_SUPERVISED_USERS)
@@ -926,18 +1062,21 @@ CommonControllerBuilder::Build(syncer::DataTypeSet disabled_types,
             ->GetCollaborationGroupControllerDelegate()
             .get();
 
-    controllers.push_back(std::make_unique<DataTypeController>(
-        syncer::COLLABORATION_GROUP,
-        /*delegate_for_full_sync_mode=*/
-        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
-            delegate),
-        /*delegate_for_transport_mode=*/
-        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
-            delegate)));
+    controllers.push_back(
+        std::make_unique<collaboration::CollaborationGroupDataTypeController>(
+            /*delegate_for_full_sync_mode=*/
+            std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                delegate),
+            /*delegate_for_transport_mode=*/
+            std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                delegate),
+            sync_service, collaboration_service_.value()));
   }
 
   return controllers;
-}
+  // TODO(crbug.com/487347673): Cleanup: Split CommonControllerBuilder::Build()
+  // into smaller functions.
+}  // NOLINT(readability/fn_size)
 
 std::unique_ptr<DataTypeController>
 CommonControllerBuilder::CreateWalletDataTypeController(
@@ -968,27 +1107,10 @@ CommonControllerBuilder::CreateWalletDataTypeController(
                     base::RetainedRef(
                         account_autofill_web_data_service_.value())))
           : nullptr;
-
-  // For AUTOFILL_WALLET_DATA specifically, inject a callback that can log a
-  // metric when the model is loaded with `SyncMode::kTransportOnly`. Complex
-  // plumbing is required to ensure that AutofillWebDataService is exercised on
-  // the DB sequence.
-  base::RepeatingCallback<void(bool, bool)>
-      on_load_models_with_transport_only_cb =
-          (type == syncer::AUTOFILL_WALLET_DATA)
-              ? base::BindPostTask(
-                    account_autofill_web_data_service_.value()
-                        ->GetDBTaskRunner(),
-                    base::BindRepeating(
-                        &LogPaymentsAccountStorageOnDbSequence,
-                        base::RetainedRef(
-                            account_autofill_web_data_service_.value())))
-              : base::DoNothing();
-
   return std::make_unique<AutofillWalletDataTypeController>(
       type, std::move(delegate_for_full_sync_mode),
       std::move(delegate_for_transport_mode), pref_service_.value(),
-      sync_service, std::move(on_load_models_with_transport_only_cb));
+      sync_service);
 }
 
 }  // namespace browser_sync

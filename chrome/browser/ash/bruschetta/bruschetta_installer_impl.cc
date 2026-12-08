@@ -12,9 +12,9 @@
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/strings/string_util.h"
 #include "base/system/sys_info.h"
 #include "base/task/thread_pool.h"
 #include "bruschetta_installer.h"
@@ -47,8 +47,7 @@ namespace {
 // Should be synced with the value in the chromiumos repo:
 // src/platform2/vtpm/backends/attested_virtual_endorsement.cc
 constexpr char kVtpmEkLabel[] = "vtpm-ek";
-constexpr uint64_t kBruschettaRequiredMemory =
-    12ULL * 1024 * 1024 * 1024;  // 12 GiB
+constexpr base::ByteCount kBruschettaRequiredMemory = base::GiB(12);
 
 std::unique_ptr<BruschettaInstallerImpl::Fds> OpenFdsBlocking(
     base::FilePath boot_disk_path,
@@ -98,13 +97,15 @@ void BruschettaInstallerImpl::Install(std::string vm_name,
                                       std::string config_id) {
   if (!base::FeatureList::IsEnabled(
           ash::features::kDisableBruschettaInstallChecks)) {
-    uint64_t physical_memory = base::SysInfo::AmountOfPhysicalMemory();
+    base::ByteCount physical_memory = base::SysInfo::AmountOfPhysicalMemory();
     // Physical memory reporting never lines up with exact GB definitions, allow
     // for some wiggle room.
-    if (physical_memory < 0.85 * kBruschettaRequiredMemory) {
+    if (physical_memory.InBytes() <
+        kBruschettaRequiredMemory.InBytes() * 0.85) {
       Error(BruschettaInstallResult::kNotEnoughMemoryError);
-      LOG(ERROR) << "System memory of " << physical_memory
-                 << " less than required " << kBruschettaRequiredMemory;
+      LOG(ERROR) << "System memory of " << physical_memory.InBytes()
+                 << " less than required "
+                 << kBruschettaRequiredMemory.InBytes();
       return;
     }
     const std::optional<std::string_view> attested_device_id =
@@ -282,10 +283,10 @@ void BruschettaInstallerImpl::OnBootDiskDownloaded(base::FilePath path,
     Error(BruschettaInstallResult::kDownloadError);
     return;
   }
-  const std::string* expected = config_.FindDict(prefs::kPolicyImageKey)
-                                    ->FindString(prefs::kPolicyHashKey);
+  const std::string expected = *(config_.FindDict(prefs::kPolicyImageKey)
+                                     ->FindString(prefs::kPolicyHashKey));
 
-  if (!base::EqualsCaseInsensitiveASCII(hash, *expected)) {
+  if (!base::EqualsCaseInsensitiveASCII(hash, expected)) {
     install_running_ = false;
     Error(BruschettaInstallResult::kInvalidBootDisk);
     LOG(ERROR) << "Downloaded boot disk has incorrect hash";
@@ -302,7 +303,7 @@ void BruschettaInstallerImpl::OnBootDiskDownloaded(base::FilePath path,
 void BruschettaInstallerImpl::DownloadPflash() {
   VLOG(2) << "Downloading pflash";
   NotifyObserver(State::kPflashDownload);
-  const base::Value::Dict* pflash = config_.FindDict(prefs::kPolicyPflashKey);
+  const base::DictValue* pflash = config_.FindDict(prefs::kPolicyPflashKey);
   if (!pflash) {
     VLOG(2) << "No pflash file set, skipping to OpenFds";
 

@@ -12,10 +12,10 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/auto_reset.h"
-#include "base/containers/contains.h"
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -38,6 +38,8 @@
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_base_view.h"
+#include "chrome/browser/ui/views/autofill/popup/popup_bnpl_footnote_view.h"
+#include "chrome/browser/ui/views/autofill/popup/popup_loading_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_no_suggestions_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_row_factory_utils.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_row_view.h"
@@ -67,13 +69,14 @@
 #include "components/sync/service/sync_service.h"
 #include "components/user_education/common/feature_promo/feature_promo_controller.h"
 #include "content/public/browser/web_contents.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
 #include "ui/events/blink/web_input_event.h"
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -90,6 +93,7 @@
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/flex_layout.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
@@ -104,8 +108,6 @@ namespace {
 // (see crbug.com/1434330).
 constexpr int kAutofillPopupMinWidth = 156;
 static_assert(kAutofillPopupMinWidth > 128);
-// TODO(crbug.com/41382463): move handling the max width to the base class.
-constexpr int kAutofillPopupMaxWidth = 456;
 
 constexpr int kMaxPopupWithSearchBarHeight = 400;
 
@@ -274,7 +276,7 @@ bool PopupViewViews::Show(
     search_bar_->Focus();
   }
 
-  if (autoselect_first_suggestion) {
+  if (autoselect_first_suggestion && controller_->GetLineCount() > 0) {
     // Selecting first selectable row.
     // TODO(crbug.com/327931044): Remove the if condition and make the else as
     // the default as part of cleanup.
@@ -287,24 +289,25 @@ bool PopupViewViews::Show(
     }
   }
 
+  // `SetSelectedCell` can hide the popup and destroy the controller.
+  if (!controller_) {
+    return false;
+  }
   // Compose has separate on show announcements.
   // TODO(crbug.com/340359989): Replace with AutofillComposeDelegate::OnShow
   if (controller_->GetMainFillingProduct() == FillingProduct::kCompose) {
-    const bool announce_politely =
-        base::FeatureList::IsEnabled(features::kComposePopupAnnouncePolitely);
-
     switch (controller_->GetSuggestionAt(0).type) {
       case SuggestionType::kComposeResumeNudge:
       case SuggestionType::kComposeSavedStateNotification: {
         const std::u16string saved_state_message = l10n_util::GetStringUTF16(
             IDS_COMPOSE_SUGGESTION_AX_MESSAGE_ON_SHOW_RESUME);
-        a11y_announcer_.Run(saved_state_message, announce_politely);
+        a11y_announcer_.Run(saved_state_message, /*polite=*/true);
         break;
       }
       case SuggestionType::kComposeProactiveNudge: {
         const std::u16string proactive_message = l10n_util::GetStringUTF16(
             IDS_COMPOSE_SUGGESTION_AX_MESSAGE_ON_SHOW_PROACTIVE);
-        a11y_announcer_.Run(proactive_message, announce_politely);
+        a11y_announcer_.Run(proactive_message, /*polite=*/true);
         break;
       }
       case SuggestionType::kComposeDisable:
@@ -317,6 +320,7 @@ bool PopupViewViews::Show(
     }
   }
 
+  MaybeAnnouncePasswordRecoveryPopup();
   MaybeA11yFocusInformationalSuggestion();
 
   return !CanActivate() || (GetWidget() && GetWidget()->IsActive());
@@ -386,6 +390,10 @@ bool PopupViewViews::HandleKeyPressEvent(
     return HandleKeyPressEventForCompose(event);
   }
 
+  if (controller_->GetMainFillingProduct() == FillingProduct::kAtMemory) {
+    return HandleKeyPressEventForAtMemory(event);
+  }
+
   const bool kHasShiftModifier =
       (event.GetModifiers() & blink::WebInputEvent::kShiftKey);
   const bool kHasNonShiftModifier =
@@ -451,7 +459,8 @@ bool PopupViewViews::HandleKeyPressEvent(
       // We do not want to handle Mod+TAB for other modifiers because this may
       // have other purposes (e.g., change the tab).
       if (!kHasNonShiftModifier) {
-        AcceptSelectedContentOrCreditCardCell();
+        AcceptSelectedContentOrCreditCardCell(
+            AutofillMetrics::SuggestionAcceptedMethod::kKeyboard);
       }
       return false;
     default:
@@ -566,6 +575,48 @@ bool PopupViewViews::HandleKeyPressEventForCompose(
   }
 }
 
+bool PopupViewViews::HandleKeyPressEventForAtMemory(
+    const input::NativeWebKeyboardEvent& event) {
+  CHECK_EQ(controller_->GetMainFillingProduct(), FillingProduct::kAtMemory);
+
+  switch (event.windows_key_code) {
+    case ui::VKEY_ESCAPE:
+      controller_->Hide(SuggestionHidingReason::kUserAborted);
+      return true;
+    case ui::VKEY_RETURN: {
+      if (GetSelectedCell()) {
+        return AcceptSelectedContentOrCreditCardCell(
+            AutofillMetrics::SuggestionAcceptedMethod::kKeyboard);
+      }
+      if (search_bar_) {
+        controller_->SetFilter(
+            AutofillPopupController::SuggestionFilter(search_bar_->GetText()));
+        return true;
+      }
+      return false;
+    }
+    case ui::VKEY_UP:
+      if (GetSelectedCell()) {
+        SelectPreviousRow();
+        return true;
+      }
+      return false;
+    case ui::VKEY_DOWN:
+      if (GetSelectedCell()) {
+        SelectNextRow(PopupCellSelectionSource::kKeyboard);
+        return true;
+      }
+      if (HasSelectablePopupRowViewAt(0)) {
+        SetSelectedCell(CellIndex(0, PopupRowView::CellType::kContent),
+                        PopupCellSelectionSource::kKeyboard);
+        return true;
+      }
+      return false;
+    default:
+      return false;
+  }
+}
+
 void PopupViewViews::SelectPreviousRow() {
   DCHECK(!rows_.empty());
   std::optional<CellIndex> old_index = GetSelectedCell();
@@ -643,7 +694,8 @@ bool PopupViewViews::SelectPreviousHorizontalCell() {
   return false;
 }
 
-bool PopupViewViews::AcceptSelectedContentOrCreditCardCell() {
+bool PopupViewViews::AcceptSelectedContentOrCreditCardCell(
+    AutofillMetrics::SuggestionAcceptedMethod accept_method) {
   std::optional<CellIndex> index = GetSelectedCell();
   if (!controller_ || !index) {
     return false;
@@ -658,7 +710,7 @@ bool PopupViewViews::AcceptSelectedContentOrCreditCardCell() {
     return false;
   }
 
-  controller_->AcceptSuggestion(index->first);
+  controller_->AcceptSuggestion(index->first, accept_method);
   return true;
 }
 
@@ -691,7 +743,9 @@ void PopupViewViews::OnSuggestionsChanged(bool prefer_prev_arrow_side) {
     return;
   }
 
+  MaybeAnnouncePasswordRecoveryPopup();
   MaybeA11yFocusInformationalSuggestion();
+  ShowIPHFeaturePromos();
 }
 
 bool PopupViewViews::OverlapsWithPictureInPictureWindow() const {
@@ -718,41 +772,6 @@ base::WeakPtr<AutofillPopupView> PopupViewViews::CreateSubPopupView(
   return nullptr;
 }
 
-std::optional<AutofillClient::PopupScreenLocation>
-PopupViewViews::GetPopupScreenLocation() const {
-  if (!GetWidget()) {
-    return std::nullopt;
-  }
-
-  using ArrowPosition = AutofillClient::PopupScreenLocation::ArrowPosition;
-  auto convert_arrow_enum =
-      [](views::BubbleBorder::Arrow arrow) -> ArrowPosition {
-    switch (arrow) {
-      case views::BubbleBorder::Arrow::TOP_RIGHT:
-        return ArrowPosition::kTopRight;
-      case views::BubbleBorder::Arrow::TOP_LEFT:
-        return ArrowPosition::kTopLeft;
-      case views::BubbleBorder::Arrow::BOTTOM_RIGHT:
-        return ArrowPosition::kBottomRight;
-      case views::BubbleBorder::Arrow::BOTTOM_LEFT:
-        return ArrowPosition::kBottomLeft;
-      case views::BubbleBorder::Arrow::LEFT_TOP:
-        return ArrowPosition::kLeftTop;
-      case views::BubbleBorder::Arrow::RIGHT_TOP:
-        return ArrowPosition::kRightTop;
-      default:
-        NOTREACHED();
-    }
-  };
-  views::Border* border = GetWidget()->GetRootView()->GetBorder();
-  CHECK(border);
-
-  return AutofillClient::PopupScreenLocation{
-      .bounds = GetWidget()->GetWindowBoundsInScreen(),
-      .arrow_position = convert_arrow_enum(
-          static_cast<views::BubbleBorder*>(border)->arrow())};
-}
-
 bool PopupViewViews::HasFocus() const {
   if (!GetWidget()) {
     return false;
@@ -768,12 +787,7 @@ bool PopupViewViews::HasFocus() const {
 
 void PopupViewViews::OnWidgetVisibilityChanged(views::Widget* widget,
                                                bool visible) {
-  if (!visible || !controller_) {
-    return;
-  }
-
-  Browser* browser = GetBrowser();
-  if (!browser) {
+  if (!visible) {
     return;
   }
 
@@ -782,21 +796,7 @@ void PopupViewViews::OnWidgetVisibilityChanged(views::Widget* widget,
   // educational messages. The promo bubble should only be shown once in one
   // session and has a limit for how many times it can be shown at most in a
   // period of time.
-  for (const auto& iph_metadata : base::MakeFlatSet<Suggestion::IPHMetadata>(
-           controller_->GetSuggestions(), /*comp=*/{},
-           &Suggestion::iph_metadata)) {
-    if (iph_metadata.feature) {
-      user_education::FeaturePromoParams params(*iph_metadata.feature);
-      // Setting the params to a `std::vector` (even if it is empty), indicates
-      // to the framework that a substitution should be made. Therefore only
-      // set it if `iph_params` is non-empty.
-      if (!iph_metadata.iph_params.empty()) {
-        params.body_params = iph_metadata.iph_params;
-        params.screen_reader_params = iph_metadata.iph_params;
-      }
-      browser->window()->MaybeShowFeaturePromo(std::move(params));
-    }
-  }
+  ShowIPHFeaturePromos();
 }
 
 void PopupViewViews::SearchBarOnInputChanged(std::u16string_view query) {
@@ -898,6 +898,48 @@ void PopupViewViews::SetSelectedCell(
   }
 }
 
+void PopupViewViews::ShowIPHFeaturePromos() {
+  Browser* browser = GetBrowser();
+  if (!browser) {
+    return;
+  }
+
+  if (!GetWidget() || !GetWidget()->IsVisible() || !controller_) {
+    return;
+  }
+
+  for (const auto& iph_metadata : base::MakeFlatSet<Suggestion::IPHMetadata>(
+           controller_->GetSuggestions(), /*comp=*/{},
+           &Suggestion::iph_metadata)) {
+    if (iph_metadata.feature) {
+      user_education::FeaturePromoParams params(*iph_metadata.feature);
+      // Setting the params to a `std::vector` (even if it is empty), indicates
+      // to the framework that a substitution should be made. Therefore only
+      // set it if `iph_params` is non-empty.
+      if (!iph_metadata.iph_params.empty()) {
+        params.body_params = iph_metadata.iph_params;
+        params.screen_reader_params = iph_metadata.iph_params;
+      }
+      BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
+          std::move(params));
+    }
+  }
+}
+
+void PopupViewViews::MaybeAnnouncePasswordRecoveryPopup() {
+  if (!controller_ || controller_->GetSuggestions().empty()) {
+    return;
+  }
+
+  if (controller_->GetSuggestionAt(0).type ==
+      SuggestionType::kBackupPasswordEntry) {
+    a11y_announcer_.Run(
+        l10n_util::GetStringUTF16(
+            IDS_PASSWORD_MANAGER_UI_PASSWORD_RECOVERY_SHOWN_A11Y_ANNOUNCEMENT),
+        /*polite=*/true);
+  }
+}
+
 void PopupViewViews::UpdateAccessibleStates() const {
   if (controller_) {
     GetViewAccessibility().SetIsExpanded();
@@ -910,7 +952,7 @@ void PopupViewViews::UpdateAccessibleStates() const {
 
 bool PopupViewViews::HasSelectablePopupRowViewAt(size_t index) const {
   return index < rows_.size() &&
-         absl::holds_alternative<PopupRowView*>(rows_[index]) &&
+         std::holds_alternative<PopupRowView*>(rows_[index]) &&
          GetPopupRowViewAt(index).IsSelectable();
 }
 
@@ -964,8 +1006,7 @@ void PopupViewViews::CreateSuggestionViews() {
   const int kInterItemsPadding = GetContentsVerticalPadding();
   const std::vector<Suggestion> suggestions = controller_->GetSuggestions();
 
-  SetBackground(
-      views::CreateThemedSolidBackground(ui::kColorDropdownBackground));
+  SetBackground(views::CreateSolidBackground(ui::kColorDropdownBackground));
 
   rows_.reserve(suggestions.size());
   size_t current_line_number = 0u;
@@ -1013,6 +1054,13 @@ void PopupViewViews::CreateSuggestionViews() {
               body_container->AddChildView(std::make_unique<PopupWarningView>(
                   suggestions[current_line_number])));
           break;
+        case SuggestionType::kLoadingThrobber: {
+          rows_.push_back(
+              body_container->AddChildView(std::make_unique<PopupLoadingView>(
+                  suggestions[current_line_number]
+                      .expected_number_of_suggestions.value_or(1))));
+          break;
+        }
         // The default section contains all selectable rows and includes
         // autocomplete, address, credit cards and passwords.
         default:
@@ -1060,13 +1108,42 @@ void PopupViewViews::CreateSuggestionViews() {
                                     kIPHPlusAddressCreateSuggestionFeature) {
             row_view->SetProperty(views::kElementIdentifierKey,
                                   kPlusAddressCreateSuggestionElementId);
+          } else if (feature ==
+                     &feature_engagement::
+                         kIPHAutofillBnplAffirmOrZipSuggestionFeature) {
+            row_view->SetProperty(views::kElementIdentifierKey,
+                                  kAutofillBnplAffirmOrZipSuggestionElementId);
+          } else if (feature ==
+                     &feature_engagement::
+                         kIPHAutofillBnplAffirmZipOrKlarnaSuggestionFeature) {
+            row_view->SetProperty(
+                views::kElementIdentifierKey,
+                kAutofillBnplAffirmZipOrKlarnaSuggestionElementId);
+          } else if (feature ==
+                     &feature_engagement::
+                         kIPHAutofillHomeWorkProfileSuggestionFeature) {
+            row_view->SetProperty(views::kElementIdentifierKey,
+                                  kAutofillHomeWorkSuggestionElementId);
+          } else if (feature == &feature_engagement::
+                                    kIPHAutofillEnableLoyaltyCardsFeature) {
+            row_view->SetProperty(views::kElementIdentifierKey,
+                                  kAutofillEnableLoyaltyCardsElementId);
+          } else if (feature ==
+                     &feature_engagement::
+                         kIPHAutofillAccountNameEmailSuggestionFeature) {
+            row_view->SetProperty(views::kElementIdentifierKey,
+                                  kAutofillAccountNameEmailSuggestionElementId);
+          } else if (feature ==
+                     &feature_engagement::kIPHAutofillAiValuablesFeature) {
+            row_view->SetProperty(views::kElementIdentifierKey,
+                                  kAutofillAiValuablesElementId);
           }
       }
     }
 
     std::unique_ptr<views::ScrollView> scroll_view =
         views::Builder<views::ScrollView>()
-            .SetBackgroundThemeColorId(ui::kColorDropdownBackground)
+            .SetBackgroundColor(ui::kColorDropdownBackground)
             .SetHorizontalScrollBarMode(
                 views::ScrollView::ScrollBarMode::kDisabled)
             .SetDrawOverflowIndicator(false)
@@ -1096,7 +1173,7 @@ void PopupViewViews::CreateSuggestionViews() {
       views::Builder<views::BoxLayoutView>()
           .SetOrientation(views::BoxLayout::Orientation::kVertical)
           .SetBackground(
-              views::CreateThemedSolidBackground(ui::kColorDropdownBackground))
+              views::CreateSolidBackground(ui::kColorDropdownBackground))
           .Build();
 
   if (IsFooterScrollable()) {
@@ -1124,6 +1201,10 @@ void PopupViewViews::CreateSuggestionViews() {
     if (suggestions[current_line_number].type == SuggestionType::kSeparator) {
       rows_.push_back(footer_container_->AddChildView(
           std::make_unique<PopupSeparatorView>(kInterItemsPadding)));
+    } else if (suggestions[current_line_number].type ==
+               SuggestionType::kBnplFootnote) {
+      rows_.push_back(footer_container_->AddChildView(
+          std::make_unique<PopupBnplFootnoteView>(controller())));
     } else {
       rows_.push_back(footer_container_->AddChildView(CreatePopupRowView(
           controller(), /*a11y_selection_delegate=*/*this,
@@ -1154,6 +1235,11 @@ gfx::Size PopupViewViews::CalculatePreferredSize(
     size.set_width(kAutofillPopupMaxWidth);
   }
 
+  if (controller_ &&
+      controller_->GetMainFillingProduct() == FillingProduct::kAtMemory) {
+    size.set_width(std::max(size.width(), kAutofillPopupMaxWidth));
+  }
+
   // This popup height limiting for popups with a search bar addresses a minor
   // UX concern when a potentially long list makes the search bar appear far
   // away from the field and thus less obvious what the search bar belongs to.
@@ -1181,6 +1267,11 @@ bool PopupViewViews::DoUpdateBoundsAndRedrawPopup(bool prefer_prev_arrow_side) {
           ? top_window_bounds
           : content_area_bounds;
 
+  // Intersect with the current monitor's work area to avoid showing popups
+  // outside the screen.
+  gfx::Rect visible_content_area_bounds =
+      IntersectWithDisplayBounds(max_bounds_for_popup);
+
   gfx::Rect element_bounds =
       gfx::ToEnclosingRect(controller_->element_bounds());
 
@@ -1188,7 +1279,7 @@ bool PopupViewViews::DoUpdateBoundsAndRedrawPopup(bool prefer_prev_arrow_side) {
   // which means either the height or the width is 0) is never outside the
   // content area. An empty element case can happen with caret bounds, which
   // sometimes has 0 width.
-  if (!content_area_bounds.Contains(element_bounds)) {
+  if (!visible_content_area_bounds.Contains(element_bounds)) {
     // If the element exceeds the content area, ensure that the popup is still
     // visually attached to the input element.
     element_bounds.Intersect(content_area_bounds);
@@ -1205,17 +1296,18 @@ bool PopupViewViews::DoUpdateBoundsAndRedrawPopup(bool prefer_prev_arrow_side) {
       gfx::Insets::VH(/*vertical=*/-kElementBorderPadding, /*horizontal=*/0));
 
   if ((!body_container_ || body_container_->children().empty()) &&
-      (!footer_container_ || footer_container_->children().empty())) {
+      (!footer_container_ || footer_container_->children().empty()) &&
+      !search_bar_) {
     controller_->Hide(SuggestionHidingReason::kNoSuggestions);
     return false;
   }
 
-  if (!CanShowDropdownInBounds(max_bounds_for_popup)) {
+  if (!CanShowDropdownInBounds(visible_content_area_bounds)) {
     controller_->Hide(SuggestionHidingReason::kInsufficientSpace);
     return false;
   }
 
-  CalculatePopupYAndHeight(preferred_size.height(), max_bounds_for_popup,
+  CalculatePopupYAndHeight(preferred_size.height(), visible_content_area_bounds,
                            element_bounds, &popup_bounds);
 
   // Adjust the width to compensate for a scroll bar, if necessary, and for
@@ -1241,7 +1333,7 @@ bool PopupViewViews::DoUpdateBoundsAndRedrawPopup(bool prefer_prev_arrow_side) {
           /*is_root_popup=*/!parent_, prefer_prev_arrow_side,
           /*prev_arrow=*/border ? border->arrow() : BubbleBorder::Arrow::NONE);
   popup_bounds = GetOptimalPositionAndPlaceArrowOnPopup(
-      element_bounds, content_area_bounds, preferred_size,
+      element_bounds, visible_content_area_bounds, preferred_size,
       preferred_popup_sides);
 
   if (BoundsOverlapWithAnyOpenPrompt(popup_bounds,
@@ -1256,6 +1348,15 @@ bool PopupViewViews::DoUpdateBoundsAndRedrawPopup(bool prefer_prev_arrow_side) {
                                              controller_->GetWebContents())) {
     controller_->Hide(SuggestionHidingReason::kOverlappingWithAnotherPrompt);
     return false;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillPopupCheckHtmlFormPopupOverlap)) {
+    if (BoundsOverlapWithHtmlFormPopup(popup_bounds,
+                                       controller_->GetWebContents())) {
+      controller_->Hide(SuggestionHidingReason::kOverlappingWithAnotherPrompt);
+      return false;
+    }
   }
 
   // The pip surface is given the most preference while rendering. So, the
@@ -1312,12 +1413,14 @@ bool PopupViewViews::IsFooterScrollable() const {
   return parent_ && body_container_;
 }
 
-bool PopupViewViews::CanShowDropdownInBounds(const gfx::Rect& bounds) const {
+bool PopupViewViews::CanShowDropdownInBounds(
+    const gfx::Rect& visible_content_area_bounds) const {
   gfx::Rect element_bounds =
       gfx::ToEnclosingRect(controller_->element_bounds());
 
-  // At least one suggestion and the sticky footer should be shown in the bounds
-  // of the content area so that the user notices the presence of the popup.
+  // At least one suggestion and the sticky footer should be shown in the
+  // visible_content_area_bounds of the content area so that the user notices
+  // the presence of the popup.
   int min_height = 0;
   if (body_container_ && !body_container_->children().empty()) {
     min_height += body_container_->children()[0]->GetPreferredSize().height();
@@ -1331,7 +1434,8 @@ bool PopupViewViews::CanShowDropdownInBounds(const gfx::Rect& bounds) const {
     min_height += footer_container_->GetPreferredSize().height();
   }
 
-  return CanShowDropdownHere(min_height, bounds, element_bounds);
+  return CanShowDropdownHere(min_height, visible_content_area_bounds,
+                             element_bounds);
 }
 
 void PopupViewViews::SetRowWithOpenSubPopup(
@@ -1394,7 +1498,7 @@ void PopupViewViews::MaybeA11yFocusInformationalSuggestion() {
     return;
   }
 
-  if (auto* warning_view = absl::get_if<PopupWarningView*>(&rows_[0]);
+  if (auto* warning_view = std::get_if<PopupWarningView*>(&rows_[0]);
       warning_view && *warning_view) {
     NotifyAXSelection(**warning_view);
     (*warning_view)
@@ -1408,6 +1512,34 @@ base::WeakPtr<AutofillPopupView> PopupViewViews::GetWeakPtr() {
 
 BEGIN_METADATA(PopupViewViews)
 END_METADATA
+
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(
+    PopupViewViews,
+    kAutofillBnplAffirmOrZipSuggestionElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(
+    PopupViewViews,
+    kAutofillBnplAffirmZipOrKlarnaSuggestionElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(PopupViewViews,
+                                      kAutofillCreditCardBenefitElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(
+    PopupViewViews,
+    kAutofillCreditCardSuggestionEntryElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(PopupViewViews,
+                                      kAutofillAiValuablesElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(PopupViewViews,
+                                      kAutofillAiOptInIphElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(
+    PopupViewViews,
+    kAutofillStandaloneCvcSuggestionElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(PopupViewViews,
+                                      kAutofillSuggestionElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(PopupViewViews,
+                                      kAutofillHomeWorkSuggestionElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(PopupViewViews,
+                                      kAutofillEnableLoyaltyCardsElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(
+    PopupViewViews,
+    kAutofillAccountNameEmailSuggestionElementId);
 
 // static
 base::WeakPtr<AutofillPopupView> AutofillPopupView::Create(

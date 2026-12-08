@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -31,6 +32,12 @@ public class AppHeaderUtilsUnitTest {
     @Before
     public void setup() {
         MockitoAnnotations.openMocks(this);
+    }
+
+    @After
+    public void tearDown() {
+        AppHeaderUtils.setAppInDesktopWindowForTesting(false);
+        AppHeaderUtils.resetHeaderCustomizationDisallowedOnExternalDisplayForOemForTesting();
     }
 
     @Test

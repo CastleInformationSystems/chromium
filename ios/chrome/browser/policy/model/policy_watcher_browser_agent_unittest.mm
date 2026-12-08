@@ -10,8 +10,10 @@
 #import "base/path_service.h"
 #import "base/test/ios/wait_util.h"
 #import "build/build_config.h"
+#import "components/policy/core/common/policy_pref_names.h"
 #import "components/pref_registry/pref_registry_syncable.h"
 #import "components/prefs/pref_service.h"
+#import "components/signin/public/base/signin_pref_names.h"
 #import "components/sync/base/pref_names.h"
 #import "components/sync_preferences/pref_service_mock_factory.h"
 #import "components/sync_preferences/pref_service_syncable.h"
@@ -27,14 +29,15 @@
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/policy_change_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
+#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/platform_test.h"
@@ -102,7 +105,7 @@ class PolicyWatcherBrowserAgentTest : public PlatformTest {
             GetApplicationContext()->GetSystemIdentityManager());
     system_identity_manager->AddIdentity(identity);
     AuthenticationServiceFactory::GetForProfile(profile_.get())
-        ->SignIn(identity, signin_metrics::AccessPoint::kUnknown);
+        ->SignIn(identity, signin_metrics::AccessPoint::kStartPage);
   }
 
   PrefService* GetLocalState() {
@@ -113,7 +116,7 @@ class PolicyWatcherBrowserAgentTest : public PlatformTest {
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   TestProfileManagerIOS profile_manager_;
   raw_ptr<TestProfileIOS> profile_;
-  raw_ptr<PolicyWatcherBrowserAgent> agent_;
+  raw_ptr<PolicyWatcherBrowserAgent, DanglingUntriaged> agent_;
   std::unique_ptr<Browser> browser_;
   SceneState* scene_state_;
   SceneState* scene_state_mock_;
@@ -188,11 +191,10 @@ TEST_F(PolicyWatcherBrowserAgentTest, ObservesSigninAllowedByPolicy) {
 // Tests that the pref change doesn't trigger a command if the user isn't signed
 // in.
 TEST_F(PolicyWatcherBrowserAgentTest, NoCommandIfNotSignedIn) {
-  AuthenticationService* authentication_service =
-      AuthenticationServiceFactory::GetForProfile(profile_.get());
-
-  ASSERT_FALSE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile_.get());
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
   // Strict mock, will fail if a method is called.
   id mockHandler = OCMStrictProtocolMock(@protocol(PolicyChangeCommands));
@@ -206,13 +208,12 @@ TEST_F(PolicyWatcherBrowserAgentTest, NoCommandIfNotSignedIn) {
 // Tests that the pref change triggers a command if the user is signed
 // in.
 TEST_F(PolicyWatcherBrowserAgentTest, CommandIfSignedIn) {
-  AuthenticationService* authentication_service =
-      AuthenticationServiceFactory::GetForProfile(profile_.get());
-
   SignIn();
 
-  ASSERT_TRUE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile_.get());
+  ASSERT_TRUE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
   id mockHandler = OCMProtocolMock(@protocol(PolicyChangeCommands));
   agent_->Initialize(mockHandler);
@@ -233,22 +234,21 @@ TEST_F(PolicyWatcherBrowserAgentTest, CommandIfSignedIn) {
 
   // Verify the forceSignOut command was dispatched by the browser agent.
   EXPECT_OCMOCK_VERIFY(mockHandler);
-  EXPECT_FALSE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+  EXPECT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 }
 
 // Tests that the pref change doesn't trigger a command if the scene isn't
 // active.
 TEST_F(PolicyWatcherBrowserAgentTest, NoCommandIfNotActive) {
-  AuthenticationService* authentication_service =
-      AuthenticationServiceFactory::GetForProfile(profile_.get());
-
   scene_state_.activationLevel = SceneActivationLevelForegroundInactive;
 
   SignIn();
 
-  ASSERT_TRUE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile_.get());
+  ASSERT_TRUE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
   // Strict mock, will fail if a method is called.
   id mockHandler = OCMStrictProtocolMock(@protocol(PolicyChangeCommands));
@@ -263,8 +263,8 @@ TEST_F(PolicyWatcherBrowserAgentTest, NoCommandIfNotActive) {
         base::RunLoop().RunUntilIdle();
         return scene_state_.profileState.shouldShowForceSignOutPrompt;
       }));
-  EXPECT_FALSE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+  EXPECT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 }
 
 // Tests that the handler is called and the user signed out if the policy is
@@ -273,8 +273,6 @@ TEST_F(PolicyWatcherBrowserAgentTest, SignOutIfPolicyChangedAtColdStart) {
   // Create another Agent from a new browser to simulate a behaviour of "the
   // pref changed in background.
 
-  AuthenticationService* authentication_service =
-      AuthenticationServiceFactory::GetForProfile(profile_.get());
   SignIn();
 
   // Update the pref and Sign in.
@@ -296,8 +294,10 @@ TEST_F(PolicyWatcherBrowserAgentTest, SignOutIfPolicyChangedAtColdStart) {
       PolicyWatcherBrowserAgent::FromBrowser(browser.get());
 
   // The SignOut will occur when the handler is set.
-  ASSERT_TRUE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile_.get());
+  ASSERT_TRUE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
   id mockHandler = OCMProtocolMock(@protocol(PolicyChangeCommands));
   base::RunLoop run_loop;
@@ -312,8 +312,8 @@ TEST_F(PolicyWatcherBrowserAgentTest, SignOutIfPolicyChangedAtColdStart) {
   run_loop.Run();
 
   EXPECT_OCMOCK_VERIFY(mockHandler);
-  EXPECT_FALSE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+  EXPECT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 }
 
 // Tests that the command to show the UI isn't sent if the authentication
@@ -329,9 +329,12 @@ TEST_F(PolicyWatcherBrowserAgentTest, UINotShownWhileSignOut) {
           GetApplicationContext()->GetSystemIdentityManager());
   system_identity_manager->AddIdentity(identity);
   authentication_service->SignIn(identity,
-                                 signin_metrics::AccessPoint::kUnknown);
-  ASSERT_TRUE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+                                 signin_metrics::AccessPoint::kStartPage);
+
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile_.get());
+  ASSERT_TRUE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
   GetLocalState()->SetInteger(prefs::kBrowserSigninPolicy,
                               static_cast<int>(BrowserSigninMode::kDisabled));
@@ -350,8 +353,8 @@ TEST_F(PolicyWatcherBrowserAgentTest, UINotShownWhileSignOut) {
   OCMExpect([mockHandler showForceSignedOutPrompt]);
 
   base::RunLoop().RunUntilIdle();
-  ASSERT_FALSE(authentication_service->HasPrimaryIdentity(
-      signin::ConsentLevel::kSignin));
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
   // Once the SignOut callback is executed, the command should be sent.
   EXPECT_OCMOCK_VERIFY(mockHandler);
@@ -379,18 +382,15 @@ TEST_F(PolicyWatcherBrowserAgentTest, CommandSentWhenUIIsDismissed) {
   run_loop.Run();
 
   EXPECT_OCMOCK_VERIFY(mockHandler);
-
-  // TODO(crbug.com/40066949): Reset the expectation for the SignInUIDismissed
-  // call.
 }
 
 // Tests that the handler is called and the alert shown as expected.
 TEST_F(PolicyWatcherBrowserAgentTest, AlertIfSyncDisabledChanges) {
   // Make sure shown if off.
-  NSUserDefaults* standard_defaults = [NSUserDefaults standardUserDefaults];
-  [standard_defaults setBool:NO forKey:kSyncDisabledAlertShownKey];
-  browser_->GetProfile()->GetPrefs()->SetBoolean(
-      syncer::prefs::internal::kSyncManaged, false);
+  auto* profile_prefs = browser_->GetProfile()->GetPrefs();
+  profile_prefs->SetBoolean(policy::policy_prefs::kSyncDisabledAlertShown,
+                            false);
+  profile_prefs->SetBoolean(syncer::prefs::internal::kSyncManaged, false);
 
   // Browser Agent under test.
   // Set up the test browser and attach the browser agents.
@@ -416,7 +416,8 @@ TEST_F(PolicyWatcherBrowserAgentTest, AlertIfSyncDisabledChanges) {
         syncer::prefs::internal::kSyncManaged, true);
 
     EXPECT_OCMOCK_VERIFY(mockHandler);
-    EXPECT_TRUE([standard_defaults boolForKey:kSyncDisabledAlertShownKey]);
+    EXPECT_TRUE(profile_prefs->GetBoolean(
+        policy::policy_prefs::kSyncDisabledAlertShown));
 
     [[mockHandler reject] showSyncDisabledPrompt];
 
@@ -425,17 +426,18 @@ TEST_F(PolicyWatcherBrowserAgentTest, AlertIfSyncDisabledChanges) {
         syncer::prefs::internal::kSyncManaged, false);
 
     EXPECT_OCMOCK_VERIFY(mockHandler);
-    EXPECT_FALSE([standard_defaults boolForKey:kSyncDisabledAlertShownKey]);
+    EXPECT_FALSE(profile_prefs->GetBoolean(
+        policy::policy_prefs::kSyncDisabledAlertShown));
   }
 }
 
 // Tests that the handler is called and the alert shown at startup as expected.
 TEST_F(PolicyWatcherBrowserAgentTest, AlertIfSyncDisabledChangedAtColdStart) {
   // Make sure shown if off.
-  NSUserDefaults* standard_defaults = [NSUserDefaults standardUserDefaults];
-  [standard_defaults setBool:NO forKey:kSyncDisabledAlertShownKey];
-  browser_->GetProfile()->GetPrefs()->SetBoolean(
-      syncer::prefs::internal::kSyncManaged, true);
+  auto* profile_prefs = browser_->GetProfile()->GetPrefs();
+  profile_prefs->SetBoolean(policy::policy_prefs::kSyncDisabledAlertShown,
+                            false);
+  profile_prefs->SetBoolean(syncer::prefs::internal::kSyncManaged, true);
 
   // Browser Agent under test.
   // Set up the test browser and attach the browser agents.
@@ -462,7 +464,8 @@ TEST_F(PolicyWatcherBrowserAgentTest, AlertIfSyncDisabledChangedAtColdStart) {
     base::RunLoop().RunUntilIdle();
 
     EXPECT_OCMOCK_VERIFY(mockHandler);
-    EXPECT_TRUE([standard_defaults boolForKey:kSyncDisabledAlertShownKey]);
+    EXPECT_TRUE(profile_prefs->GetBoolean(
+        policy::policy_prefs::kSyncDisabledAlertShown));
 
     [[mockHandler reject] showSyncDisabledPrompt];
 
@@ -471,7 +474,8 @@ TEST_F(PolicyWatcherBrowserAgentTest, AlertIfSyncDisabledChangedAtColdStart) {
         syncer::prefs::internal::kSyncManaged, false);
 
     EXPECT_OCMOCK_VERIFY(mockHandler);
-    EXPECT_FALSE([standard_defaults boolForKey:kSyncDisabledAlertShownKey]);
+    EXPECT_FALSE(profile_prefs->GetBoolean(
+        policy::policy_prefs::kSyncDisabledAlertShown));
   }
 }
 

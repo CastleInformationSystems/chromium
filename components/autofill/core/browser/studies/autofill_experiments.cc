@@ -12,20 +12,17 @@
 #include "base/base64.h"
 #include "base/check.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
-#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/autofill/core/browser/logging/log_manager.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/metrics/autofill_settings_metrics.h"
 #include "components/autofill/core/browser/metrics/payments/credit_card_save_metrics.h"
-#include "components/autofill/core/browser/payments/payments_util.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_internals/log_message.h"
@@ -36,8 +33,6 @@
 #include "components/device_reauth/device_authenticator.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/signin/public/base/signin_buildflags.h"
-#include "components/signin/public/base/signin_pref_names.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/user_selectable_type.h"
@@ -45,7 +40,7 @@
 #include "components/sync/service/sync_service_utils.h"
 #include "components/sync/service/sync_user_settings.h"
 #include "components/variations/variations_associated_data.h"
-#include "crypto/sha2.h"
+#include "crypto/hash.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ui_base_features.h"
@@ -83,28 +78,31 @@ int GetSyncTransportOptInBitFieldForAccount(const PrefService* prefs,
 }  // namespace
 
 // The list of countries for which the credit card upload save feature is fully
-// launched. Last updated M129.
+// launched. Last updated M143.
 const char* const kAutofillUpstreamLaunchedCountries[] = {
-    "AD", "AE", "AF", "AG", "AI", "AL", "AO", "AR", "AS", "AT", "AU", "AW",
-    "AZ", "BA", "BB", "BE", "BF", "BG", "BH", "BJ", "BM", "BN", "BR", "BS",
-    "BT", "BW", "BZ", "CA", "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM",
-    "CO", "CR", "CV", "CX", "CY", "CZ", "DE", "DJ", "DK", "DM", "DO", "EC",
-    "EE", "EH", "ER", "ES", "FI", "FJ", "FK", "FM", "FO", "FR", "GA", "GB",
-    "GD", "GE", "GF", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GT",
-    "GU", "GW", "GY", "HK", "HN", "HR", "HT", "HU", "IE", "IL", "IO", "IS",
-    "IT", "JP", "KE", "KH", "KI", "KM", "KN", "KW", "KY", "KZ", "LA", "LC",
-    "LI", "LK", "LR", "LS", "LT", "LU", "LV", "MC", "MD", "ME", "MG", "MH",
-    "MK", "ML", "MN", "MO", "MP", "MQ", "MR", "MS", "MT", "MU", "MW", "MX",
-    "MY", "MZ", "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NR", "NZ",
-    "OM", "PA", "PE", "PF", "PG", "PH", "PL", "PM", "PR", "PT", "PW", "PY",
-    "QA", "RE", "RO", "SB", "SC", "SE", "SG", "SI", "SJ", "SK", "SL", "SM",
-    "SN", "SR", "ST", "SV", "SZ", "TC", "TD", "TG", "TH", "TL", "TM", "TO",
-    "TR", "TT", "TV", "TW", "TZ", "UA", "UG", "US", "UY", "VC", "VE", "VG",
-    "VI", "VN", "VU", "WS", "YT", "ZA", "ZM", "ZW"};
+    "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT",
+    "AU", "AW", "AZ", "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ",
+    "BL", "BM", "BN", "BQ", "BR", "BS", "BT", "BW", "BY", "BZ", "CA", "CC",
+    "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM", "CO", "CR", "CV", "CW",
+    "CX", "CY", "CZ", "DE", "DJ", "DK", "DM", "DO", "DZ", "EC", "EE", "EG",
+    "EH", "ER", "ES", "FI", "FJ", "FK", "FM", "FO", "FR", "GA", "GB", "GD",
+    "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GT",
+    "GU", "GW", "GY", "HK", "HN", "HR", "HT", "HU", "ID", "IE", "IL", "IM",
+    "IO", "IS", "IT", "JM", "JO", "JP", "KE", "KG", "KH", "KI", "KM", "KN",
+    "KW", "KY", "KZ", "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU",
+    "LV", "LY", "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML", "MM",
+    "MN", "MO", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY",
+    "MZ", "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NU",
+    "NZ", "OM", "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR",
+    "PS", "PT", "PW", "PY", "QA", "RE", "RO", "RW", "SA", "SB", "SC", "SE",
+    "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST",
+    "SV", "SX", "SZ", "TC", "TD", "TG", "TH", "TJ", "TK", "TL", "TM", "TO",
+    "TR", "TT", "TV", "TW", "TZ", "UA", "UG", "US", "UY", "UZ", "VA", "VC",
+    "VE", "VG", "VI", "VN", "VU", "WF", "WS", "XK", "YE", "YT", "ZA", "ZM",
+    "ZW"};
 
 bool IsCreditCardUploadEnabled(
     const syncer::SyncService* sync_service,
-    const PrefService& pref_service,
     const std::string& user_country,
     AutofillMetrics::PaymentsSigninState signin_state_for_metrics,
     LogManager* log_manager) {
@@ -169,22 +167,7 @@ bool IsCreditCardUploadEnabled(
   // In sync settings, address and payment toggles are independent. However,
   // since address information is uploaded during the server card saving flow,
   // credit card upload is not available when address sync is disabled.
-  // Before address sync was available in transport mode, server card save was
-  // offered in transport mode regardless of the setting. (The sync API exposes
-  // the kAutofill type as disabled in this case.)
-  // TODO(crbug.com/40066949): Simplify once IsSyncFeatureActive() is deleted
-  // from the codebase.
-  bool addresses_in_transport_mode = true;
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  // Dice users don't have addresses in transport mode until they went through
-  // the explicit signin flow.
-  addresses_in_transport_mode =
-      pref_service.GetBoolean(::prefs::kExplicitBrowserSignin);
-#endif
-  bool syncing_or_addresses_in_transport_mode =
-      sync_service->IsSyncFeatureActive() || addresses_in_transport_mode;
-  if (syncing_or_addresses_in_transport_mode &&
-      !sync_service->GetUserSettings()->GetSelectedTypes().Has(
+  if (!sync_service->GetUserSettings()->GetSelectedTypes().Has(
           syncer::UserSelectableType::kAutofill)) {
     autofill_metrics::LogCardUploadEnabledMetric(
         autofill_metrics::CardUploadEnabled::
@@ -247,37 +230,6 @@ bool IsCreditCardUploadEnabled(
   return true;
 }
 
-bool IsCreditCardMigrationEnabled(
-    const PaymentsDataManager& payments_data_manager,
-    const syncer::SyncService* sync_service,
-    const PrefService& pref_service,
-    bool is_test_mode,
-    LogManager* log_manager) {
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillDisableLocalCardMigration)) {
-    // Feature is being turned down.
-    return false;
-  }
-
-  // If |is_test_mode| is set, assume we are in a browsertest and
-  // credit card upload should be enabled by default to fix flaky
-  // local card migration browsertests.
-  if (!is_test_mode &&
-      !IsCreditCardUploadEnabled(
-          sync_service, pref_service,
-          payments_data_manager.GetCountryCodeForExperimentGroup(),
-          payments_data_manager.GetPaymentsSigninStateForMetrics(),
-          log_manager)) {
-    return false;
-  }
-
-  if (!payments::HasGooglePaymentsAccount(payments_data_manager)) {
-    return false;
-  }
-
-  return payments_data_manager.IsPaymentsDownloadActive();
-}
-
 bool IsInAutofillSuggestionsDisabledExperiment() {
   std::string group_name =
       base::FieldTrialList::FindFullName("AutofillEnabled");
@@ -303,13 +255,21 @@ bool ShouldShowIbanOnSettingsPage(const std::string& user_country_code,
 
 bool IsDeviceAuthAvailable(
     device_reauth::DeviceAuthenticator* device_authenticator) {
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_CHROMEOS)
+  if (!base::FeatureList::IsEnabled(
+          features::kAutofillEnablePaymentsMandatoryReauthChromeOs)) {
+    return false;
+  }
+#endif
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
   CHECK(device_authenticator);
   return device_authenticator->CanAuthenticateWithBiometricOrScreenLock();
 #else
   return false;
 #endif
 }
+
 bool IsTouchToFillPaymentMethodSupported() {
 #if BUILDFLAG(IS_ANDROID)
   // Touch To Fill is only supported on Android.
@@ -319,29 +279,6 @@ bool IsTouchToFillPaymentMethodSupported() {
 #endif
 }
 
-bool IsUserOptedInWalletSyncTransport(const PrefService* prefs,
-                                      const CoreAccountId& account_id) {
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-  // On mobile, no specific opt-in is required.
-  return true;
-#else
-  if (prefs->GetBoolean(::prefs::kExplicitBrowserSignin) &&
-      base::FeatureList::IsEnabled(
-          features::kAutofillRemovePaymentsButterDropdown)) {
-    // Explicit browser signin makes the explicit opt-in unnecessary.
-    return true;
-  }
-
-  // Get the hash of the account id.
-  std::string account_hash =
-      base::Base64Encode(crypto::SHA256HashString(account_id.ToString()));
-
-  // Return whether the wallet opt-in bit is set.
-  return GetSyncTransportOptInBitFieldForAccount(prefs, account_hash) &
-         prefs::sync_transport_opt_in::kWallet;
-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-}
-
 void SetUserOptedInWalletSyncTransport(PrefService* prefs,
                                        const CoreAccountId& account_id,
                                        bool opted_in) {
@@ -349,7 +286,7 @@ void SetUserOptedInWalletSyncTransport(PrefService* prefs,
   // obfuscation. The primary privacy guarantees are handled by clearing this
   // whenever cookies are cleared.
   std::string account_hash =
-      base::Base64Encode(crypto::SHA256HashString(account_id.ToString()));
+      base::Base64Encode(crypto::hash::Sha256(account_id.ToString()));
 
   ScopedDictPrefUpdate update(prefs, prefs::kAutofillSyncTransportOptIn);
   int value = GetSyncTransportOptInBitFieldForAccount(prefs, account_hash);

@@ -36,7 +36,7 @@ class DevToolsDeviceDiscovery {
     RemotePage(scoped_refptr<AndroidDeviceManager::Device> device,
                const std::string& browser_id,
                const std::string& browser_version,
-               base::Value::Dict dict);
+               base::DictValue dict);
 
     virtual ~RemotePage();
 
@@ -44,7 +44,7 @@ class DevToolsDeviceDiscovery {
     std::string browser_id_;
     std::string browser_version_;
     std::string frontend_url_;
-    base::Value::Dict dict_;
+    base::DictValue dict_;
     scoped_refptr<content::DevToolsAgentHost> agent_host_;
   };
 
@@ -98,6 +98,8 @@ class DevToolsDeviceDiscovery {
     std::string serial() { return serial_; }
     std::string model() { return model_; }
     bool is_connected() { return connected_; }
+    bool is_unauthorized() { return unauthorized_; }
+    bool is_locked() { return locked_; }
     RemoteBrowsers& browsers() { return browsers_; }
     gfx::Size screen_size() { return screen_size_; }
 
@@ -113,6 +115,8 @@ class DevToolsDeviceDiscovery {
     std::string serial_;
     std::string model_;
     bool connected_;
+    bool unauthorized_;
+    bool locked_;
     RemoteBrowsers browsers_;
     gfx::Size screen_size_;
   };

@@ -8,7 +8,6 @@ import static androidx.browser.customtabs.CustomTabsCallback.ACTIVITY_LAYOUT_STA
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -38,19 +37,16 @@ import androidx.browser.customtabs.PostMessageServiceConnection;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowProcess;
 
-import org.chromium.base.task.TaskTraits;
-import org.chromium.base.task.test.ShadowPostTask;
-import org.chromium.base.task.test.ShadowPostTask.TestImpl;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Features.DisableFeatures;
@@ -61,16 +57,16 @@ import org.chromium.chrome.browser.browserservices.SessionHandler;
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.customtabs.content.EngagementSignalsHandler;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.metrics.UmaSessionStats;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManagerImpl;
 import org.chromium.chrome.browser.tab.Tab;
 
 /** Tests for some parts of {@link CustomTabsConnection}. */
 @RunWith(BaseRobolectricTestRunner.class)
 @Batch(Batch.UNIT_TESTS)
-@Config(shadows = {CustomTabsConnectionUnitTest.ShadowUmaSessionStats.class, ShadowPostTask.class})
+@Config(manifest = Config.NONE)
 public class CustomTabsConnectionUnitTest {
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private SessionHandler mSessionHandler;
 
     @Mock private CustomTabsCallback mCallback;
@@ -84,33 +80,10 @@ public class CustomTabsConnectionUnitTest {
     private PostMessageServiceConnection mPostMessageServiceConnection;
     private PostMessageHandler mPostMessageHandler;
 
-    @Implements(UmaSessionStats.class)
-    public static class ShadowUmaSessionStats {
-        public ShadowUmaSessionStats() {}
-
-        @Implementation
-        public static boolean isMetricsServiceAvailable() {
-            return false;
-        }
-
-        @Implementation
-        public static void registerSyntheticFieldTrial(String trialName, String groupName) {}
-    }
-
     @Before
     public void setup() {
-        MockitoAnnotations.initMocks(this);
-        ShadowPostTask.setTestImpl(
-                new TestImpl() {
-                    @Override
-                    public void postDelayedTask(
-                            @TaskTraits int taskTraits, Runnable task, long delay) {
-                        task.run();
-                    }
-                });
         CustomTabsConnection.setInstanceForTesting(null);
         mConnection = CustomTabsConnection.getInstance();
-        mConnection.setIsDynamicFeaturesEnabled(true);
         mSession = spy(CustomTabsSessionToken.createMockSessionTokenForTesting());
         mSessionHolder = new SessionHolder<>(mSession);
         when(mSession.getCallback()).thenReturn(mCallback);
@@ -124,11 +97,6 @@ public class CustomTabsConnectionUnitTest {
     @After
     public void tearDown() {
         SessionDataHolder.getInstance().removeActiveHandler(mSessionHandler);
-    }
-
-    @Test
-    public void areExperimentsSupported_NullInputs() {
-        assertFalse(mConnection.areExperimentsSupported(null, null));
     }
 
     @Test
@@ -247,44 +215,6 @@ public class CustomTabsConnectionUnitTest {
         // The logic is currently expected to not even peek in the intent.
         // Omnibox must remain disabled even if the feature flag is on.
         assertFalse(mConnection.shouldEnableOmniboxForIntent(null));
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.CCT_EPHEMERAL_MODE)
-    public void isEphemeralBrowsingSupported_featureEnabled() {
-        Bundle bundle =
-                mConnection.extraCommand(
-                        CustomTabsConnection.IS_EPHEMERAL_BROWSING_SUPPORTED, null);
-        assertNotNull(bundle);
-        assertTrue(bundle.containsKey(CustomTabsConnection.EPHEMERAL_BROWSING_SUPPORTED_KEY));
-        assertTrue(bundle.getBoolean(CustomTabsConnection.EPHEMERAL_BROWSING_SUPPORTED_KEY));
-    }
-
-    @Test
-    @DisableFeatures(ChromeFeatureList.CCT_EPHEMERAL_MODE)
-    public void isEphemeralBrowsingSupported_featureDisabled() {
-        Bundle bundle =
-                mConnection.extraCommand(
-                        CustomTabsConnection.IS_EPHEMERAL_BROWSING_SUPPORTED, null);
-        assertNotNull(bundle);
-        assertTrue(bundle.containsKey(CustomTabsConnection.EPHEMERAL_BROWSING_SUPPORTED_KEY));
-        assertFalse(bundle.getBoolean(CustomTabsConnection.EPHEMERAL_BROWSING_SUPPORTED_KEY));
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.CCT_EPHEMERAL_MODE)
-    public void isEphemeralBrowsingSupported_apiEnabled() {
-        initSession();
-        when(mPrivacyPreferencesManager.isUsageAndCrashReportingPermitted()).thenReturn(true);
-        assertTrue(mConnection.isEphemeralBrowsingSupported(Bundle.EMPTY));
-    }
-
-    @Test
-    @DisableFeatures(ChromeFeatureList.CCT_EPHEMERAL_MODE)
-    public void isEphemeralBrowsingSupported_apiDisbled() {
-        initSession();
-        when(mPrivacyPreferencesManager.isUsageAndCrashReportingPermitted()).thenReturn(true);
-        assertFalse(mConnection.isEphemeralBrowsingSupported(Bundle.EMPTY));
     }
 
     @Test

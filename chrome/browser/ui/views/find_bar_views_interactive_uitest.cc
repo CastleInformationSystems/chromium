@@ -2,18 +2,24 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/i18n/number_formatting.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/view_ids.h"
+#include "chrome/browser/ui/views/bookmarks/bookmark_bubble_view.h"
 #include "chrome/browser/ui/views/find_bar_host.h"
 #include "chrome/browser/ui/views/find_bar_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -23,6 +29,10 @@
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/test/bookmark_test_helpers.h"
+#include "components/enterprise/data_controls/content/browser/last_replaced_clipboard_data.h"
+#include "components/enterprise/data_controls/core/browser/test_utils.h"
 #include "components/find_in_page/find_notification_details.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/find_in_page/find_types.h"
@@ -37,16 +47,22 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "third_party/blink/public/common/switches.h"
 #include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ozone_buildflags.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/event_modifiers.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/interaction/view_focus_observer.h"
+#include "ui/views/interaction/widget_focus_observer.h"
 #include "ui/views/style/platform_style.h"
+#include "ui/views/test/widget_activation_waiter.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
 
@@ -70,6 +86,10 @@ DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kTabId);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kTabBId);
 DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<bool>,
                                     kTextCopiedState);
+DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<bool>,
+                                    kTextSelectedState);
+DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<bool>,
+                                    kReplacedDataUpdatedState);
 const ui::Accelerator ctrl_c_accelerator(ui::VKEY_C, ui::EF_CONTROL_DOWN);
 const ui::Accelerator ctrl_v_accelerator(ui::VKEY_V, ui::EF_CONTROL_DOWN);
 }  // namespace
@@ -125,10 +145,9 @@ DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(FindResulStateObserver, kFindResultState);
 // FindBarViewsUiTest.
 class LegacyFindInPageTest : public InProcessBrowserTest {
  public:
-  LegacyFindInPageTest() {
-    // TODO(https://crbug.com/40183900): Undo this in the destructor!
-    FindBarHost::SetEnableAnimationsForTesting(false);
-  }
+  LegacyFindInPageTest() = default;
+  base::AutoReset<bool> enable_animation_for_test_ =
+      FindBarHost::SetEnableAnimationsForTesting(false);
 
   LegacyFindInPageTest(const LegacyFindInPageTest&) = delete;
   LegacyFindInPageTest& operator=(const LegacyFindInPageTest&) = delete;
@@ -140,7 +159,8 @@ class LegacyFindInPageTest : public InProcessBrowserTest {
   }
 
   FindBarHost* GetFindBarHost() {
-    FindBar* find_bar = browser()->GetFindBarController()->find_bar();
+    FindBar* find_bar =
+        browser()->GetFeatures().GetFindBarController()->find_bar();
     return static_cast<FindBarHost*>(find_bar);
   }
 
@@ -193,11 +213,11 @@ class LegacyFindInPageTest : public InProcessBrowserTest {
   }
 };
 
-class FindBarViewsUiTest : public InteractiveBrowserTest {
+class FindBarViewsUiTest : public InteractiveBrowserTest,
+                           public ::testing::WithParamInterface<bool> {
  public:
   FindBarViewsUiTest() {
-    // TODO(https://crbug.com/40183900): Undo this in the destructor!
-    FindBarHost::SetEnableAnimationsForTesting(false);
+    feature_list_.InitAndDisableFeature(features::kNonBlockingOsClipboardReads);
   }
 
   void SetUp() override {
@@ -223,19 +243,22 @@ class FindBarViewsUiTest : public InteractiveBrowserTest {
 
   auto ShowFindBar() {
     auto result =
-        Steps(Do([this]() { browser()->GetFindBarController()->Show(); }),
+        Steps(Do([this]() {
+                browser()->GetFeatures().GetFindBarController()->Show();
+              }),
               WaitForShow(FindBarView::kElementId));
     AddDescriptionPrefix(result, "ShowFindBar()");
     return result;
   }
 
   auto HideFindBar() {
-    auto result = Steps(Do([this]() {
-                          browser()->GetFindBarController()->EndFindSession(
-                              find_in_page::SelectionAction::kKeep,
-                              find_in_page::ResultAction::kKeep);
-                        }),
-                        WaitForHide(FindBarView::kElementId));
+    auto result =
+        Steps(Do([this]() {
+                browser()->GetFeatures().GetFindBarController()->EndFindSession(
+                    find_in_page::SelectionAction::kKeep,
+                    find_in_page::ResultAction::kKeep);
+              }),
+              WaitForHide(FindBarView::kElementId));
     AddDescriptionPrefix(result, "HideFindBar()");
     return result;
   }
@@ -253,7 +276,8 @@ class FindBarViewsUiTest : public InteractiveBrowserTest {
         ObserveState(
             views::test::kCurrentFocusedViewId,
             BrowserView::GetBrowserViewForBrowser(browser())->GetWidget()),
-        InstrumentTab(kTabId), NavigateWebContents(kTabId, url));
+        ObserveState(views::test::kCurrentWidgetFocus), InstrumentTab(kTabId),
+        NavigateWebContents(kTabId, url));
   }
 
   template <typename M>
@@ -289,11 +313,19 @@ class FindBarViewsUiTest : public InteractiveBrowserTest {
     return result;
   }
 
- private:
+ protected:
   FindBarHost* GetFindBarHost() {
-    FindBar* find_bar = browser()->GetFindBarController()->find_bar();
+    FindBar* find_bar =
+        browser()->GetFeatures().GetFindBarController()->find_bar();
     return static_cast<FindBarHost*>(find_bar);
   }
+
+  bool IsFindBarVisible() { return GetFindBarHost()->IsFindBarVisible(); }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+  base::AutoReset<bool> enable_animation_for_test_ =
+      FindBarHost::SetEnableAnimationsForTesting(false);
 };
 
 IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest, CrashEscHandlers) {
@@ -359,7 +391,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, AccessibleName) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), embedded_test_server()->GetURL(kSimplePage)));
   // Show the Find bar.
-  browser()->GetFindBarController()->Show();
+  browser()->GetFeatures().GetFindBarController()->Show();
 
   FindBarView* find_bar_view = GetFindBarView();
   gfx::Rect clip_rect;
@@ -410,7 +442,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, ButtonsDoNotAlterFocus) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), embedded_test_server()->GetURL(kSimplePage)));
   // Show the Find bar.
-  browser()->GetFindBarController()->Show();
+  browser()->GetFeatures().GetFindBarController()->Show();
   EXPECT_TRUE(IsViewFocused(browser(), VIEW_ID_FIND_IN_PAGE_TEXT_FIELD));
   const int match_count = ui_test_utils::FindInPage(
       browser()->tab_strip_model()->GetActiveWebContents(), u"e", true, false,
@@ -455,7 +487,8 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, ButtonsDoNotAlterFocus) {
 
 IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest, ButtonsDisabledWithoutText) {
   if (browser()
-          ->GetFindBarController()
+          ->GetFeatures()
+          .GetFindBarController()
           ->find_bar()
           ->HasGlobalFindPasteboard()) {
     // The presence of a global find pasteboard does not guarantee the find bar
@@ -633,6 +666,35 @@ IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest,
       CheckHasFocus(ContentsWebView::kContentsWebViewElementId));
 }
 
+// Test for crbug.com/40164081. When a tab has find bar and the web content has
+// focus, the web content should retain the focus after switching the tab away
+// and then back.
+IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest,
+                       FocusRetainedOnPageWhenFindBarIsOpenOnTabSwitch) {
+  const GURL page_a = embedded_test_server()->GetURL("/a.html");
+  const GURL page_b = embedded_test_server()->GetURL("/b.html");
+
+  RunTestSequence(
+      // Open tab A and show the Find bar.
+      Init(page_a), ShowFindBar(), EnsurePresent(FindBarView::kElementId),
+      CheckHasFocus(FindBarView::kTextField),
+      // Focus tab A content.
+      Focus(ContentsWebView::kContentsWebViewElementId),
+      CheckHasFocus(ContentsWebView::kContentsWebViewElementId),
+      // Open tab B.
+      AddInstrumentedTab(kTabBId, page_b), WaitForHide(FindBarView::kTextField),
+      // Switch to tab A
+      SelectTab(kTabStripElementId, 0), WaitForShow(FindBarView::kTextField),
+      // The browser frame should be active.
+      WaitForState(views::test::kCurrentWidgetFocus,
+                   [this]() {
+                     return BrowserView::GetBrowserViewForBrowser(browser())
+                         ->GetWidget();
+                   }),
+      // The content view should be focused.
+      CheckHasFocus(ContentsWebView::kContentsWebViewElementId));
+}
+
 // FindInPage on Mac doesn't use prepopulated values. Search there is global.
 #if !BUILDFLAG(IS_MAC) && !defined(USE_AURA)
 // Flaky because the test server fails to start? See: http://crbug.com/96594.
@@ -651,7 +713,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, PrepopulateRespectBlank) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   // Show the Find bar.
-  browser()->GetFindBarController()->Show();
+  browser()->GetFeatures().GetFindBarController()->Show();
 
   // Search for "a".
   ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_A, false,
@@ -672,7 +734,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, PrepopulateRespectBlank) {
                                               false, false, false));
 
   // Show the Find bar.
-  browser()->GetFindBarController()->Show();
+  browser()->GetFeatures().GetFindBarController()->Show();
 
   // After the Find box has been reopened, it should not have been prepopulated
   // with "a" again.
@@ -695,6 +757,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, PrepopulateRespectBlank) {
 IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest, PasteWithoutTextChange) {
   constexpr char16_t kSearchA[] = u"a";
   const GURL page_a = embedded_test_server()->GetURL("/a.html");
+
   RunTestSequence(
       ObserveState(kFindResultState,
                    [this]() {
@@ -710,7 +773,20 @@ IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest, PasteWithoutTextChange) {
       CheckViewProperty(FindBarView::kElementId, &FindBarView::GetFindText,
                         kSearchA),
       // Reload the page to clear the matching result.
-      PressButton(kReloadButtonElementId), WaitForWebContentsNavigation(kTabId),
+      // TODO(crbug.com/479732140): improve the test method to simplify the call.
+      MoveMouseTo(kReloadButtonElementId,
+#if !BUILDFLAG(IS_ANDROID)
+                  features::IsWebUIReloadButtonEnabled()
+                      ? RelativePositionSpecifier(
+                            base::BindOnce([](ui::TrackedElement* el) {
+                              return el->GetScreenBounds().CenterPoint();
+                            }))
+                      : CenterPoint()
+#else
+                  CenterPoint()
+#endif  // !BUILDFLAG(IS_ANDROID)
+                      ),
+      ClickMouse(), WaitForWebContentsNavigation(kTabId),
       WaitForState(views::test::kCurrentFocusedViewId,
                    ContentsWebView::kContentsWebViewElementId),
       // Focus the Find bar again to make sure the text is selected.
@@ -726,9 +802,9 @@ IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest, PasteWithoutTextChange) {
           kTextCopiedState,
           [&]() {
             ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
-            std::u16string clipboard_text;
-            clipboard->ReadText(ui::ClipboardBuffer::kCopyPaste,
-                                /* data_dst = */ nullptr, &clipboard_text);
+            std::u16string clipboard_text = ui::clipboard_test_util::ReadText(
+                clipboard, ui::ClipboardBuffer::kCopyPaste,
+                /* data_dst = */ nullptr);
             return base::EqualsASCII(clipboard_text, "a");
           }),
       WaitForState(kTextCopiedState, true),
@@ -756,7 +832,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, MAYBE_CtrlEnter) {
   auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
   auto* host = web_contents->GetRenderWidgetHostView()->GetRenderWidgetHost();
 
-  browser()->GetFindBarController()->Show();
+  browser()->GetFeatures().GetFindBarController()->Show();
 
   // Search for "link".
   ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_L, false,
@@ -799,7 +875,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, ActiveMatchAfterNoResults) {
   // This bug does not reproduce when using ui_test_utils::FindInPage here;
   // sending keystrokes like this is required. Also note that the text must
   // contain a space.
-  browser()->GetFindBarController()->Show();
+  browser()->GetFeatures().GetFindBarController()->Show();
   ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_A, false,
                                               false, false, false));
   ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_SPACE, false,
@@ -814,13 +890,13 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, ActiveMatchAfterNoResults) {
                                               false, false, false));
   EXPECT_EQ(u"a link", GetFindBarText());
 
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), embedded_test_server()->GetURL("/find_in_page/link.html")));
 
-  browser()->GetFindBarController()->Show();
+  browser()->GetFeatures().GetFindBarController()->Show();
   auto details = WaitForFindResult();
   EXPECT_EQ(1, details.number_of_matches());
   EXPECT_EQ(0, details.active_match_ordinal());
@@ -850,7 +926,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, DISABLED_SelectionDuringFind) {
 
   observer.Wait();
 
-  auto* find_bar_controller = browser()->GetFindBarController();
+  auto* find_bar_controller = browser()->GetFeatures().GetFindBarController();
   find_bar_controller->Show();
   EXPECT_TRUE(IsViewFocused(browser(), VIEW_ID_FIND_IN_PAGE_TEXT_FIELD));
 
@@ -920,7 +996,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest, GlobalEscapeClosesFind) {
       browser(), embedded_test_server()->GetURL(kSimplePage)));
 
   // Open find.
-  browser()->GetFindBarController()->Show(false, true);
+  browser()->GetFeatures().GetFindBarController()->Show(false, true);
   EXPECT_TRUE(IsViewFocused(browser(), VIEW_ID_FIND_IN_PAGE_TEXT_FIELD));
 
   // Put focus to the bookmarks' toolbar, which won't consume the escape key.
@@ -945,7 +1021,7 @@ IN_PROC_BROWSER_TEST_F(LegacyFindInPageTest,
       browser(), embedded_test_server()->GetURL(kSimplePage)));
 
   // Open find.
-  browser()->GetFindBarController()->Show(false, true);
+  browser()->GetFeatures().GetFindBarController()->Show(false, true);
   EXPECT_TRUE(IsViewFocused(browser(), VIEW_ID_FIND_IN_PAGE_TEXT_FIELD));
 
   // Put focus into location bar, which will consume escape presses.
@@ -975,4 +1051,300 @@ IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest, MatchOrdinalStableWhileTyping) {
       WaitForState(kFindResultState, []() { return FindResultState(1, 3); }),
       EnterText(FindBarView::kTextField, u"o", TextEntryMode::kAppend),
       WaitForState(kFindResultState, []() { return FindResultState(1, 3); }));
+}
+
+INSTANTIATE_TEST_SUITE_P(, FindBarViewsUiTest, ::testing::Bool());
+
+IN_PROC_BROWSER_TEST_P(FindBarViewsUiTest, SelectionDuringFindPolicy) {
+  const bool clipboard_restricted_by_policy = GetParam();
+  if (clipboard_restricted_by_policy) {
+    data_controls::SetDataControls(browser()->profile()->GetPrefs(), {R"({
+                                   "name": "rule_name",
+                                   "rule_id": "rule_id",
+                                   "destinations": {
+                                     "os_clipboard": true
+                                   },
+                                   "restrictions": [
+                                     {"class": "CLIPBOARD", "level": "BLOCK"}
+                                   ]
+                                 })"});
+  }
+  const std::u16string kExpectedText = u"This is some text with a link.";
+  const std::u16string text =
+      clipboard_restricted_by_policy ? u"42" : kExpectedText;
+
+  const GURL page_url = embedded_test_server()->GetURL("/a.html");
+
+  RunTestSequence(
+      Init(page_url), WaitForWebContentsReady(kTabId),
+
+      CheckJsResult(kTabId, "() => document.body.innerText",
+                    testing::HasSubstr(base::UTF16ToUTF8(kExpectedText))),
+
+      ShowFindBar(), EnterText(FindBarView::kTextField, u"42"), HideFindBar(),
+      Focus(ContentsWebView::kContentsWebViewElementId),
+
+      // Select all text.
+      Do([this]() {
+        browser()->tab_strip_model()->GetActiveWebContents()->SelectAll();
+      }),
+
+      // Verify the selection in the renderer.
+      WaitForJsResult(kTabId, "() => window.getSelection().toString()",
+                      base::UTF16ToUTF8(kExpectedText)),
+
+      // Wait for the browser to be aware of the selection.
+      PollState(kTextSelectedState,
+                [this, kExpectedText]() {
+                  WebContents* web_contents =
+                      browser()->tab_strip_model()->GetActiveWebContents();
+                  if (!web_contents) {
+                    return false;
+                  }
+                  auto* host_view = web_contents->GetRenderWidgetHostView();
+                  if (!host_view) {
+                    return false;
+                  }
+                  if (host_view->GetSelectedText() != kExpectedText) {
+                    return false;
+                  }
+                  return true;
+                }),
+      WaitForState(kTextSelectedState, true),
+
+      // Show the Find bar.
+      ShowFindBar(), WaitForShow(FindBarView::kTextField),
+      // Verify the text in the find bar.
+      WithView(FindBarView::kTextField, [text](views::Textfield* textfield) {
+        EXPECT_EQ(textfield->GetText(), text);
+      }));
+}
+
+// Verifies that the find bar widget is not activatable.
+//
+// The original fix for crbug.com/40616214 added Activatable::kYes to the
+// find bar widget(on macOS). However, this caused multiple other issues. We now
+// remove Activatable::kYes and instead use ActivateOwnerWidgetIfNecessary to
+// activate the browser window when clicking on the find bar textfield.
+//
+// Removing Activatable::kYes fixes the following bugs:
+// - crbug.com/40205173
+// - crbug.com/40147557
+// - crbug.com/40694525
+// - crbug.com/442293378
+// - crbug.com/422444253
+IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest, FindBarWidgetIsNotActivatable) {
+  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
+
+  // Navigate to a simple page.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL(kSimplePage)));
+
+  // Show the find bar.
+  browser()->GetFeatures().GetFindBarController()->Show();
+  ASSERT_TRUE(IsFindBarVisible());
+
+  // Get the find bar widget.
+  views::Widget* find_bar_widget = GetFindBarHost()->GetHostWidget();
+  ASSERT_NE(nullptr, find_bar_widget);
+
+  // Verify that the find bar widget is not activatable.
+  // This is the key assertion - we intentionally do not set
+  // Activatable::kYes because doing so causes other bugs.
+  EXPECT_FALSE(find_bar_widget->CanActivate());
+}
+
+// Verifies that crbug.com/40616214 is not affected by removing
+// Activatable::kYes.
+//
+// After removing Activatable::kYes, we use ActivateOwnerWidgetIfNecessary
+// to activate the browser window when clicking on the find bar textfield (on
+// macOS). This test verifies that clicking on the find bar textfield in an
+// inactive browser window properly activates that window and allows text input.
+//
+// Disabled on Linux Wayland: Linux Wayland doesn't support window activation.
+// See crbug.com/40863331.
+#if BUILDFLAG(IS_LINUX) && BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+#define MAYBE_FindBarTextfieldActivatesBrowserOnClick \
+  DISABLED_FindBarTextfieldActivatesBrowserOnClick
+#else
+#define MAYBE_FindBarTextfieldActivatesBrowserOnClick \
+  FindBarTextfieldActivatesBrowserOnClick
+#endif
+IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest,
+                       MAYBE_FindBarTextfieldActivatesBrowserOnClick) {
+  // Browser A: The browser window that comes with the test fixture.
+  Browser* browser_a = browser();
+  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser_a));
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser_a, embedded_test_server()->GetURL(kSimplePage)));
+
+  // Show the find bar in browser A.
+  browser_a->GetFeatures().GetFindBarController()->Show();
+  ASSERT_TRUE(GetFindBarHost()->IsFindBarVisible());
+
+  // Clear any existing text in the find bar.
+  FindBarView* find_bar_view = GetFindBarHost()->GetFindBarViewForTesting();
+  views::Textfield* textfield = static_cast<views::Textfield*>(
+      find_bar_view->GetViewByID(VIEW_ID_FIND_IN_PAGE_TEXT_FIELD));
+  textfield->SetText(std::u16string());
+  ASSERT_TRUE(textfield->GetText().empty());
+
+  // Create browser B and make it active with focus in the omnibox.
+  Browser* browser_b = CreateBrowser(browser_a->profile());
+  ASSERT_NE(nullptr, browser_b);
+
+  views::Widget* browser_a_widget =
+      BrowserView::GetBrowserViewForBrowser(browser_a)->GetWidget();
+  views::Widget* browser_b_widget =
+      BrowserView::GetBrowserViewForBrowser(browser_b)->GetWidget();
+
+  // Position browser windows so they don't overlap. Browser A stays at its
+  // current position, browser B is moved to a small size at a different
+  // location. This ensures clicks on browser A's find bar actually reach it.
+  gfx::Rect browser_a_bounds = browser_a_widget->GetWindowBoundsInScreen();
+  browser_b_widget->SetBounds(
+      gfx::Rect(browser_a_bounds.right(), browser_a_bounds.y(), 200, 200));
+
+  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser_b));
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser_b, embedded_test_server()->GetURL(kSimplePage)));
+
+  // Focus browser B's omnibox to simulate user having focus there.
+  chrome::FocusLocationBar(browser_b);
+
+  // Verify browser B is now active and browser A is not.
+  EXPECT_FALSE(browser_a_widget->IsActive());
+  EXPECT_TRUE(browser_b_widget->IsActive());
+
+  // Click on browser A's find bar textfield.
+  ui_test_utils::ClickOnView(textfield);
+
+  // After clicking, browser A should be active.
+  views::test::WaitForWidgetActive(browser_a_widget, true);
+
+  // Record the text length before sending keyboard input.
+  const size_t text_length_before = textfield->GetText().length();
+
+  // Now send keyboard input - it should go to browser A's find bar textfield.
+  ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser_a, ui::VKEY_A,
+                                              /*control=*/false,
+                                              /*shift=*/false,
+                                              /*alt=*/false,
+                                              /*command=*/false));
+
+  // Verify the text was entered into browser A's find bar textfield,
+  // not browser B's omnibox. The key assertion is that the textfield
+  // received the input (text length increased), confirming focus is correct.
+  EXPECT_GT(textfield->GetText().length(), text_length_before);
+}
+
+// When the find bar has focus, Cmd+D (bookmark shortcut) should work and show
+// the bookmark bubble.
+IN_PROC_BROWSER_TEST_F(FindBarViewsUiTest, BookmarkShortcutWithFindBarFocus) {
+  const GURL page_a = embedded_test_server()->GetURL("/a.html");
+
+  bookmarks::BookmarkModel* bookmark_model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  bookmarks::test::WaitForBookmarkModelToLoad(bookmark_model);
+
+  RunTestSequence(
+      Init(page_a), ShowFindBar(), EnterText(FindBarView::kTextField, u"test"),
+      CheckHasFocus(FindBarView::kTextField),
+
+      // Verify the page is not bookmarked initially.
+      Check([&]() { return !bookmark_model->IsBookmarked(page_a); }),
+
+      // Cmd+D is a main menu command (Bookmark This Tab). It should be routed
+      // to the main menu and show the bookmark bubble.
+      Check([this]() {
+        return ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_D,
+#if BUILDFLAG(IS_MAC)
+                                               /*control=*/false,
+                                               /*shift=*/false,
+                                               /*alt=*/false,
+                                               /*command=*/true
+#else
+                                               /*control=*/true,
+                                               /*shift=*/false,
+                                               /*alt=*/false,
+                                               /*command=*/false
+#endif
+        );
+      }),
+
+      // Verify the bookmark bubble is shown. This is the core of the bug fix:
+      // without the fix, Cmd+D would be consumed by the text field and the
+      // bubble would never appear.
+      WaitForShow(kBookmarkNameFieldId));
+}
+
+IN_PROC_BROWSER_TEST_P(FindBarViewsUiTest, CopyBlockedByPolicy) {
+  const bool clipboard_restricted_by_policy = GetParam();
+  if (clipboard_restricted_by_policy) {
+    data_controls::SetDataControls(browser()->profile()->GetPrefs(), {R"({
+                                   "name": "rule_name",
+                                   "rule_id": "rule_id",
+                                   "destinations": {
+                                     "os_clipboard": true
+                                   },
+                                   "restrictions": [
+                                     {"class": "CLIPBOARD", "level": "BLOCK"}
+                                   ]
+                                 })"});
+  }
+  const std::string kExpectedText =
+      clipboard_restricted_by_policy
+          ? l10n_util::GetStringUTF8(
+                IDS_ENTERPRISE_DATA_CONTROLS_COPY_PREVENTION_WARNING_MESSAGE)
+          : "text";
+
+  RunTestSequence(
+      Init(embedded_test_server()->GetURL("/a.html")),
+      WaitForWebContentsReady(kTabId), ShowFindBar(),
+      WaitForShow(FindBarView::kTextField),
+      EnterText(FindBarView::kTextField, u"some text"),
+      WithView(FindBarView::kTextField,
+               [](views::Textfield* textfield) {
+                 textfield->SelectWord();
+                 EXPECT_EQ(textfield->GetSelectedText(), u"text");
+                 textfield->ExecuteCommand(
+                     std::to_underlying(ui::TouchEditable::MenuCommands::kCopy),
+                     0);
+               }),
+      PollState(
+          kTextCopiedState,
+          [&]() {
+            ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
+            std::u16string clipboard_text = ui::clipboard_test_util::ReadText(
+                clipboard, ui::ClipboardBuffer::kCopyPaste,
+                /* data_dst = */ nullptr);
+            return base::EqualsASCII(clipboard_text, kExpectedText);
+          }),
+      WaitForState(kTextCopiedState, true),
+      // When copying to the clipboard is restricted, we have to wait for the
+      // internal data tracking to identify the sequence number that will need
+      // to be replaced before pasting.
+      PollState(
+          kReplacedDataUpdatedState,
+          [&]() {
+            return !clipboard_restricted_by_policy ||
+                   ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
+                       ui::ClipboardBuffer::kCopyPaste) ==
+                       data_controls::GetLastReplacedClipboardData().seqno;
+          }),
+      WaitForState(kReplacedDataUpdatedState, true),
+      // Regardless of whether the copied data made it to the clipboard, pasting
+      // it back into the FindBar will result in getting the original text back
+      // as the current policy doesn't block it.
+      WithView(
+          FindBarView::kTextField,
+          [](views::Textfield* textfield) {
+            textfield->ExecuteCommand(
+                std::to_underlying(ui::TouchEditable::MenuCommands::kPaste), 0);
+          }),
+      WaitForViewProperty(FindBarView::kTextField, views::Textfield, Text,
+                          u"some text"));
 }

@@ -25,13 +25,10 @@ OverlayStrategyUnderlay::~OverlayStrategyUnderlay() = default;
 
 void OverlayStrategyUnderlay::Propose(
     const SkM44& output_color_matrix,
-    const OverlayProcessorInterface::FilterOperationsMap& render_pass_filters,
-    const OverlayProcessorInterface::FilterOperationsMap&
-        render_pass_backdrop_filters,
     const DisplayResourceProvider* resource_provider,
     AggregatedRenderPassList* render_pass_list,
     SurfaceDamageRectList* surface_damage_rect_list,
-    const PrimaryPlane* primary_plane,
+    const std::optional<OverlayCandidate>& primary_plane,
     std::vector<OverlayProposedCandidate>* candidates,
     std::vector<gfx::Rect>* content_bounds) {
   auto* render_pass = render_pass_list->back().get();
@@ -44,8 +41,7 @@ void OverlayStrategyUnderlay::Propose(
 
   OverlayCandidateFactory candidate_factory = OverlayCandidateFactory(
       render_pass, resource_provider, surface_damage_rect_list,
-      &output_color_matrix, GetPrimaryPlaneDisplayRect(primary_plane),
-      &render_pass_filters, context);
+      &output_color_matrix, GetPrimaryPlaneDisplayRect(primary_plane), context);
 
   for (auto it = quad_list.begin(); it != quad_list.end(); ++it) {
     OverlayCandidate candidate;
@@ -64,7 +60,7 @@ void OverlayStrategyUnderlay::Propose(
     // condition.
     if (!candidate.requires_overlay &&
         OverlayCandidateFactory::IsOccludedByFilteredQuad(
-            **it, quad_list.begin(), it, render_pass_backdrop_filters)) {
+            **it, quad_list.begin(), it)) {
       continue;
     }
 
@@ -77,13 +73,10 @@ void OverlayStrategyUnderlay::Propose(
 
 bool OverlayStrategyUnderlay::Attempt(
     const SkM44& output_color_matrix,
-    const OverlayProcessorInterface::FilterOperationsMap& render_pass_filters,
-    const OverlayProcessorInterface::FilterOperationsMap&
-        render_pass_backdrop_filters,
     const DisplayResourceProvider* resource_provider,
     AggregatedRenderPassList* render_pass_list,
     SurfaceDamageRectList* surface_damage_rect_list,
-    const PrimaryPlane* primary_plane,
+    const std::optional<OverlayCandidate>& primary_plane,
     OverlayCandidateList* candidate_list,
     std::vector<gfx::Rect>* content_bounds,
     const OverlayProposedCandidate& proposed_candidate) {
@@ -102,13 +95,13 @@ bool OverlayStrategyUnderlay::Attempt(
     // |primary_plane| unchanged. The underlay strategy only works when the
     // |primary_plane| supports blending. In order to check the hardware
     // support, make a copy of the |primary_plane| with blending enabled.
-    PrimaryPlane new_plane_candidate(*primary_plane);
-    new_plane_candidate.enable_blending = true;
+    OverlayCandidate new_plane_candidate(*primary_plane);
+    new_plane_candidate.is_opaque = false;
     // Check for support.
-    capability_checker_->CheckOverlaySupport(&new_plane_candidate,
+    capability_checker_->CheckOverlaySupport(new_plane_candidate,
                                              &new_candidate_list);
   } else {
-    capability_checker_->CheckOverlaySupport(nullptr, &new_candidate_list);
+    capability_checker_->CheckOverlaySupport(std::nullopt, &new_candidate_list);
   }
 
   if (new_candidate_list.back().overlay_handled) {
@@ -135,13 +128,11 @@ void OverlayStrategyUnderlay::CommitCandidate(
   }
 }
 
-// Turn on blending for the output surface plane so the underlay could show
-// through.
 void OverlayStrategyUnderlay::AdjustOutputSurfaceOverlay(
-    OverlayProcessorInterface::OutputSurfaceOverlayPlane*
-        output_surface_plane) {
-  if (output_surface_plane)
-    output_surface_plane->enable_blending = true;
+    std::optional<OverlayCandidate>& output_surface_plane) {
+  if (output_surface_plane) {
+    output_surface_plane->is_opaque = false;
+  }
 }
 
 OverlayStrategy OverlayStrategyUnderlay::GetUMAEnum() const {

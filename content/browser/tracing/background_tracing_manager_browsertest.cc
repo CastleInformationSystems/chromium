@@ -32,8 +32,9 @@
 #include "base/test/test_proto_loader.h"
 #include "base/test/trace_event_analyzer.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/trace_event/interned_args_helper.h"
 #include "base/trace_event/named_trigger.h"
-#include "base/trace_event/trace_event.h"
+#include "base/trace_event/typed_macros.h"
 #include "build/build_config.h"
 #include "content/browser/devtools/protocol/devtools_protocol_test_support.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
@@ -41,6 +42,7 @@
 #include "content/browser/tracing/background_tracing_rule.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/background_tracing_test_support.h"
@@ -57,11 +59,10 @@
 #include "services/tracing/public/cpp/tracing_features.h"
 #include "third_party/perfetto/include/perfetto/ext/trace_processor/export_json.h"
 #include "third_party/perfetto/include/perfetto/trace_processor/trace_processor_storage.h"
+#include "third_party/perfetto/protos/perfetto/trace/track_event/log_message.pbzero.h"
 #include "third_party/re2/src/re2/re2.h"
 #include "third_party/zlib/google/compression_utils.h"
 #include "third_party/zlib/zlib.h"
-
-using base::trace_event::TraceLog;
 
 namespace content {
 namespace {
@@ -263,7 +264,7 @@ perfetto::protos::gen::ChromeFieldTracingConfig CreateSimpleScenarioConfig() {
             }
           }
         }
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
     }
   )pb";
@@ -285,7 +286,7 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
         manual_trigger_name: "upload_trigger"
       }
       trace_config: {
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
     }
   )pb";
@@ -295,9 +296,14 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
   EXPECT_EQ(std::vector<std::string>({"test_scenario"}), scenarios);
   {
     auto all_scenarios =
-        BackgroundTracingManagerImpl::GetInstance().GetAllPresetScenarios();
-    std::vector<trace_report::mojom::ScenarioPtr> expected;
-    expected.push_back(trace_report::mojom::Scenario::New("test_scenario"));
+        BackgroundTracingManagerImpl::GetInstance().GetAllScenarios();
+    std::vector<traces_internals::mojom::ScenarioPtr> expected;
+    auto scenario = traces_internals::mojom::Scenario::New();
+    scenario->scenario_name = "test_scenario";
+    scenario->is_local_scenario = true;
+    scenario->is_enabled = false;
+    scenario->current_state = TracingScenario::State::kDisabled;
+    expected.push_back(std::move(scenario));
     EXPECT_EQ(expected, all_scenarios);
   }
 
@@ -328,7 +334,7 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
         manual_trigger_name: "start_trigger"
       }
       trace_config: {
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
     }
   )pb";
@@ -367,7 +373,7 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
         manual_trigger_name: "upload_trigger"
       }
       trace_config: {
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
     }
   )pb";
@@ -484,7 +490,7 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
       }
       stop_rules: { name: "stop_trigger" manual_trigger_name: "stop_trigger" }
       trace_config: {
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
     }
     scenarios: {
@@ -494,7 +500,7 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
         manual_trigger_name: "other_start_trigger"
       }
       trace_config: {
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
     }
   )pb";
@@ -524,7 +530,7 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
       start_rules: { manual_trigger_name: "start_trigger" }
       stop_rules: { manual_trigger_name: "stop_trigger" }
       trace_config: {
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
       nested_scenarios: {
         scenario_name: "nested_scenario"
@@ -552,8 +558,14 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
 }
 
 // This tests that non-allowlisted args get stripped if required.
+#if BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER)
+#define MAYBE_LegacyNotAllowlistedArgsStripped \
+  DISABLED_LegacyNotAllowlistedArgsStripped
+#else
+#define MAYBE_LegacyNotAllowlistedArgsStripped LegacyNotAllowlistedArgsStripped
+#endif
 IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
-                       LegacyNotAllowlistedArgsStripped) {
+                       MAYBE_LegacyNotAllowlistedArgsStripped) {
   TestBackgroundTracingHelper background_tracing_helper;
 
   EXPECT_TRUE(BackgroundTracingManager::GetInstance().InitializeFieldScenarios(
@@ -666,8 +678,14 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
 // now started asynchronously.
 // TODO(khokhlov): Re-enable when background tracing is switched to synchronous
 // start.
+// TODO(https://crbug.com/480203711): Flaky on Linux TSan.
+#if BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER)
+#define MAYBE_EarlyTraceEventsInTrace DISABLED_EarlyTraceEventsInTrace
+#else
+#define MAYBE_EarlyTraceEventsInTrace EarlyTraceEventsInTrace
+#endif
 IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
-                       EarlyTraceEventsInTrace) {
+                       MAYBE_EarlyTraceEventsInTrace) {
   TestBackgroundTracingHelper background_tracing_helper;
 
   EXPECT_TRUE(BackgroundTracingManager::GetInstance().InitializeFieldScenarios(
@@ -719,9 +737,7 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
   background_tracing_helper.WaitForTraceReceived();
 
   EXPECT_TRUE(background_tracing_helper.trace_received());
-  EXPECT_TRUE(background_tracing_helper.TraceHasMatchingString("cpu-brand"));
-  EXPECT_TRUE(background_tracing_helper.TraceHasMatchingString("network-type"));
-  EXPECT_TRUE(background_tracing_helper.TraceHasMatchingString("user-agent"));
+  EXPECT_TRUE(background_tracing_helper.TraceHasMatchingString("os-name"));
 }
 
 // This tests that histogram triggers for preemptive mode configs.
@@ -742,7 +758,7 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
       start_rules: { manual_trigger_name: "start_trigger" }
       upload_rules: { histogram: { histogram_name: "fake" min_value: 1 } }
       trace_config: {
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
     }
   )pb";
@@ -764,16 +780,12 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
   EXPECT_TRUE(background_tracing_helper.trace_received());
 
   std::optional<base::Value> trace_json =
-      base::JSONReader::Read(background_tracing_helper.json_file_contents());
+      base::JSONReader::Read(background_tracing_helper.json_file_contents(),
+                             base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   ASSERT_TRUE(trace_json);
   ASSERT_TRUE(trace_json->is_dict());
   auto* metadata_json = trace_json->GetDict().FindDict("metadata");
   ASSERT_TRUE(metadata_json);
-
-  const std::string* trace_config = metadata_json->FindString("trace-config");
-  ASSERT_TRUE(trace_config);
-  EXPECT_NE(trace_config->find("record-continuously"), trace_config->npos)
-      << *trace_config;
 }
 
 // Used as a known symbol to look up the current module.
@@ -900,8 +912,9 @@ IN_PROC_BROWSER_TEST_F(BackgroundTracingManagerBrowserTest,
       base::trace_event::kStartupTracingTriggerName));
 }
 
-// TODO(crbug.com/40267734): Re-enable this test once fixed
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
+// TODO(crbug.com/40267734): Re-enable this test once fixed.
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID) || \
+    (BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER))
 #define MAYBE_RunStartupTracing DISABLED_RunStartupTracing
 #else
 #define MAYBE_RunStartupTracing RunStartupTracing
@@ -948,7 +961,7 @@ IN_PROC_BROWSER_TEST_F(ProtoBackgroundTracingTest,
       scenario_name: "test_scenario"
       start_rules: { manual_trigger_name: "start_trigger" }
       trace_config: {
-        data_sources: { config: { name: "org.chromium.trace_metadata" } }
+        data_sources: { config: { name: "org.chromium.trace_metadata2" } }
       }
     }
   )pb";
@@ -964,7 +977,7 @@ IN_PROC_BROWSER_TEST_F(ProtoBackgroundTracingTest,
   NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
   Attach();
 
-  const base::Value::Dict* start_tracing_result =
+  const base::DictValue* start_tracing_result =
       SendCommandSync("Tracing.start");
   ASSERT_TRUE(start_tracing_result);
   background_tracing_helper.ExpectOnScenarioIdle("test_scenario");
@@ -972,7 +985,14 @@ IN_PROC_BROWSER_TEST_F(ProtoBackgroundTracingTest,
   background_tracing_helper.WaitForScenarioIdle();
 }
 
-IN_PROC_BROWSER_TEST_F(ProtoBackgroundTracingTest, ProtoTraceReceived) {
+// TODO(crbug.com/478626922): This test is flaky on TSan builds. Re-enable it
+// once the data race is fixed.
+#if BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER)
+#define MAYBE_ProtoTraceReceived DISABLED_ProtoTraceReceived
+#else
+#define MAYBE_ProtoTraceReceived ProtoTraceReceived
+#endif
+IN_PROC_BROWSER_TEST_F(ProtoBackgroundTracingTest, MAYBE_ProtoTraceReceived) {
   TestBackgroundTracingHelper background_tracing_helper;
 
   EXPECT_TRUE(BackgroundTracingManager::GetInstance().InitializeFieldScenarios(
@@ -1024,7 +1044,13 @@ IN_PROC_BROWSER_TEST_F(ProtoBackgroundTracingTest, ProtoTraceReceived) {
   EXPECT_FALSE(checker.stats().has_interned_log_messages);
 }
 
-IN_PROC_BROWSER_TEST_F(ProtoBackgroundTracingTest, ReceiveCallback) {
+// TODO(crbug.com/452421404): Flaky on Linux TSAN bot.
+#if BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER)
+#define MAYBE_ReceiveCallback DISABLED_ReceiveCallback
+#else
+#define MAYBE_ReceiveCallback ReceiveCallback
+#endif  // BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER)
+IN_PROC_BROWSER_TEST_F(ProtoBackgroundTracingTest, MAYBE_ReceiveCallback) {
   TestBackgroundTracingHelper background_tracing_helper;
 
   EXPECT_TRUE(BackgroundTracingManager::GetInstance().InitializeFieldScenarios(

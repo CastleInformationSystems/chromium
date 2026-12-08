@@ -18,11 +18,9 @@
 #include "base/path_service.h"
 #include "base/strings/string_split.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/autofill/content/renderer/form_autofill_util.h"
-#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/field_data_manager.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_field_data.h"
@@ -112,7 +110,8 @@ class DomLabelTest : public content::RenderViewTest,
                   .call_site = CallTimerState::CallSite::kExtractForm,
                   .last_autofill_agent_reset = {},
                   .last_dom_content_loaded = {},
-              })) {
+              },
+              /*button_titles_cache=*/nullptr)) {
         result.push_back(form.value());
       }
     }
@@ -120,8 +119,6 @@ class DomLabelTest : public content::RenderViewTest,
   }
 
  private:
-  base::test::ScopedFeatureList feature{
-      features::kAutofillInferLabelFromDefaultSelectText};
   scoped_refptr<FieldDataManager> field_data_manager_ =
       base::MakeRefCounted<FieldDataManager>();
 };
@@ -133,10 +130,10 @@ TEST_P(DomLabelTest, DataDrivenLabels) {
   LoadHTML(dom);
 
   // Aggregate the labels + metadata of all form fields.
-  base::Value::List field_infos;
+  base::ListValue field_infos;
   for (const FormData& form : ExtractFormDatas()) {
     for (const FormFieldData& field : form.fields()) {
-      base::Value::Dict field_info;
+      base::DictValue field_info;
       field_info.Set("name", field.name());
       field_info.Set("label", field.label());
       field_info.Set("heuristic", LabelSourceToString(field.label_source()));
@@ -157,13 +154,12 @@ TEST_P(DomLabelTest, DataDrivenLabels) {
   std::string expected_output_content;
   ASSERT_TRUE(base::ReadFileToString(test.expected_output_path,
                                      &expected_output_content));
-  std::optional<base::Value> expected_output_json =
-      base::JSONReader::Read(expected_output_content);
+  std::optional<base::Value> expected_output_json = base::JSONReader::Read(
+      expected_output_content, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   ASSERT_TRUE(expected_output_json && expected_output_json->is_list());
-  const base::Value::List& expected_field_infos =
-      expected_output_json->GetList();
+  const base::ListValue& expected_field_infos = expected_output_json->GetList();
   ASSERT_EQ(field_infos.size(), expected_field_infos.size());
-  for (size_t i = 0; i < field_infos.size(); i++) {
+  for (size_t i = 0; i < field_infos.size(); ++i) {
     EXPECT_EQ(field_infos[i], expected_field_infos[i]);
   }
 }

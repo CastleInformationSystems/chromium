@@ -5,13 +5,13 @@
 #ifndef CHROME_BROWSER_EXTENSIONS_API_PASSWORDS_PRIVATE_PASSWORDS_PRIVATE_DELEGATE_H_
 #define CHROME_BROWSER_EXTENSIONS_API_PASSWORDS_PRIVATE_PASSWORDS_PRIVATE_DELEGATE_H_
 
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/common/extensions/api/passwords_private.h"
@@ -19,10 +19,15 @@
 #include "components/password_manager/core/browser/import/import_results.h"
 #include "components/password_manager/core/browser/leak_detection/bulk_leak_check_service.h"
 #include "components/password_manager/core/browser/ui/insecure_credentials_manager.h"
+#include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 #include "extensions/browser/extension_function.h"
 
 namespace content {
 class WebContents;
+}
+
+namespace password_manager {
+class PasswordsProvider;
 }
 
 namespace extensions {
@@ -48,6 +53,9 @@ class PasswordsPrivateDelegate
       base::OnceCallback<void(password_manager::BulkLeakCheckService::State)>;
 
   using AuthenticationCallback = base::OnceCallback<void(bool)>;
+
+  virtual password_manager::SavedPasswordsPresenter*
+  GetSavedPasswordsPresenter() = 0;
 
   // Gets the saved passwords list.
   using UiEntries = std::vector<api::passwords_private::PasswordUiEntry>;
@@ -102,6 +110,10 @@ class PasswordsPrivateDelegate
       int id,
       api::passwords_private::PasswordStoreSet from_stores) = 0;
 
+  // Removes the credential entry corresponding to the |id|. Any invalid id will
+  // be ignored.
+  virtual void RemoveBackupPassword(int id) = 0;
+
   // Removes the password exception entry corresponding to |id|. Any invalid id
   // will be ignored.
   virtual void RemovePasswordException(int id) = 0;
@@ -122,6 +134,18 @@ class PasswordsPrivateDelegate
       api::passwords_private::PlaintextReason reason,
       PlaintextPasswordCallback callback,
       content::WebContents* web_contents) = 0;
+
+  // Copies the plain text backup password for entry corresponding to the |id|
+  // generated for each entry of the password list.
+  // |id| the id created when going over the list of saved passwords.
+  // |callback| The callback that gets invoked with true if the copy was
+  // successful, or false otherwise.
+  // |web_contents| The web content object used as the UI; will be used to show
+  //     an OS-level authentication dialog if necessary.
+  virtual void CopyPlaintextBackupPassword(
+      int id,
+      content::WebContents* web_contents,
+      base::OnceCallback<void(bool)> callback) = 0;
 
   // Requests the full PasswordUiEntry (with filled password) with the given id.
   // Returns the full PasswordUiEntry with |callback|. Returns |std::nullopt|
@@ -193,11 +217,14 @@ class PasswordsPrivateDelegate
   // Whether the current signed-in user (aka unconsented primary account) has
   // the Google account storage for passwords is enabled (as opposed to
   // local/profile storage).
-  virtual bool IsAccountStorageEnabled() = 0;
+  virtual bool IsAccountStorageActive() = 0;
 
   // Enables/disables use of the Google account storage for passwords
   virtual void SetAccountStorageEnabled(bool enabled,
                                         content::WebContents* web_contents) = 0;
+
+  // Whether the account-storage in settings should be shown.
+  virtual bool ShouldShowAccountStorageSettingToggle() = 0;
 
   // Obtains information about insecure credentials. This includes the last
   // time a check was run, as well as all insecure credentials that are present
@@ -223,6 +250,11 @@ class PasswordsPrivateDelegate
   // Requests to start a check for insecure passwords. Invokes |callback|
   // once a check is running or the request was stopped via StopPasswordCheck().
   virtual void StartPasswordCheck(StartPasswordCheckCallback callback) = 0;
+
+  // Starts the password change from password checkup for the given
+  // `credential_id`
+  virtual void StartPasswordChange(int credential_id,
+                                   content::WebContents* web_contents) = 0;
 
   // Returns the current status of the password check.
   virtual api::passwords_private::PasswordCheckStatus

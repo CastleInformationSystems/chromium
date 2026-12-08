@@ -15,6 +15,7 @@
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/run_loop.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/mock_callback.h"
@@ -35,11 +36,13 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
 #include "third_party/blink/renderer/platform/peerconnection/resolution_monitor.h"
 #include "third_party/blink/renderer/platform/webrtc/webrtc_video_utils.h"
 #include "third_party/webrtc/api/video_codecs/video_codec.h"
 #include "third_party/webrtc/api/video_codecs/vp9_profile.h"
+#include "third_party/webrtc/modules/video_coding/include/video_error_codes.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 
@@ -171,6 +174,12 @@ class RTCVideoDecoderAdapterWrapper : public webrtc::VideoDecoder {
                        &wrapper->rtc_video_decoder_adapter_, gpu_factories,
                        format, pass_resolution_monitor, &waiter, &result));
     waiter.Wait();
+
+    // To avoid a dangling `gpu_factories` pointer during test teardown, wait
+    // for the `RTCVideoDecoderAdapter::SharedResources` to acquire the raster
+    // context provider from the main thread.
+    base::RunLoop().RunUntilIdle();
+
     return result ? std::move(wrapper) : nullptr;
   }
 
@@ -286,6 +295,7 @@ class RTCVideoDecoderAdapterTest : public ::testing::Test {
             webrtc::CodecTypeToPayloadString(webrtc::kVideoCodecVP9))),
         decoded_image_callback_(decoded_cb_.Get()),
         spatial_index_(0) {
+    blink::Platform::SetMainThreadTaskRunnerForTesting();
     media_thread_.Start();
 
     owned_video_decoder_ = std::make_unique<StrictMock<MockVideoDecoder>>();
@@ -322,6 +332,7 @@ class RTCVideoDecoderAdapterTest : public ::testing::Test {
   ~RTCVideoDecoderAdapterTest() override {
     adapter_wrapper_.reset();
     media_thread_.FlushForTesting();
+    blink::Platform::UnsetMainThreadTaskRunnerForTesting();
   }
 
  protected:
@@ -375,9 +386,9 @@ class RTCVideoDecoderAdapterTest : public ::testing::Test {
     input_image.SetEncodedData(
         webrtc::EncodedImageBuffer::Create(data, sizeof(data)));
     if (timestamp == 0 || keyframe) {
-      input_image._frameType = webrtc::VideoFrameType::kVideoFrameKey;
+      input_image.set_frame_type(webrtc::VideoFrameType::kVideoFrameKey);
     } else {
-      input_image._frameType = webrtc::VideoFrameType::kVideoFrameDelta;
+      input_image.set_frame_type(webrtc::VideoFrameType::kVideoFrameDelta);
     }
     input_image.SetRtpTimestamp(timestamp);
     return adapter_wrapper_->Decode(input_image, false, 0);
@@ -392,13 +403,20 @@ class RTCVideoDecoderAdapterTest : public ::testing::Test {
 
   void FinishDecodeOnMediaThread(uint32_t timestamp) {
     DCHECK(media_thread_.task_runner()->BelongsToCurrentThread());
+    auto si_size = gfx::Size(640, 360);
+    gpu::SharedImageMetadata metadata;
+    metadata.format = viz::SinglePlaneFormat::kRGBA_8888;
+    metadata.size = si_size;
+    metadata.color_space = gfx::ColorSpace::CreateSRGB();
+    metadata.surface_origin = kTopLeft_GrSurfaceOrigin;
+    metadata.alpha_type = kOpaque_SkAlphaType;
+    metadata.usage = gpu::SharedImageUsageSet();
     scoped_refptr<gpu::ClientSharedImage> shared_image =
-        gpu::ClientSharedImage::CreateForTesting();
+        gpu::ClientSharedImage::CreateForTesting(metadata);
     scoped_refptr<media::VideoFrame> frame = media::VideoFrame::WrapSharedImage(
         media::PIXEL_FORMAT_ARGB, shared_image, gpu::SyncToken(),
-        media::VideoFrame::ReleaseMailboxCB(), gfx::Size(640, 360),
-        gfx::Rect(640, 360), gfx::Size(640, 360),
-        base::Microseconds(timestamp));
+        media::VideoFrame::ReleaseMailboxCB(), si_size, gfx::Rect(si_size),
+        si_size, base::Microseconds(timestamp));
     output_cb_.Run(std::move(frame));
   }
 
@@ -409,7 +427,7 @@ class RTCVideoDecoderAdapterTest : public ::testing::Test {
     static const uint8_t data[1] = {0};
     input_image.SetEncodedData(
         webrtc::EncodedImageBuffer::Create(data, sizeof(data)));
-    input_image._frameType = webrtc::VideoFrameType::kVideoFrameKey;
+    input_image.set_frame_type(webrtc::VideoFrameType::kVideoFrameKey);
     input_image.SetRtpTimestamp(timestamp);
     webrtc::ColorSpace webrtc_color_space;
     webrtc_color_space.set_primaries_from_uint8(1);
@@ -427,7 +445,7 @@ class RTCVideoDecoderAdapterTest : public ::testing::Test {
     static const uint8_t data[1] = {0};
     input_image.SetEncodedData(
         webrtc::EncodedImageBuffer::Create(data, sizeof(data)));
-    input_image._frameType = webrtc::VideoFrameType::kVideoFrameKey;
+    input_image.set_frame_type(webrtc::VideoFrameType::kVideoFrameKey);
     input_image.SetRtpTimestamp(timestamp);
     // Input image only has 1 spatial layer, but non-zero spatial index.
     input_image.SetSpatialIndex(kSpatialIndex);
@@ -688,6 +706,7 @@ TEST_F(RTCVideoDecoderAdapterTest, DecoderCountIsIncrementedByDecode) {
 
   // Make sure that it goes back to zero.
   EXPECT_EQ(GetCurrentDecoderCount(), 1);
+
   adapter_wrapper_.reset();
   media_thread_.FlushForTesting();
   EXPECT_EQ(GetCurrentDecoderCount(), 0);

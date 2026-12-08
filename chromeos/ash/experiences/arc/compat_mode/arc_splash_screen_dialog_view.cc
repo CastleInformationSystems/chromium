@@ -6,7 +6,7 @@
 
 #include <memory>
 
-#include "ash/frame/non_client_frame_view_ash.h"
+#include "ash/frame/frame_view_ash.h"
 #include "ash/public/cpp/resources/grit/ash_public_unscaled_resources.h"
 #include "ash/style/pill_button.h"
 #include "ash/style/typography.h"
@@ -55,6 +55,7 @@
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/layout/flex_layout_types.h"
 #include "ui/views/layout/layout_provider.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
@@ -160,12 +161,11 @@ ArcSplashScreenDialogView::ArcSplashScreenDialogView(
     bool is_for_unresizable)
     : anchor_(anchor), close_callback_(std::move(close_callback)) {
   // Setup delegate.
-  set_background_color(cros_tokens::kCrosSysDialogContainer);
+  SetBackgroundColor(cros_tokens::kCrosSysDialogContainer);
   SetArrow(views::BubbleBorder::Arrow::BOTTOM_CENTER);
   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   set_parent_window(parent);
-  set_title_margins(gfx::Insets());
-  set_margins(gfx::Insets());
+  set_frame_margins({.contents = gfx::Insets(), .title = gfx::Insets()});
   SetAnchorView(anchor_);
   SetTitle(l10n_util::GetStringUTF16(IDS_ARC_COMPAT_MODE_SPLASH_SCREEN_TITLE));
   SetShowTitle(false);
@@ -288,7 +288,7 @@ void ArcSplashScreenDialogView::AddedToWidget() {
   const int kCornerRadius = 20;
   auto* const frame = GetBubbleFrameView();
   if (frame) {
-    frame->SetCornerRadius(kCornerRadius);
+    frame->SetRoundedCorners(gfx::RoundedCornersF(kCornerRadius));
   }
 }
 
@@ -359,7 +359,7 @@ void ArcSplashScreenDialogView::OnCloseButtonClicked() {
 
 void ArcSplashScreenDialogView::Show(aura::Window* parent,
                                      bool is_for_unresizable) {
-  auto* const frame_view = ash::NonClientFrameViewAsh::Get(parent);
+  auto* const frame_view = ash::FrameViewAsh::Get(parent);
   DCHECK(frame_view);
   auto* const anchor_view =
       frame_view->GetHeaderView()->GetFrameHeader()->GetCenterButton();

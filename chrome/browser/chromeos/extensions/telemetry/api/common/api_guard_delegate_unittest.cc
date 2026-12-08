@@ -10,7 +10,6 @@
 #include <utility>
 #include <vector>
 
-#include "ash/constants/ash_features.h"
 #include "ash/public/cpp/session/session_controller.h"
 #include "ash/public/cpp/session/session_types.h"
 #include "ash/session/session_controller_impl.h"
@@ -23,13 +22,13 @@
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/chromeos/extensions/telemetry/api/common/hardware_info_delegate.h"
 #include "chrome/browser/chromeos/extensions/telemetry/api/common/remote_probe_service_strategy.h"
 #include "chrome/browser/extensions/extension_management_test_util.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
+#include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
 #include "chrome/common/chromeos/extensions/chromeos_system_extension_info.h"  // nogncheck
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/browser_with_test_window_test.h"
@@ -79,18 +78,36 @@ struct ExtensionInfoTestParams {
   const std::string manufacturer;
 };
 
+constexpr char kGoogleExtensionId[] = "gogonhoemckpdpadfnjnpgbjpbjnodgc";
+constexpr char kGoogleAllowedUrl[] =
+    "https://googlechromelabs.github.io/cros-sample-telemetry-extension/"
+    "test-page";
+constexpr char kGoogleAllowedUrlPattern[] =
+    "*://googlechromelabs.github.io/cros-sample-telemetry-extension/test-page/"
+    "*";
+
 const std::vector<ExtensionInfoTestParams> kAllExtensionInfoTestParams{
     // Make sure the Google extension is allowed for every OEM.
     ExtensionInfoTestParams(
-        /*extension_id=*/"gogonhoemckpdpadfnjnpgbjpbjnodgc",
-        /*app_ui_url=*/"https://googlechromelabs.github.io/",
-        /*matches_origin=*/"*://googlechromelabs.github.io/*",
+        /*extension_id=*/kGoogleExtensionId,
+        /*app_ui_url=*/kGoogleAllowedUrl,
+        /*matches_origin=*/kGoogleAllowedUrlPattern,
         /*manufacturer=*/"HP"),
     ExtensionInfoTestParams(
-        /*extension_id=*/"gogonhoemckpdpadfnjnpgbjpbjnodgc",
-        /*app_ui_url=*/"https://googlechromelabs.github.io/",
-        /*matches_origin=*/"*://googlechromelabs.github.io/*",
+        /*extension_id=*/kGoogleExtensionId,
+        /*app_ui_url=*/kGoogleAllowedUrl,
+        /*matches_origin=*/kGoogleAllowedUrlPattern,
         /*manufacturer=*/"ASUS"),
+    ExtensionInfoTestParams(
+        /*extension_id=*/kGoogleExtensionId,
+        /*app_ui_url=*/kGoogleAllowedUrl,
+        /*matches_origin=*/kGoogleAllowedUrlPattern,
+        /*manufacturer=*/"Acer"),
+    ExtensionInfoTestParams(
+        /*extension_id=*/kGoogleExtensionId,
+        /*app_ui_url=*/kGoogleAllowedUrl,
+        /*matches_origin=*/kGoogleAllowedUrlPattern,
+        /*manufacturer=*/"Lenovo"),
     // Make sure the extensions of each OEM are allowed on their device.
     ExtensionInfoTestParams(
         /*extension_id=*/"alnedpmllcfpgldkagbfbjkloonjlfjb",
@@ -109,7 +126,7 @@ const std::vector<ExtensionInfoTestParams> kAllExtensionInfoTestParams{
         /*matches_origin=*/"https://acerpartners.com/*",
         /*manufacturer=*/"Acer"),
     ExtensionInfoTestParams(
-        /*extension_id=*/"abpkjagfgndmbkendplbabnefkjkgdcf",
+        /*extension_id=*/"mconamggkmbalafmibfjlcmimnlbgmlb",
         /*app_ui_url=*/"https://chromebookdiags.lenovo.com",
         /*matches_origin=*/"https://chromebookdiags.lenovo.com/*",
         /*manufacturer=*/"Lenovo"),
@@ -136,6 +153,7 @@ class ApiGuardDelegateTest
   // BrowserWithTestWindowTest:
   void SetUp() override {
     BrowserWithTestWindowTest::SetUp();
+    web_app::test::AwaitStartWebAppProviderAndSubsystems(profile());
 
     CreateExtension();
 
@@ -201,12 +219,11 @@ class ApiGuardDelegateTest
   void CreateExtension() {
     extension_ =
         extensions::ExtensionBuilder("Test ChromeOS System Extension")
-            .SetManifestVersion(3)
-            .SetManifestKey("chromeos_system_extension", base::Value::Dict())
+            .SetManifestKey("chromeos_system_extension", base::DictValue())
             .SetManifestKey(
                 "externally_connectable",
-                base::Value::Dict().Set(
-                    "matches", base::Value::List().Append(matches_origin())))
+                base::DictValue().Set(
+                    "matches", base::ListValue().Append(matches_origin())))
             .SetID(extension_id())
             .SetLocation(extensions::mojom::ManifestLocation::kInternal)
             .Build();
@@ -490,12 +507,6 @@ class ApiGuardDelegateShimlessRMAAppTest : public ApiGuardDelegateTest {
   ~ApiGuardDelegateShimlessRMAAppTest() override = default;
 
   void SetUp() override {
-    feature_list_.InitWithFeatures(
-        {
-            ::ash::features::kShimlessRMA3pDiagnostics,
-        },
-        {});
-
     chromeos_system_extension_info_ =
         ScopedChromeOSSystemExtensionInfo::CreateForTesting();
     // TODO(b/293560424): Remove this override after we add some valid IWA id to
@@ -554,7 +565,6 @@ class ApiGuardDelegateShimlessRMAAppTest : public ApiGuardDelegateTest {
                             Profile* profile) override {}
 
  private:
-  base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<ScopedChromeOSSystemExtensionInfo>
       chromeos_system_extension_info_;
 };

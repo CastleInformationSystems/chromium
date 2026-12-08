@@ -4,6 +4,7 @@
 
 #include "gpu/command_buffer/service/shared_image/dcomp_image_backing_factory.h"
 
+#include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/viz/common/resources/shared_image_format.h"
@@ -73,9 +74,8 @@ class DCompImageBackingFactoryTest : public testing::Test {
         /*use_virtualized_gl_contexts=*/false, base::DoNothing(),
         GrContextType::kGL);
     context_state_->InitializeSkia(GpuPreferences(), workarounds);
-    auto feature_info =
-        base::MakeRefCounted<gles2::FeatureInfo>(workarounds, GpuFeatureInfo());
-    context_state_->InitializeGL(GpuPreferences(), std::move(feature_info));
+    context_state_->InitializeGL(GpuPreferences(), workarounds,
+                                 GpuFeatureInfo());
 
     d3d11_device_ = gl::QueryD3D11DeviceObjectFromANGLE();
     gl::InitializeDirectComposition(d3d11_device_);
@@ -353,32 +353,9 @@ TEST_F(DCompImageBackingFactoryTest, DXGISwapChainAlphaPremultiplied) {
   RunDXGISwapChainAlphaTest(/*has_alpha=*/true);
 }
 
-class DCompImageBackingFactoryBufferCountTest
-    : public DCompImageBackingFactoryTest,
-      public testing::WithParamInterface<bool> {
- public:
-  static const char* GetParamName(
-      const testing::TestParamInfo<ParamType>& info) {
-    return info.param ? "DCompTripleBufferRootSwapChain" : "default";
-  }
+using DCompImageBackingFactoryBufferCountTest = DCompImageBackingFactoryTest;
 
- protected:
-  void SetUp() override {
-    if (GetParam()) {
-      enabled_features_.InitWithFeatures(
-          {features::kDCompTripleBufferRootSwapChain}, {});
-    } else {
-      enabled_features_.InitWithFeatures(
-          {}, {features::kDCompTripleBufferRootSwapChain});
-    }
-
-    DCompImageBackingFactoryTest::SetUp();
-  }
-
-  base::test::ScopedFeatureList enabled_features_;
-};
-
-TEST_P(DCompImageBackingFactoryBufferCountTest, RootSwapChainBufferCount) {
+TEST_F(DCompImageBackingFactoryBufferCountTest, RootSwapChainBufferCount) {
   Mailbox mailbox = Mailbox::Generate();
   std::unique_ptr<SharedImageBacking> backing =
       shared_image_factory_->CreateSharedImage(
@@ -404,18 +381,8 @@ TEST_P(DCompImageBackingFactoryBufferCountTest, RootSwapChainBufferCount) {
   ASSERT_HRESULT_SUCCEEDED(content.As(&swap_chain));
   DXGI_SWAP_CHAIN_DESC1 desc;
   ASSERT_HRESULT_SUCCEEDED(swap_chain->GetDesc1(&desc));
-  if (GetParam()) {
-    EXPECT_EQ(3u, desc.BufferCount);
-  } else {
-    EXPECT_EQ(2u, desc.BufferCount);
-  }
+  EXPECT_EQ(2u, desc.BufferCount);
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    DCompImageBackingFactoryBufferCountTest,
-    testing::Bool(),
-    &DCompImageBackingFactoryBufferCountTest::GetParamName);
 
 class DCompImageBackingFactoryVisualTreeTest
     : public DCompImageBackingFactoryTest {
@@ -671,7 +638,7 @@ class DCompImageBackingFactoryVisualTreeTest
     void OnWillDestroyAcceleratedWidget() override {}
     void OnAcceleratedWidgetDestroyed() override {}
     void OnActivationChanged(bool active) override {}
-    void OnMouseEnter() override {}
+    void OnCursorUpdate() override {}
   };
 
   gfx::Size window_size_;

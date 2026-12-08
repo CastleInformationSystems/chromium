@@ -17,9 +17,11 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "base/timer/elapsed_timer.h"
 #include "base/trace_event/trace_event.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -36,8 +38,8 @@
 #include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/mojom/encoded_body_length.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom-forward.h"
-#include "services/network/public/mojom/url_response_head.mojom-forward.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/blink/public/common/loader/mime_sniffing_throttle.h"
 #include "third_party/blink/public/common/loader/referrer_utils.h"
 #include "third_party/blink/public/common/loader/url_loader_throttle.h"
@@ -62,6 +64,7 @@
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 using base::Time;
 using base::TimeTicks;
@@ -200,8 +203,8 @@ URLLoader::Context::GetMaybeUnfreezableTaskRunner() {
 }
 
 void URLLoader::Context::Cancel() {
-  TRACE_EVENT_WITH_FLOW0("loading", "URLLoader::Context::Cancel", this,
-                         TRACE_EVENT_FLAG_FLOW_IN);
+  TRACE_EVENT("loading", "URLLoader::Context::Cancel",
+              perfetto::TerminatingFlow::FromPointer(this));
   if (request_id_ != -1) {
     // TODO(https://crbug.com/1137682): Change this to use
     // |unfreezable_task_runner_| instead?
@@ -286,8 +289,8 @@ void URLLoader::Context::Start(
     return;
   }
 
-  TRACE_EVENT_WITH_FLOW0("loading", "URLLoader::Context::Start", this,
-                         TRACE_EVENT_FLAG_FLOW_OUT);
+  TRACE_EVENT("loading", "URLLoader::Context::Start",
+              perfetto::Flow::FromPointer(this));
   net::NetworkTrafficAnnotationTag tag =
       FetchUtils::GetTrafficAnnotationTag(*request);
   request_id_ = resource_request_sender_->SendAsync(
@@ -321,9 +324,8 @@ void URLLoader::Context::OnReceivedRedirect(
     return;
   }
 
-  TRACE_EVENT_WITH_FLOW0("loading", "URLLoader::Context::OnReceivedRedirect",
-                         this,
-                         TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT);
+  TRACE_EVENT("loading", "URLLoader::Context::OnReceivedRedirect",
+              perfetto::Flow::FromPointer(this));
 
   WebURLResponse response = WebURLResponse::Create(
       url_, *head, has_devtools_request_id_, request_id_);
@@ -352,9 +354,8 @@ void URLLoader::Context::OnReceivedResponse(
     return;
   }
 
-  TRACE_EVENT_WITH_FLOW0("loading", "URLLoader::Context::OnReceivedResponse",
-                         this,
-                         TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT);
+  TRACE_EVENT("loading", "URLLoader::Context::OnReceivedResponse",
+              perfetto::Flow::FromPointer(this));
 
   // These headers must be stripped off before entering into the renderer
   // (see also https://crbug.com/1019732).
@@ -378,8 +379,8 @@ void URLLoader::Context::OnCompletedRequest(
   int64_t encoded_body_size = status.encoded_body_length;
 
   if (client_) {
-    TRACE_EVENT_WITH_FLOW0("loading", "URLLoader::Context::OnCompletedRequest",
-                           this, TRACE_EVENT_FLAG_FLOW_IN);
+    TRACE_EVENT("loading", "URLLoader::Context::OnCompletedRequest",
+                perfetto::TerminatingFlow::FromPointer(this));
 
     if (status.error_code != net::OK) {
       client_->DidFail(WebURLError::Create(status, url_),
@@ -442,6 +443,12 @@ void URLLoader::LoadSynchronously(
   if (!context_) {
     return;
   }
+
+  base::ElapsedTimer timer;
+  absl::Cleanup record_time = [&]() {
+    base::UmaHistogramMediumTimes("Blink.LoadURLSynchronouslyDuration",
+                                  timer.Elapsed());
+  };
 
   TRACE_EVENT0("loading", "URLLoader::loadSynchronously");
   SyncLoadResponse sync_load_response;
@@ -515,8 +522,8 @@ void URLLoader::LoadAsynchronously(
     return;
   }
 
-  TRACE_EVENT_WITH_FLOW0("loading", "URLLoader::loadAsynchronously", this,
-                         TRACE_EVENT_FLAG_FLOW_OUT);
+  TRACE_EVENT("loading", "URLLoader::loadAsynchronously",
+              perfetto::Flow::FromPointer(this));
   DCHECK(!context_->client());
 
   context_->set_client(client);

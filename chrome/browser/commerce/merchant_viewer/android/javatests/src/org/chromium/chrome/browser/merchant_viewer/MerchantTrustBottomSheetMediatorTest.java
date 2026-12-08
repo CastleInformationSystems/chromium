@@ -7,9 +7,7 @@ package org.chromium.chrome.browser.merchant_viewer;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -23,17 +21,19 @@ import android.graphics.drawable.Drawable;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.FeatureOverrides;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -41,8 +41,6 @@ import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper.FaviconImageCallback;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.embedder_support.delegate.WebContentsDelegateAndroid;
-import org.chromium.components.embedder_support.util.UrlUtilities;
-import org.chromium.components.embedder_support.util.UrlUtilitiesJni;
 import org.chromium.components.security_state.ConnectionSecurityLevel;
 import org.chromium.components.security_state.SecurityStateModel;
 import org.chromium.components.security_state.SecurityStateModelJni;
@@ -64,11 +62,10 @@ import org.chromium.url.GURL;
 @SuppressWarnings("DoNotMock") // Mocking GURL
 public class MerchantTrustBottomSheetMediatorTest {
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private MockWebContents mMockWebContents;
 
     @Mock private GURL mMockDestinationGurl;
-
-    @Mock UrlUtilities.Natives mUrlUtilitiesJniMock;
 
     @Mock private NavigationController mMockNavigationController;
 
@@ -88,8 +85,6 @@ public class MerchantTrustBottomSheetMediatorTest {
 
     @Mock SecurityStateModel.Natives mSecurityStateMocks;
 
-    @Mock private ObservableSupplier<Profile> mMockProfileSupplier;
-
     @Mock private Profile mMockProfile;
 
     @Mock private FaviconHelper mMockFaviconHelper;
@@ -103,14 +98,15 @@ public class MerchantTrustBottomSheetMediatorTest {
     @Captor private ArgumentCaptor<WebContentsObserver> mWebContentsObserverCaptor;
 
     private static final String DUMMY_SHEET_TITLE = "DUMMY_TITLE";
-    private static final String DUMMY_URL = "dummy://visible/url";
+    private static final String GOOGLE_URL = "https://www.google.com";
+    private static final String NON_GOOGLE_URL = "https://www.example.com";
+    private static final String DUMMY_URL = NON_GOOGLE_URL;
 
     private MerchantTrustBottomSheetMediator mMediator;
     private PropertyModel mToolbarModel;
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
         doReturn(mMockResources).when(mMockContext).getResources();
         doReturn(56)
                 .when(mMockResources)
@@ -120,14 +116,12 @@ public class MerchantTrustBottomSheetMediatorTest {
         doReturn(DUMMY_URL).when(mMockDestinationGurl).getSpec();
         doReturn(mMockDestinationGurl).when(mMockWebContents).getVisibleUrl();
         doReturn(mMockNavigationController).when(mMockWebContents).getNavigationController();
-        when(mUrlUtilitiesJniMock.isGoogleDomainUrl(anyString(), anyBoolean())).thenReturn(true);
-        when(mUrlUtilitiesJniMock.isGoogleSubDomainUrl(anyString())).thenReturn(true);
         when(mSecurityStateMocks.getSecurityLevelForWebContents(any(WebContents.class)))
                 .thenReturn(ConnectionSecurityLevel.SECURE);
         doReturn(true).when(mMockNavigationHandle).isInPrimaryMainFrame();
         doReturn(false).when(mMockNavigationHandle).isSameDocument();
         doReturn(mMockUrl).when(mMockNavigationHandle).getUrl();
-        doReturn(mMockProfile).when(mMockProfileSupplier).get();
+        doReturn(DUMMY_URL).when(mMockUrl).getSpec();
         doAnswer(
                         (Answer<Void>)
                                 invocation -> {
@@ -143,7 +137,6 @@ public class MerchantTrustBottomSheetMediatorTest {
                         anyInt(),
                         any(FaviconImageCallback.class));
 
-        UrlUtilitiesJni.setInstanceForTesting(mUrlUtilitiesJniMock);
         SecurityStateModelJni.setInstanceForTesting(mSecurityStateMocks);
 
         mMediator =
@@ -151,7 +144,7 @@ public class MerchantTrustBottomSheetMediatorTest {
                         mMockContext,
                         mMockWindowAndroid,
                         mMockMetrics,
-                        mMockProfileSupplier,
+                        ObservableSuppliers.createNonNull(mMockProfile),
                         mMockFaviconHelper);
         mMediator.setWebContentsForTesting(mMockWebContents);
         mMediator.setFaviconDrawableForTesting(mMockDrawable);
@@ -175,6 +168,7 @@ public class MerchantTrustBottomSheetMediatorTest {
 
     @Test
     public void testNavigateToUrl() {
+        doReturn(GOOGLE_URL).when(mMockDestinationGurl).getSpec();
         mMediator.navigateToUrl(mMockDestinationGurl, DUMMY_SHEET_TITLE);
         verify(mMockNavigationController, times(1)).loadUrl(any(LoadUrlParams.class));
         assertEquals(DUMMY_SHEET_TITLE, mToolbarModel.get(BottomSheetToolbarProperties.TITLE));
@@ -182,8 +176,7 @@ public class MerchantTrustBottomSheetMediatorTest {
 
     @Test(expected = java.lang.AssertionError.class)
     public void testNavigateToNonGoogleUrl() {
-        doReturn(false).when(mUrlUtilitiesJniMock).isGoogleDomainUrl(anyString(), anyBoolean());
-        doReturn(false).when(mUrlUtilitiesJniMock).isGoogleSubDomainUrl(anyString());
+        doReturn(NON_GOOGLE_URL).when(mMockDestinationGurl).getSpec();
         mMediator.navigateToUrl(mMockDestinationGurl, DUMMY_SHEET_TITLE);
     }
 
@@ -237,9 +230,6 @@ public class MerchantTrustBottomSheetMediatorTest {
 
     @Test
     public void testWebContentsObserverDidStartNavigation() {
-        doReturn(false).when(mUrlUtilitiesJniMock).isGoogleDomainUrl(anyString(), anyBoolean());
-        doReturn(false).when(mUrlUtilitiesJniMock).isGoogleSubDomainUrl(anyString());
-
         assertNull(mToolbarModel.get(BottomSheetToolbarProperties.FAVICON_ICON_DRAWABLE));
 
         mWebContentsObserverCaptor

@@ -75,6 +75,7 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
 @property(nonatomic, copy) NSString* buttonText;
 @property(nonatomic, strong) UIImage* faviconImage;
 @property(nonatomic, strong) UIImage* iconImage;
+@property(nonatomic, strong) UIView* customView;
 @property(nonatomic, assign) BOOL presentsModal;
 @property(nonatomic, copy) NSString* titleText;
 @property(nonatomic, copy) NSString* subtitleText;
@@ -113,10 +114,12 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
 // YES if the banner on screen time metric has already been recorded for this
 // banner.
 @property(nonatomic, assign) BOOL bannerOnScreenTimeWasRecorded;
-
 @end
 
-@implementation InfobarBannerViewController
+@implementation InfobarBannerViewController {
+  // Whether the infobar button was already pressed.
+  BOOL _bannerInfobarButtonWasPressed;
+}
 // Synthesized from InfobarBannerInteractable.
 @synthesize interactionDelegate = _interactionDelegate;
 
@@ -164,6 +167,9 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
   if (self.iconImage) {
     iconContainerView = [self configureIconImageContainer];
   }
+  if (self.customView) {
+    iconContainerView = [self configureCustomViewContainer];
+  }
 
   // Labels setup.
   self.titleLabel = [[UILabel alloc] init];
@@ -192,6 +198,7 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
 
   UIStackView* labelsStackView = [[UIStackView alloc]
       initWithArrangedSubviews:@[ self.titleLabel, self.subTitleLabel ]];
+  labelsStackView.insetsLayoutMarginsFromSafeArea = NO;
   labelsStackView.axis = UILayoutConstraintAxisVertical;
   labelsStackView.layoutMarginsRelativeArrangement = YES;
   labelsStackView.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(
@@ -335,19 +342,17 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
       kLongPressTimeDuration.InSecondsF();
   [self.view addGestureRecognizer:longPressGestureRecognizer];
 
-  if (@available(iOS 17, *)) {
-    NSArray<UITrait>* traits = TraitCollectionSetForTraits(@[
-      UITraitUserInterfaceIdiom.class, UITraitUserInterfaceStyle.class,
-      UITraitDisplayGamut.class, UITraitAccessibilityContrast.class,
-      UITraitUserInterfaceLevel.class
-    ]);
-    __weak __typeof(self) weakSelf = self;
-    UITraitChangeHandler handler = ^(id<UITraitEnvironment> traitEnvironment,
-                                     UITraitCollection* previousCollection) {
-      [weakSelf updateShadowColorOnTraitChange:previousCollection];
-    };
-    [self registerForTraitChanges:traits withHandler:handler];
-  }
+  NSArray<UITrait>* traits = @[
+    UITraitUserInterfaceIdiom.class, UITraitUserInterfaceStyle.class,
+    UITraitDisplayGamut.class, UITraitAccessibilityContrast.class,
+    UITraitUserInterfaceLevel.class
+  ];
+  __weak __typeof(self) weakSelf = self;
+  UITraitChangeHandler handler = ^(id<UITraitEnvironment> traitEnvironment,
+                                   UITraitCollection* previousCollection) {
+    [weakSelf updateShadowColorOnTraitChange:previousCollection];
+  };
+  [self registerForTraitChanges:traits withHandler:handler];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -359,7 +364,7 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
 - (void)viewWillDisappear:(BOOL)animated {
   [super viewWillDisappear:animated];
   // Call recordBannerOnScreenTime on viewWillDisappear since viewDidDisappear
-  // is called after the dismissal animation has occured.
+  // is called after the dismissal animation has occurred.
   [self recordBannerOnScreenTime];
 }
 
@@ -373,18 +378,6 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
   }
   [super viewDidDisappear:animated];
 }
-
-#if !defined(__IPHONE_17_0) || __IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_17_0
-// This is triggered when dark mode changes while the banner is already
-// presented.
-- (void)traitCollectionDidChange:(UITraitCollection*)previousTraitCollection {
-  [super traitCollectionDidChange:previousTraitCollection];
-  if (@available(iOS 17, *)) {
-    return;
-  }
-  [self updateShadowColorOnTraitChange:previousTraitCollection];
-}
-#endif
 
 #pragma mark - Public Methods
 
@@ -446,6 +439,7 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
 // Configures and returns the UIView that contains the `faviconImage`.
 - (UIView*)configureFaviconImageContainer {
   DCHECK(!self.iconImage);
+  DCHECK(!self.customView);
 
   UIView* faviconContainerView = [[UIView alloc] init];
   faviconContainerView.layer.shadowColor = [UIColor blackColor].CGColor;
@@ -487,6 +481,7 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
 // Configures and returns the UIView that contains the `iconImage`.
 - (UIView*)configureIconImageContainer {
   DCHECK(!self.faviconImage);
+  DCHECK(!self.customView);
 
   // If the icon image requires a background tint, ignore the original color
   // information and draw the image as a template image.
@@ -532,7 +527,32 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
   return iconContainerView;
 }
 
+// Configures and returns the UIView that contains the `customView`.
+- (UIView*)configureCustomViewContainer {
+  DCHECK(!self.faviconImage);
+  DCHECK(!self.iconImage);
+
+  _customView.translatesAutoresizingMaskIntoConstraints = NO;
+  _customView.tintColor = self.iconImageTintColor;
+
+  UIView* customContainerView = [[UIView alloc] init];
+  [customContainerView addSubview:_customView];
+  customContainerView.translatesAutoresizingMaskIntoConstraints = NO;
+
+  [NSLayoutConstraint activateConstraints:@[
+    [_customView.widthAnchor constraintEqualToConstant:kInfobarBannerIconSize],
+  ]];
+  AddSameCenterConstraints(customContainerView, _customView);
+
+  return customContainerView;
+}
+
 - (void)bannerInfobarButtonWasPressed:(UIButton*)sender {
+  if (_bannerInfobarButtonWasPressed) {
+    // Avoids a double tap.
+    return;
+  }
+  _bannerInfobarButtonWasPressed = YES;
   [self.interactionDelegate infobarBannerStartedInteraction];
   [self.metricsRecorder recordBannerEvent:MobileMessagesBannerEvent::Accepted];
   [self.delegate bannerInfobarButtonWasPressed:sender];
@@ -734,6 +754,8 @@ constexpr base::TimeDelta kLongPressTimeDuration = base::Milliseconds(400);
   [self.delegate dismissInfobarBannerForUserInteraction:YES];
   return NO;
 }
+
+#pragma mark - UIAccessibility
 
 - (NSString*)accessibilityLabel {
   if ([self.bannerAccessibilityLabel length]) {

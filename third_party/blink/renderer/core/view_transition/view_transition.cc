@@ -13,7 +13,10 @@
 #include "cc/trees/layer_tree_host.h"
 #include "cc/trees/paint_holding_reason.h"
 #include "components/viz/common/view_transition_element_resource_id.h"
+#include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
 #include "third_party/blink/public/platform/web_content_settings_client.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_sync_iterator_view_transition_type_set.h"
 #include "third_party/blink/renderer/core/css/css_rule.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
@@ -21,9 +24,11 @@
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/frame/browser_controls.h"
+#include "third_party/blink/renderer/core/frame/frame_console.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/layout/layout_box_model_object.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/layout/layout_view_transition_root.h"
@@ -43,14 +48,25 @@
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "v8-microtask-queue.h"
 
 namespace blink {
 
+// static
+int ViewTransition::next_id_ = 0;
+
 ViewTransition::ScopedPauseRendering::ScopedPauseRendering(
-    const Document& document) {
-  if (!document.GetFrame()->IsLocalRoot())
+    const Element& element,
+    bool has_document_scope) {
+  const Document& document = element.GetDocument();
+  if (!document.GetFrame() || !document.GetFrame()->IsLocalRoot()) {
     return;
+  }
+
+  if (!has_document_scope) {
+    return;
+  }
 
   auto& client = document.GetPage()->GetChromeClient();
   cc_paused_ = client.PauseRendering(*document.GetFrame());
@@ -95,6 +111,8 @@ const char* ViewTransition::StateToString(State state) {
       return "AnimateRequestPending";
     case State::kAnimating:
       return "Animating";
+    case State::kPendingDone:
+      return "PendingDone";
     case State::kFinished:
       return "Finished";
     case State::kAborted:
@@ -112,10 +130,11 @@ ViewTransition* ViewTransition::CreateFromScript(
     Element* element,
     V8ViewTransitionCallback* callback,
     const std::optional<Vector<String>>& types,
-    Delegate* delegate) {
+    Delegate* delegate,
+    ViewTransition* previously_active) {
   CHECK(element->GetExecutionContext());
-  return MakeGarbageCollected<ViewTransition>(PassKey(), element, callback,
-                                              types, delegate);
+  return MakeGarbageCollected<ViewTransition>(
+      PassKey(), element, callback, types, delegate, previously_active);
 }
 
 ViewTransition* ViewTransition::CreateSkipped(
@@ -128,27 +147,28 @@ ViewTransition::ViewTransition(PassKey,
                                Element* element,
                                V8ViewTransitionCallback* update_dom_callback,
                                const std::optional<Vector<String>>& types,
-                               Delegate* delegate)
+                               Delegate* delegate,
+                               ViewTransition* previously_active)
     : ExecutionContextLifecycleObserver(element->GetExecutionContext()),
       creation_type_(CreationType::kScript),
       document_(element->GetDocument()),
       scope_(element),
+      has_document_scope_(element->IsDocumentElement()),
       delegate_(delegate),
       style_tracker_(
-          MakeGarbageCollected<ViewTransitionStyleTracker>(*document_,
+          MakeGarbageCollected<ViewTransitionStyleTracker>(*element,
                                                            transition_token_)),
       script_delegate_(MakeGarbageCollected<DOMViewTransition>(
           *element->GetExecutionContext(),
           *this,
           update_dom_callback)) {
   InitTypes(types.value_or(Vector<String>()));
-  if (auto* originating_element = document_->documentElement()) {
-    originating_element->ActiveViewTransitionStateChanged();
-    if (types_ && !types_->IsEmpty()) {
-      originating_element->ActiveViewTransitionTypeStateChanged();
-    }
+  if (previously_active && previously_active->PendingDomCallback()) {
+    previously_active->blocking_ = this;
+    blocked_on_ = previously_active;
+  } else {
+    ProcessCurrentState();
   }
-  ProcessCurrentState();
 }
 
 ViewTransition::ViewTransition(PassKey,
@@ -158,6 +178,7 @@ ViewTransition::ViewTransition(PassKey,
       creation_type_(CreationType::kScript),
       document_(element->GetDocument()),
       scope_(element),
+      has_document_scope_(element->IsDocumentElement()),
       script_delegate_(MakeGarbageCollected<DOMViewTransition>(
           *element->GetExecutionContext(),
           *this,
@@ -187,6 +208,7 @@ ViewTransition::ViewTransition(PassKey,
       creation_type_(CreationType::kForSnapshot),
       document_(document),
       scope_(document->documentElement()),
+      has_document_scope_(true),
       delegate_(delegate),
       transition_token_(transition_token),
       style_tracker_(
@@ -219,6 +241,7 @@ ViewTransition::ViewTransition(PassKey,
       creation_type_(CreationType::kFromSnapshot),
       document_(document),
       scope_(document->documentElement()),
+      has_document_scope_(true),
       delegate_(delegate),
       transition_token_(transition_state.transition_token),
       style_tracker_(MakeGarbageCollected<ViewTransitionStyleTracker>(
@@ -240,17 +263,6 @@ void ViewTransition::SkipTransition(PromiseResponse response) {
   if (IsTerminalState(state_))
     return;
 
-  // TODO(khushalsagar): Figure out the promise handling when this is on the
-  // old Document for a cross-document navigation.
-
-  // Cleanup logic which is tied to ViewTransition objects created using the
-  // script API. script_delegate_ is cleared when the Document is being torn
-  // down and script specific callbacks don't need to be dispatched in that
-  // case.
-  if (script_delegate_) {
-    script_delegate_->DidSkipTransition(response);
-  }
-
   // If we already started processing the transition (i.e. we're beyond capture
   // tag discovery), then send a release directive. We don't do this, if we're
   // capturing this for a snapshot. The only way that transition is skipped is
@@ -259,7 +271,9 @@ void ViewTransition::SkipTransition(PromiseResponse response) {
           static_cast<int>(State::kCaptureTagDiscovery) &&
       creation_type_ != CreationType::kForSnapshot) {
     delegate_->AddPendingRequest(ViewTransitionRequest::CreateRelease(
-        transition_token_, MaybeCrossFrameSink()));
+        transition_token_, MaybeCrossFrameSink(),
+        base::FeatureList::IsEnabled(
+            features::kDelayLayerTreeViewDeletionOnLocalSwap)));
   }
 
   // We always need to call the transition state callback (mojo seems to require
@@ -281,6 +295,17 @@ void ViewTransition::SkipTransition(PromiseResponse response) {
     delegate_->OnTransitionFinished(this);
   }
 
+  // TODO(khushalsagar): Figure out the promise handling when this is on the
+  // old Document for a cross-document navigation.
+
+  // Cleanup logic which is tied to ViewTransition objects created using the
+  // script API. script_delegate_ is cleared when the Document is being torn
+  // down and script specific callbacks don't need to be dispatched in that
+  // case.
+  if (script_delegate_) {
+    script_delegate_->DidSkipTransition(response);
+  }
+
   // This should be the last call in this function to avoid erroneously checking
   // the `state_` against the wrong state.
   AdvanceTo(State::kAborted);
@@ -291,8 +316,17 @@ void ViewTransition::SkipTransitionSoon() {
 }
 
 bool ViewTransition::AdvanceTo(State state) {
+  CHECK(!blocked_on_ || state == State::kAborted)
+      << "Blocked on DOM callback for skipped transition. Attempted to advance "
+      << "from " << StateToString(state_) << " to " << StateToString(state);
   DCHECK(CanAdvanceTo(state)) << "Current state " << static_cast<int>(state_)
                               << " new state " << static_cast<int>(state);
+
+  if (state == State::kCapturing || state_ == State::kCapturing) {
+    DCHECK(style_tracker_);
+    style_tracker_->InvalidateBackdropFilterCompositingProperties();
+  }
+
   bool was_initial = state_ == State::kInitial;
   state_ = state;
   if (!was_initial && IsTerminalState(state_)) {
@@ -303,6 +337,7 @@ bool ViewTransition::AdvanceTo(State state) {
       }
     }
   }
+
   // If we need to run in a lifecycle, but we're not in one, then make sure to
   // schedule an animation in case we wouldn't get one naturally.
   if (StateRunsInViewTransitionStepsDuringMainFrame(state_) !=
@@ -357,6 +392,8 @@ bool ViewTransition::CanAdvanceTo(State state) const {
     case State::kAnimateRequestPending:
       return state == State::kAnimating || state == State::kAborted;
     case State::kAnimating:
+      return state == State::kPendingDone || state == State::kAborted;
+    case State::kPendingDone:
       return state == State::kFinished || state == State::kAborted;
     case State::kAborted:
       // We allow aborted to move to timed out state, so that time out can call
@@ -388,6 +425,8 @@ bool ViewTransition::StateRunsInViewTransitionStepsDuringMainFrame(
       return false;
     case State::kAnimating:
       return true;
+    case State::kPendingDone:
+      return !RuntimeEnabledFeatures::ViewTransitionAsyncFinishedEnabled();
     case State::kFinished:
     case State::kAborted:
     case State::kTimedOut:
@@ -401,7 +440,9 @@ bool ViewTransition::StateRunsInViewTransitionStepsDuringMainFrame(
 bool ViewTransition::WaitsForNotification(State state) {
   return state == State::kCapturing || state == State::kDOMCallbackRunning ||
          state == State::kWaitForRenderBlock ||
-         state == State::kTransitionStateCallbackDispatched;
+         state == State::kTransitionStateCallbackDispatched ||
+         (RuntimeEnabledFeatures::ViewTransitionAsyncFinishedEnabled() &&
+          state == State::kPendingDone);
 }
 
 // static
@@ -411,6 +452,9 @@ bool ViewTransition::IsTerminalState(State state) {
 }
 
 void ViewTransition::ProcessCurrentState() {
+  CHECK(!blocked_on_ || state_ == State::kAborted)
+      << "ProcessingCurrentState blocked on DOM callback for skipped "
+      << "transition while state is " << StateToString(state_);
   bool process_next_state = true;
   while (process_next_state) {
     DCHECK_EQ(in_main_lifecycle_update_,
@@ -438,6 +482,12 @@ void ViewTransition::ProcessCurrentState() {
         DCHECK(in_main_lifecycle_update_);
         DCHECK_GE(document_->Lifecycle().GetState(),
                   DocumentLifecycle::kCompositingInputsClean);
+
+        if (UnsupportedCapture()) {
+          SkipTransition(PromiseResponse::kRejectInvalidState);
+          break;
+        }
+
         style_tracker_->AddTransitionElementsFromCSS();
         process_next_state = AdvanceTo(State::kCaptureRequestPending);
         DCHECK(process_next_state);
@@ -450,10 +500,8 @@ void ViewTransition::ProcessCurrentState() {
         // performing the capture.
         bool snap_browser_controls =
             document_->GetFrame()->IsOutermostMainFrame() &&
-            (!RuntimeEnabledFeatures::
-                 ViewTransitionDisableSnapBrowserControlsOnHiddenEnabled() ||
-             document_->GetPage()->GetBrowserControls().PermittedState() !=
-                 cc::BrowserControlsState::kHidden) &&
+            document_->GetPage()->GetBrowserControls().PermittedState() !=
+                cc::BrowserControlsState::kHidden &&
             creation_type_ == CreationType::kForSnapshot;
         if (!style_tracker_->Capture(snap_browser_controls)) {
           SkipTransition(PromiseResponse::kRejectInvalidState);
@@ -465,7 +513,9 @@ void ViewTransition::ProcessCurrentState() {
             style_tracker_->TakeCaptureResourceIds(),
             ConvertToBaseOnceCallback(
                 CrossThreadBindOnce(&ViewTransition::NotifyCaptureFinished,
-                                    MakeUnwrappingCrossThreadHandle(this)))));
+                                    MakeUnwrappingCrossThreadWeakHandle(this))),
+            base::FeatureList::IsEnabled(
+                features::kDelayLayerTreeViewDeletionOnLocalSwap)));
 
         if (document_->GetFrame()->IsLocalRoot()) {
           // We need to ensure commits aren't deferred since we rely on commits
@@ -488,7 +538,6 @@ void ViewTransition::ProcessCurrentState() {
 
       case State::kCaptured: {
         style_tracker_->CaptureResolved();
-
         if (creation_type_ == CreationType::kForSnapshot) {
           DCHECK(transition_state_callback_);
           ViewTransitionState view_transition_state =
@@ -576,14 +625,23 @@ void ViewTransition::ProcessCurrentState() {
         break;
 
       case State::kAnimateRequestPending:
-        if (!style_tracker_->Start()) {
+        if (UnsupportedCapture() || !style_tracker_->Start()) {
           SkipTransition(PromiseResponse::kRejectInvalidState);
           break;
         }
 
+        if (RuntimeEnabledFeatures::
+                ViewTransitionUpdateLifecycleBeforeReadyEnabled()) {
+          document_->View()->UpdateAllLifecyclePhasesExceptPaint(
+              DocumentUpdateReason::kViewTransition);
+          style_tracker_->RunPostPrePaintSteps();
+        }
+
         delegate_->AddPendingRequest(
             ViewTransitionRequest::CreateAnimateRenderer(
-                transition_token_, MaybeCrossFrameSink()));
+                transition_token_, MaybeCrossFrameSink(),
+                base::FeatureList::IsEnabled(
+                    features::kDelayLayerTreeViewDeletionOnLocalSwap)));
         process_next_state = AdvanceTo(State::kAnimating);
         DCHECK(!process_next_state);
 
@@ -603,24 +661,46 @@ void ViewTransition::ProcessCurrentState() {
           break;
         }
 
-        if (style_tracker_->HasActiveAnimations())
+        if (style_tracker_->HasActiveAnimations() ||
+            wait_until_pending_promise_count_ > 0) {
           break;
+        }
 
+        // Post a task to run the next state (cleanup) outside of the current
+        // lifecycle update.
+        document_->GetTaskRunner(TaskType::kMiscPlatformAPI)
+            ->PostTask(FROM_HERE, BindOnce(&ViewTransition::ProcessCurrentState,
+                                           WrapWeakPersistent(this)));
+
+        // Advance to the pending state. This will stop processing for the
+        // current lifecycle update since WaitsForNotification(kPendingDone)
+        // is true.
+        process_next_state = AdvanceTo(State::kPendingDone);
+        DCHECK(RuntimeEnabledFeatures::ViewTransitionAsyncFinishedEnabled() ==
+               !process_next_state);
+        break;
+      }
+      case State::kPendingDone:
+        DCHECK(!RuntimeEnabledFeatures::ViewTransitionAsyncFinishedEnabled() ||
+               !in_main_lifecycle_update_);
         style_tracker_->StartFinished();
+
+        delegate_->AddPendingRequest(ViewTransitionRequest::CreateRelease(
+            transition_token_, MaybeCrossFrameSink(),
+            base::FeatureList::IsEnabled(
+                features::kDelayLayerTreeViewDeletionOnLocalSwap)));
+        delegate_->OnTransitionFinished(this);
+        LogIfDocumentElementChanged();
+
+        style_tracker_ = nullptr;
 
         CHECK_NE(creation_type_, CreationType::kForSnapshot);
         CHECK(script_delegate_);
         script_delegate_->DidFinishAnimating();
 
-        delegate_->AddPendingRequest(ViewTransitionRequest::CreateRelease(
-            transition_token_, MaybeCrossFrameSink()));
-        delegate_->OnTransitionFinished(this);
-
-        style_tracker_ = nullptr;
         process_next_state = AdvanceTo(State::kFinished);
-        DCHECK(!process_next_state);
+        DCHECK(IsTerminalState(state_));
         break;
-      }
       case State::kFinished:
       case State::kAborted:
       case State::kTimedOut:
@@ -630,6 +710,16 @@ void ViewTransition::ProcessCurrentState() {
   }
 }
 
+void ViewTransition::LogIfDocumentElementChanged() const {
+  if (!has_document_scope_ || !IsCreatedViaScriptAPI()) {
+    return;
+  }
+  if (scope_ && scope_->IsDocumentElement()) {
+    return;
+  }
+  UseCounter::Count(*document_, WebFeature::kViewTransitionChangeRootElement);
+}
+
 ViewTransitionTypeSet* ViewTransition::Types() {
   CHECK(types_);
   return types_;
@@ -637,6 +727,16 @@ ViewTransitionTypeSet* ViewTransition::Types() {
 
 void ViewTransition::InitTypes(const Vector<String>& types) {
   types_ = MakeGarbageCollected<ViewTransitionTypeSet>(this, types);
+  // Although ViewTransitionTypeSet can invalidate its own style, there are
+  // checks that it is in a current view transition. Because InitTypes is
+  // called during ctor, the supplement does not yet know that this will become
+  // a current view transition, so we need to invalidate explicitly.
+  if (auto* originating_element = Scope()) {
+    originating_element->ActiveViewTransitionStateChanged();
+    if (!types_->IsEmpty()) {
+      originating_element->ActiveViewTransitionTypeStateChanged();
+    }
+  }
 }
 
 void ViewTransition::Trace(Visitor* visitor) const {
@@ -645,6 +745,8 @@ void ViewTransition::Trace(Visitor* visitor) const {
   visitor->Trace(style_tracker_);
   visitor->Trace(script_delegate_);
   visitor->Trace(types_);
+  visitor->Trace(blocked_on_);
+  visitor->Trace(blocking_);
 
   ExecutionContextLifecycleObserver::Trace(visitor);
 }
@@ -694,12 +796,24 @@ void ViewTransition::ContextDestroyed() {
 void ViewTransition::NotifyCaptureFinished(
     const std::unordered_map<viz::ViewTransitionElementResourceId, gfx::RectF>&
         capture_rects) {
+  if (state_ == State::kCapturing) {
+    style_tracker_->SetCaptureRectsFromCompositor(capture_rects);
+  } else {
+    DCHECK(IsTerminalState(state_));
+  }
+
+  // Inform the delegate that the transition has been captured. Once all
+  // flight transitions have been captured, processing the next step will resume
+  // in creation order ensure deterministic behavior with DOM callbacks. The
+  // onus is on the developer in the case of asynchronous callbacks.
+  delegate_->OnTransitionCaptured(this);
+}
+
+void ViewTransition::OnCapturePhaseComplete() {
   if (state_ != State::kCapturing) {
     DCHECK(IsTerminalState(state_));
     return;
   }
-
-  style_tracker_->SetCaptureRectsFromCompositor(capture_rects);
   bool process_next_state = AdvanceTo(State::kCaptured);
   DCHECK(process_next_state);
   ProcessCurrentState();
@@ -724,12 +838,17 @@ void ViewTransition::NotifyDOMCallbackFinished(bool success) {
 
 bool ViewTransition::NeedsViewTransitionEffectNode(
     const LayoutObject& object) const {
-  // Layout view always needs an effect node, even if root itself is not
-  // transitioning. The reason for this is that we want the root to have an
-  // effect which can be hoisted up be the sibling of the layout view. This
-  // simplifies calling code to have a consistent stacking context structure.
-  if (IsA<LayoutView>(object))
+  // The scope always needs an effect node, even if the scope element is not a
+  // participant in the transition. The reason for this is so that we can place
+  // the effect node for the ::view-transition pseudo-element as a sibling of
+  // the scope's effect. For a document transition, the scope's effect node is
+  // associated with the LayoutView rather than the document element.
+  if (IsA<LayoutView>(object)) {
+    return has_document_scope_ && !IsTerminalState(state_);
+  }
+  if (!has_document_scope_ && object == scope_->GetLayoutObject()) {
     return !IsTerminalState(state_);
+  }
 
   // Otherwise check if the layout object has a transition element.
   auto* element = DynamicTo<Element>(object.GetNode());
@@ -788,8 +907,8 @@ viz::ViewTransitionElementResourceId ViewTransition::GetSnapshotId(
 }
 
 const scoped_refptr<cc::ViewTransitionContentLayer>&
-ViewTransition::GetSubframeSnapshotLayer() const {
-  return style_tracker_->GetSubframeSnapshotLayer();
+ViewTransition::GetScopeSnapshotLayer() const {
+  return style_tracker_->GetScopeSnapshotLayer();
 }
 
 PaintPropertyChangeType ViewTransition::UpdateCaptureClip(
@@ -817,6 +936,11 @@ void ViewTransition::RunViewTransitionStepsOutsideMainFrame() {
          DocumentLifecycle::kPrePaintClean);
   DCHECK(!in_main_lifecycle_update_);
 
+  if (blocked_on_) {
+    // Waiting on a skipped transition to start running its DOM callback.
+    return;
+  }
+
   if (pending_skip_view_transitions_ ||
       (state_ == State::kAnimating && style_tracker_ &&
        !style_tracker_->RunPostPrePaintSteps())) {
@@ -830,6 +954,11 @@ void ViewTransition::RunViewTransitionStepsDuringMainFrame() {
   DCHECK_GE(document_->Lifecycle().GetState(),
             DocumentLifecycle::kPrePaintClean);
   DCHECK(!in_main_lifecycle_update_);
+
+  if (blocked_on_) {
+    // Waiting on a skipped transition to start running its DOM callback.
+    return;
+  }
 
   base::AutoReset<bool> scope(&in_main_lifecycle_update_, true);
   if (StateRunsInViewTransitionStepsDuringMainFrame(state_))
@@ -888,22 +1017,28 @@ gfx::Vector2d ViewTransition::GetFrameToSnapshotRootOffset() const {
   return style_tracker_->GetFrameToSnapshotRootOffset();
 }
 
+bool ViewTransition::HasActiveAnimations() const {
+  return (state_ == State::kAnimating) && style_tracker_ &&
+         style_tracker_->HasActiveAnimations();
+}
+
 void ViewTransition::PauseRendering() {
   DCHECK(!rendering_paused_scope_);
 
   if (!document_->GetPage() || !document_->View())
     return;
 
-  rendering_paused_scope_.emplace(*document_);
+  rendering_paused_scope_.emplace(*scope_, has_document_scope_);
   document_->GetPage()->GetChromeClient().UnregisterFromCommitObservation(this);
 
-  if (rendering_paused_scope_->ShouldThrottleRendering() && document_->View()) {
+  if (has_document_scope_ &&
+      rendering_paused_scope_->ShouldThrottleRendering() && document_->View()) {
     document_->View()->SetThrottledForViewTransition(true);
-    style_tracker_->DidThrottleLocalSubframeRendering();
   }
+  style_tracker_->PauseRendering();
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("blink", "ViewTransition::PauseRendering",
-                                    this);
+  TRACE_EVENT_BEGIN("blink", "ViewTransition::PauseRendering",
+                    perfetto::Track::FromPointer(this));
   static const base::TimeDelta timeout_delay =
       RuntimeEnabledFeatures::
               ViewTransitionLongCallbackTimeoutForTestingEnabled()
@@ -911,8 +1046,8 @@ void ViewTransition::PauseRendering() {
           : base::Seconds(4);
   document_->GetTaskRunner(TaskType::kInternalFrameLifecycleControl)
       ->PostDelayedTask(FROM_HERE,
-                        WTF::BindOnce(&ViewTransition::OnRenderingPausedTimeout,
-                                      WrapWeakPersistent(this)),
+                        BindOnce(&ViewTransition::OnRenderingPausedTimeout,
+                                 WrapWeakPersistent(this)),
                         timeout_delay);
 }
 
@@ -925,12 +1060,62 @@ void ViewTransition::OnRenderingPausedTimeout() {
   AdvanceTo(State::kTimedOut);
 }
 
+bool ViewTransition::UnsupportedCapture() {
+  if (scope_ && scope_ != scope_->GetDocument().documentElement() &&
+      scope_->GetComputedStyle()) {
+    // TODO(crbug.com/429763389): image masks are not currently supported on the
+    // scoped element. This restriction may be resolved by making the
+    // view-transition's layout object a sibling of the scoped element's
+    // layout object.For now, skip the transition.
+    const ComputedStyle* style = scope_->GetComputedStyle();
+    if (style->HasMask()) {
+      LogMessageToConsole(
+          "Scoped view-transitions do not currently support mask-image.");
+      return true;
+    }
+    // TODO(crbug.com/434891109): Various inline display types are not supported
+    // for scoped view transitions. The display type inline-block is an
+    // exception since having block characteristics in addition to inline.
+    // Depending on spec resolution, we may need to revisit the handling of
+    // inline elements.
+    if (style->IsDisplayInlineType() && !style->IsDisplayBlockContainer()) {
+      LogMessageToConsole(
+          "Scoped view-transitions do not currently support inline display "
+          "types.");
+      return true;
+    }
+
+    // TODO(crbug.com/436804019): These elements do not create a layout box.
+    if (style->InlinifiesChildren()) {
+      LogMessageToConsole(
+          "Scoped view-transitions do not currently support elements that "
+          "inline their children.");
+    }
+  }
+
+  return false;
+}
+
+void ViewTransition::LogMessageToConsole(const String& message) {
+  if (!scope_) {
+    return;
+  }
+
+  LocalFrame* frame = scope_->GetDocument().GetFrame();
+  if (!frame) {
+    return;
+  }
+
+  frame->Console().AddMessage(MakeGarbageCollected<ConsoleMessage>(
+      ConsoleMessage::Source::kRendering, ConsoleMessage::Level::kWarning,
+      message));
+}
+
 void ViewTransition::ResumeRendering() {
   if (!rendering_paused_scope_)
     return;
 
-  TRACE_EVENT_NESTABLE_ASYNC_END0("blink", "ViewTransition::PauseRendering",
-                                  this);
+  TRACE_EVENT_END("blink", perfetto::Track::FromPointer(this));
   if (rendering_paused_scope_->ShouldThrottleRendering() && document_->View()) {
     document_->View()->SetThrottledForViewTransition(false);
   }
@@ -939,6 +1124,7 @@ void ViewTransition::ResumeRendering() {
 
 void ViewTransition::ActivateFromSnapshot() {
   CHECK(IsForNavigationOnNewDocument());
+  TRACE_EVENT0("blink", "ViewTransition::ActivateFromSnapshot");
 
   if (state_ != State::kWaitForRenderBlock)
     return;
@@ -950,9 +1136,7 @@ void ViewTransition::ActivateFromSnapshot() {
   // rendering steps (rAF, style/layout etc) as in the cross-document case
   // activating the view-transition is not called from inside a script. See
   // https://github.com/whatwg/html/pull/10284
-  v8::MicrotasksScope microtasks_scope(
-      window->GetIsolate(), ToMicrotaskQueue(window),
-      v8::MicrotasksScope::Type::kRunMicrotasks);
+  V8RunMicrotasksScope microtasks_scope(window);
 
   // This function implies that rendering has started. If we were waiting
   // for render-blocking resources to be loaded, they must have been fetched (or
@@ -983,6 +1167,63 @@ bool ViewTransition::MaybeCrossFrameSink() const {
 bool ViewTransition::IsGeneratingPseudo(
     const ViewTransitionPseudoElementBase& pseudo_element) const {
   return pseudo_element.IsBoundTo(style_tracker_.Get());
+}
+
+void ViewTransition::NotifySkippedTransitionDOMCallbackScheduled() {
+  pending_dom_callback_ = true;
+  if (delegate_) {
+    delegate_->OnSkipTransitionWithPendingCallback(this);
+  }
+}
+
+void ViewTransition::NotifyInvokeDOMChangeCallback() {
+  pending_dom_callback_ = false;
+  if (delegate_) {
+    delegate_->OnSkippedTransitionDOMCallback(this);
+  }
+  if (blocking_) {
+    blocking_->blocked_on_ = nullptr;
+    blocking_->ProcessCurrentState();
+    blocking_ = nullptr;
+  }
+}
+
+bool ViewTransition::PendingDomCallback() {
+  return pending_dom_callback_;
+}
+
+void ViewTransition::WillEnterGetComputedStyleScope() {
+  if (style_tracker_) {
+    style_tracker_->WillEnterGetComputedStyleScope();
+  }
+}
+void ViewTransition::WillExitGetComputedStyleScope() {
+  if (style_tracker_) {
+    style_tracker_->WillExitGetComputedStyleScope();
+  }
+}
+
+void ViewTransition::InvalidateInternalPseudoStyle() {
+  if (style_tracker_) {
+    style_tracker_->InvalidateInternalPseudoStyle();
+  }
+}
+
+void ViewTransition::IncrementWaitUntilPromises() {
+  ++wait_until_pending_promise_count_;
+}
+
+void ViewTransition::DecrementWaitUntilPromises() {
+  CHECK_GT(wait_until_pending_promise_count_, 0);
+  // If we reach 0, then schedule an animation so that we process the animation.
+  if (--wait_until_pending_promise_count_ == 0) {
+    // Since this call happens via some promise resolution, it could be the case
+    // that we're in a tear-down or some other state where we don't have a View
+    // anymore.
+    if (document_ && document_->View()) {
+      document_->View()->ScheduleAnimation();
+    }
+  }
 }
 
 }  // namespace blink

@@ -54,16 +54,17 @@ function generateSuggestions(): Suggestion[] {
   ];
 }
 
-export interface HistoryEmbeddingsFilterChips {
+export interface HistoryEmbeddingsFilterChipsElement {
   $: {
     showByGroupSelectMenu: HTMLSelectElement,
   };
 }
 
-const HistoryEmbeddingsFilterChipsElementBase = I18nMixinLit(CrLitElement);
+const HistoryEmbeddingsFilterChipsElementElementBase =
+    I18nMixinLit(CrLitElement);
 
-export class HistoryEmbeddingsFilterChips extends
-    HistoryEmbeddingsFilterChipsElementBase {
+export class HistoryEmbeddingsFilterChipsElement extends
+    HistoryEmbeddingsFilterChipsElementElementBase {
   static get is() {
     return 'cr-history-embeddings-filter-chips';
   }
@@ -98,11 +99,11 @@ export class HistoryEmbeddingsFilterChips extends
     };
   }
 
-  enableShowResultsByGroupOption: boolean = false;
-  selectedSuggestion?: Suggestion;
-  showResultsByGroup: boolean = false;
-  protected suggestions_: Suggestion[] = generateSuggestions();
-  timeRangeStart?: Date;
+  accessor enableShowResultsByGroupOption: boolean = false;
+  accessor selectedSuggestion: Suggestion|undefined;
+  accessor showResultsByGroup: boolean = false;
+  protected accessor suggestions_: Suggestion[] = generateSuggestions();
+  accessor timeRangeStart: Date|undefined;
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
@@ -116,7 +117,7 @@ export class HistoryEmbeddingsFilterChips extends
     return this.selectedSuggestion === suggestion;
   }
 
-  protected onShowByGroupSelectMenuChanged_() {
+  protected onShowByGroupSelectMenuChange_() {
     this.showResultsByGroup = this.$.showByGroupSelectMenu.value === 'true';
   }
 
@@ -146,11 +147,12 @@ export class HistoryEmbeddingsFilterChips extends
 
 declare global {
   interface HTMLElementTagNameMap {
-    'cr-history-embeddings-filter-chips': HistoryEmbeddingsFilterChips;
+    'cr-history-embeddings-filter-chips': HistoryEmbeddingsFilterChipsElement;
   }
 }
 
-export type FilterChipsElement = HistoryEmbeddingsFilterChips;
+export type FilterChipsElement = HistoryEmbeddingsFilterChipsElement;
 
 customElements.define(
-    HistoryEmbeddingsFilterChips.is, HistoryEmbeddingsFilterChips);
+    HistoryEmbeddingsFilterChipsElement.is,
+    HistoryEmbeddingsFilterChipsElement);

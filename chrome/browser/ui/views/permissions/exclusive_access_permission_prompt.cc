@@ -17,12 +17,15 @@ ExclusiveAccessPermissionPrompt::ExclusiveAccessPermissionPrompt(
     : PermissionPromptDesktop(browser, web_contents, delegate),
       delegate_(delegate) {
   if (ShowPrompt()) {
-    LocationBarView* lbv = GetLocationBarView();
+    LocationBar* lb = GetLocationBar();
 
     // Before showing a chip make sure the LocationBar is in a valid state. That
-    // fixes a bug when a chip overlays the padlock icon.
-    lbv->InvalidateLayout();
-    lbv->GetChipController()->ShowPermissionChip(delegate->GetWeakPtr());
+    // fixes a bug when a chip overlays the padlock icon. The LocationBarView
+    // may be null for non-BrowserView windows (e.g., WebUIBrowserWindow).
+    if (lb) {
+      lb->InvalidateLayout();
+      lb->GetChipController()->ShowPermissionChip(delegate->GetWeakPtr());
+    }
   }
 }
 
@@ -36,7 +39,7 @@ ExclusiveAccessPermissionPrompt::GetPromptDisposition() const {
 }
 
 void ExclusiveAccessPermissionPrompt::DismissScrim() {
-  delegate_->Dismiss();
+  delegate_->Dismiss(/*prompt_options=*/std::monostate());
 }
 
 base::WeakPtr<permissions::PermissionPrompt::Delegate>
@@ -55,6 +58,7 @@ bool ExclusiveAccessPermissionPrompt::ShowPrompt() {
       new ExclusiveAccessPermissionPromptView(browser(),
                                               GetPermissionPromptDelegate());
   prompt_view_tracker_.SetView(prompt_view);
+  scoped_ignore_input_events_ = web_contents()->IgnoreInputEvents(std::nullopt);
   content_scrim_widget_ =
       EmbeddedPermissionPromptContentScrimView::CreateScrimWidget(
           weak_factory_.GetWeakPtr(),
@@ -84,5 +88,6 @@ void ExclusiveAccessPermissionPrompt::ClosePrompt() {
 
   if (content_scrim_widget_) {
     content_scrim_widget_->Close();
+    scoped_ignore_input_events_.reset();
   }
 }

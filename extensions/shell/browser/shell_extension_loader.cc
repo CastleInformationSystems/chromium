@@ -6,21 +6,23 @@
 
 #include "apps/launcher.h"
 #include "base/auto_reset.h"
+#include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/notimplemented.h"
 #include "base/task/sequenced_task_runner.h"
+#include "content/public/browser/browser_context.h"
 #include "extensions/browser/extension_file_task_runner.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/file_util.h"
 
 namespace extensions {
-
-using LoadErrorBehavior = ExtensionRegistrar::LoadErrorBehavior;
 
 namespace {
 
@@ -36,7 +38,7 @@ scoped_refptr<const Extension> LoadUnpacked(
   }
 
   int load_flags = Extension::FOLLOW_SYMLINKS_ANYWHERE;
-  std::string load_error;
+  std::u16string load_error;
   scoped_refptr<Extension> extension = file_util::LoadExtension(
       extension_dir, mojom::ManifestLocation::kCommandLine, load_flags,
       &load_error);
@@ -64,7 +66,10 @@ ShellExtensionLoader::ShellExtensionLoader(
     : browser_context_(browser_context),
       extension_registrar_(ExtensionRegistrar::Get(browser_context)),
       keep_alive_requester_(browser_context) {
-  extension_registrar_->SetDelegate(this);
+  extension_registrar_->Init(
+      this, /*extensions_enabled=*/true, base::CommandLine::ForCurrentProcess(),
+      browser_context_->GetPath().AppendASCII(kInstallDirectoryName),
+      browser_context_->GetPath().AppendASCII(kUnpackedInstallDirectoryName));
 }
 
 ShellExtensionLoader::~ShellExtensionLoader() = default;
@@ -93,8 +98,7 @@ void ShellExtensionLoader::ReloadExtension(ExtensionId extension_id) {
   // the reload so that the first step, disabling the extension, doesn't release
   // the last remaining keep-alive and shut down the application.
   keep_alive_requester_.StartTrackingReload(extension);
-  extension_registrar_->ReloadExtension(extension_id,
-                                        LoadErrorBehavior::kQuiet);
+  extension_registrar_->ReloadExtensionWithQuietFailure(extension_id);
   if (did_schedule_reload_)
     return;
 
@@ -121,10 +125,6 @@ void ShellExtensionLoader::FinishExtensionReload(
   keep_alive_requester_.StopTrackingReload(old_extension_id);
 }
 
-bool ShellExtensionLoader::CanAddExtension(const Extension* extension) {
-  return true;
-}
-
 void ShellExtensionLoader::PreAddExtension(const Extension* extension,
                                            const Extension* old_extension) {
   if (old_extension)
@@ -133,17 +133,12 @@ void ShellExtensionLoader::PreAddExtension(const Extension* extension,
   // The extension might be disabled if a previous reload attempt failed. In
   // that case, we want to remove that disable reason.
   ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(browser_context_);
-  if (extension_prefs->IsExtensionDisabled(extension->id()) &&
-      extension_prefs->HasDisableReason(extension->id(),
-                                        disable_reason::DISABLE_RELOAD)) {
-    extension_prefs->RemoveDisableReason(extension->id(),
-                                         disable_reason::DISABLE_RELOAD);
-    // Only re-enable the extension if there are no other disable reasons.
-    if (extension_prefs->GetDisableReasons(extension->id()).empty()) {
-      extension_prefs->SetExtensionEnabled(extension->id());
-    }
-  }
+  extension_prefs->RemoveDisableReason(extension->id(),
+                                       disable_reason::DISABLE_RELOAD);
 }
+
+void ShellExtensionLoader::OnAddNewOrUpdatedExtension(
+    const Extension* extension) {}
 
 void ShellExtensionLoader::PostActivateExtension(
     scoped_refptr<const Extension> extension) {}
@@ -158,13 +153,9 @@ void ShellExtensionLoader::PostUninstallExtension(
     scoped_refptr<const Extension> extension,
     base::OnceClosure done_callback) {}
 
-void ShellExtensionLoader::PostNotifyUninstallExtension(
-    scoped_refptr<const Extension> extension) {}
-
-void ShellExtensionLoader::LoadExtensionForReload(
+void ShellExtensionLoader::DoLoadExtensionForReload(
     const ExtensionId& extension_id,
-    const base::FilePath& path,
-    LoadErrorBehavior load_error_behavior) {
+    const base::FilePath& path) {
   CHECK(!path.empty());
 
   GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
@@ -174,11 +165,21 @@ void ShellExtensionLoader::LoadExtensionForReload(
   did_schedule_reload_ = true;
 }
 
+void ShellExtensionLoader::LoadExtensionForReload(
+    const ExtensionId& extension_id,
+    const base::FilePath& path) {
+  DoLoadExtensionForReload(extension_id, path);
+}
+
+void ShellExtensionLoader::LoadExtensionForReloadWithQuietFailure(
+    const ExtensionId& extension_id,
+    const base::FilePath& path) {
+  DoLoadExtensionForReload(extension_id, path);
+}
+
 void ShellExtensionLoader::ShowExtensionDisabledError(
     const Extension* extension,
     bool is_remote_install) {}
-
-void ShellExtensionLoader::FinishDelayedInstallationsIfAny() {}
 
 bool ShellExtensionLoader::CanEnableExtension(const Extension* extension) {
   return true;
@@ -189,11 +190,19 @@ bool ShellExtensionLoader::CanDisableExtension(const Extension* extension) {
   return false;
 }
 
-bool ShellExtensionLoader::ShouldBlockExtension(const Extension* extension) {
-  return false;
+void ShellExtensionLoader::GrantActivePermissions(const Extension* extension) {
+  NOTIMPLEMENTED();
 }
 
-void ShellExtensionLoader::GrantActivePermissions(const Extension* extension) {
+void ShellExtensionLoader::UpdateExternalExtensionAlert() {
+  NOTIMPLEMENTED();
+}
+
+void ShellExtensionLoader::OnExtensionInstalled(
+    const Extension* extension,
+    const syncer::StringOrdinal& page_ordinal,
+    int install_flags,
+    base::DictValue ruleset_install_prefs) {
   NOTIMPLEMENTED();
 }
 

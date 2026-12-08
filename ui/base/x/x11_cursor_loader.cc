@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "ui/base/x/x11_cursor_loader.h"
 
 #include <dlfcn.h>
@@ -75,10 +70,7 @@ class ScopedSetInsertion {
 };
 
 std::string GetEnv(const std::string& var) {
-  auto env = base::Environment::Create();
-  std::string value;
-  env->GetVar(var, &value);
-  return value;
+  return base::Environment::Create()->GetVar(var).value_or(std::string());
 }
 
 NO_SANITIZE("cfi-icall")
@@ -357,7 +349,7 @@ scoped_refptr<X11Cursor> XCursorLoader::CreateCursor(
 
   size_t size = bitmap.computeByteSize();
   std::vector<uint8_t> vec(size);
-  memcpy(vec.data(), bitmap.getPixels(), size);
+  UNSAFE_TODO(memcpy(vec.data(), bitmap.getPixels(), size));
   auto* connection = x11::Connection::Get();
   x11::PutImageRequest put_image_request{
       .format = x11::ImageFormat::ZPixmap,
@@ -618,8 +610,7 @@ std::vector<XCursorLoader::Image> ParseCursorFile(
         !end.IsValid() || end.ValueOrDie() > src.size()) {
       return false;
     }
-    dest = base::numerics::U32FromLittleEndian(
-        src.subspan(offset).first<sizeof(dest)>());
+    dest = base::U32FromLittleEndian(src.subspan(offset).first<sizeof(dest)>());
     offset += sizeof(dest);
     return true;
   };
@@ -682,7 +673,7 @@ std::vector<XCursorLoader::Image> ParseCursorFile(
         !ReadU32(chunk_header.version) ||  //
         chunk_header.type != entry.type ||
         chunk_header.subtype != entry.subtype) {
-      continue;
+      return {};
     }
 
     struct ImageHeader {
@@ -697,12 +688,12 @@ std::vector<XCursorLoader::Image> ParseCursorFile(
         !ReadU32(image.xhot) ||    //
         !ReadU32(image.yhot) ||    //
         !ReadU32(image.delay)) {
-      continue;
+      return {};
     }
     // Ignore unreasonably-sized cursors to prevent allocating too much
     // memory in the bitmap below.
     if (image.width > 8192u || image.height > 8192u) {
-      continue;
+      return {};
     }
     SkBitmap bitmap;
     bitmap.allocN32Pixels(image.width, image.height);
@@ -715,7 +706,7 @@ std::vector<XCursorLoader::Image> ParseCursorFile(
         UNSAFE_TODO(base::span(static_cast<uint8_t*>(bitmap.getPixels()),
                                bitmap.computeByteSize()));
     if (!ReadBytes(pixels)) {
-      continue;
+      return {};
     }
     images.push_back(XCursorLoader::Image{bitmap,
                                           gfx::Point(image.xhot, image.yhot),

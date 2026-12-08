@@ -4,6 +4,7 @@
 
 package org.chromium.components.browser_ui.bottomsheet;
 
+import static org.junit.Assert.assertFalse;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -26,14 +27,17 @@ import org.mockito.MockitoAnnotations;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.desktop_windowing.AppHeaderState;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.ui.KeyboardVisibilityDelegate;
+
+import java.util.function.Supplier;
 
 /** Unit tests for {@link BottomSheetControllerImpl}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -47,6 +51,7 @@ public class BottomSheetControllerImplUnitTest {
     @Mock private DesktopWindowStateManager mDesktopWindowStateManager;
     @Mock private AppHeaderState mAppHeaderState;
     @Mock private BottomSheet mBottomSheet;
+    @Mock private BottomSheetContent mSheetContent;
     @Captor ArgumentCaptor<BottomSheetObserver> mBottomSheetObserverCaptor;
 
     private BottomSheetControllerImpl mController;
@@ -55,13 +60,14 @@ public class BottomSheetControllerImplUnitTest {
     private final Callback<View> mInitializedCallback = view -> {};
     private Window mWindow;
     private final OneshotSupplierImpl<ViewGroup> mRootSupplier = new OneshotSupplierImpl<>();
-    private final ObservableSupplierImpl<Integer> mEdgeToEdgeBottomInsetSupplier =
-            new ObservableSupplierImpl<>();
+    private final SettableMonotonicObservableSupplier<Integer> mEdgeToEdgeBottomInsetSupplier =
+            ObservableSuppliers.createMonotonic();
 
     @Before
     public void setUp() {
         MockitoAnnotations.openMocks(this);
         Activity activity = buildActivity(Activity.class).setup().get();
+        activity.setTheme(R.style.Theme_BrowserUI_DayNight);
         mWindow = activity.getWindow();
         when(mRoot.getContext()).thenReturn(activity);
         when(mRoot.findViewById(R.id.bottom_sheet)).thenReturn(mBottomSheet);
@@ -142,10 +148,10 @@ public class BottomSheetControllerImplUnitTest {
     }
 
     @Test
-    public void testBottomControlsHeight() {
+    public void testBottomControlsOffset() {
         mController.runSheetInitializerForTesting();
         doReturn(true).when(mBottomSheet).isSheetOpen();
-        mController.setBottomControlsHeight(100);
+        mController.setBottomControlsOffset(100);
 
         verify(mBottomSheet).setBottomMargin(100);
 
@@ -162,5 +168,28 @@ public class BottomSheetControllerImplUnitTest {
         doReturn(true).when(mBottomSheet).isSheetOpen();
         mBottomSheetObserverCaptor.getValue().onSheetOpened(StateChangeReason.NONE);
         verify(mRoot).setZ(1.0f);
-   }
+    }
+
+    @Test
+    public void testRequestShowContent_FailsIfRootViewIsNull() {
+        // Create a new supplier that returns null to simulate a destroyed activity.
+        Supplier<ViewGroup> nullRootSupplier = () -> null;
+        BottomSheetControllerImpl controllerWithNullRoot =
+                new BottomSheetControllerImpl(
+                        mScrimManagerSupplier,
+                        mInitializedCallback,
+                        mWindow,
+                        mKeyboardVisibilityDelegate,
+                        nullRootSupplier,
+                        false,
+                        mEdgeToEdgeBottomInsetSupplier,
+                        mDesktopWindowStateManager);
+
+        // Requesting to show content should fail gracefully instead of crashing.
+        boolean result =
+                controllerWithNullRoot.requestShowContent(mSheetContent, /* animate= */ true);
+
+        // Verify that the request was blocked.
+        assertFalse("requestShowContent should return false when the root view is null.", result);
+    }
 }

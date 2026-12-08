@@ -9,7 +9,6 @@
 #include "base/command_line.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/process/launch.h"
@@ -44,7 +43,7 @@ void AppWakeAll::FirstTaskRun() {
             base::FileEnumerator(*base, false,
                                  base::FileEnumerator::DIRECTORIES)
                 .ForEach([&scope](const base::FilePath& name) {
-                  if (!base::Version(name.BaseName().MaybeAsASCII())
+                  if (!base::Version(name.BaseName().AsUTF8Unsafe())
                            .IsValid()) {
                     return;
                   }

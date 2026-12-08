@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
 
 #include <stddef.h>
@@ -46,7 +41,6 @@
 #include "chrome/browser/ui/content_settings/content_setting_bubble_model_delegate.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/url_identity.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
@@ -62,7 +56,9 @@
 #include "components/custom_handlers/protocol_handler_registry.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/permissions/constants.h"
+#include "components/permissions/features.h"
 #include "components/permissions/permission_decision_auto_blocker.h"
+#include "components/permissions/permission_request.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/permissions/permission_util.h"
@@ -72,16 +68,17 @@
 #include "components/subresource_filter/core/browser/subresource_filter_constants.h"
 #include "components/subresource_filter/core/browser/subresource_filter_features.h"
 #include "components/url_formatter/elide_url.h"
+#include "components/url_formatter/url_formatter.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "services/device/public/cpp/device_features.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
@@ -175,10 +172,12 @@ ContentSettingBubbleModel::ListItem CreateUrlListItem(int32_t id,
                                                       const GURL& url) {
   // Empty URLs should get a placeholder.
   // TODO(csharrison): See if we can DCHECK that the URL will be valid here.
-  std::u16string title = url.spec().empty()
-                             ? l10n_util::GetStringUTF16(IDS_TAB_LOADING_TITLE)
-                             : base::UTF8ToUTF16(url.spec());
-
+  std::u16string title =
+      url.spec().empty()
+          ? l10n_util::GetStringUTF16(IDS_TAB_LOADING_TITLE)
+          : url_formatter::FormatUrl(
+                url, url_formatter::kFormatUrlOmitUsernamePassword,
+                base::UnescapeRule::NONE, nullptr, nullptr, nullptr);
   // Format the title to include the unicode single dot bullet code-point
   // \u2022 and two spaces.
   title = l10n_util::GetStringFUTF16(IDS_LIST_BULLET, title);
@@ -192,13 +191,12 @@ struct ContentSettingsTypeIdEntry {
   int id;
 };
 
-int GetIdForContentType(const ContentSettingsTypeIdEntry* entries,
-                        size_t num_entries,
+int GetIdForContentType(base::span<const ContentSettingsTypeIdEntry> entries,
                         ContentSettingsType type) {
-  for (size_t i = 0; i < num_entries; ++i) {
-    if (entries[i].type == type) {
-      return entries[i].id;
-    }
+  if (auto found =
+          std::ranges::find(entries, type, &ContentSettingsTypeIdEntry::type);
+      found != entries.end()) {
+    return found->id;
   }
   return 0;
 }
@@ -229,6 +227,24 @@ std::u16string GetUrlForDisplay(Profile* profile, const GURL& url) {
   UrlIdentity identity =
       UrlIdentity::CreateFromUrl(profile, url, allowed_types, options);
   return identity.name;
+}
+
+// Permissions eligible for auto-revocation by Safety Hub need to track
+// `last_visited` timestamp for the site. Automation uses it to decide if the
+// site is considered "unused". Unused site permissions are then auto-revoked.
+content_settings::ContentSettingConstraints CreateConstraintsForAutoRevocation(
+    ContentSettingsType content_type,
+    ContentSetting setting) {
+  content_settings::ContentSettingConstraints constraints;
+
+  if (base::FeatureList::IsEnabled(
+          permissions::features::
+              kSafetyHubUnusedPermissionRevocationForAllSurfaces) &&
+      content_settings::CanBeAutoRevokedAsUnusedPermission(
+          content_type, content_settings::ContentSettingToValue(setting))) {
+    constraints.set_track_last_visit_for_autoexpiration(true);
+  }
+  return constraints;
 }
 
 }  // namespace
@@ -304,6 +320,10 @@ void ContentSettingSimpleBubbleModel::SetTitle() {
       {ContentSettingsType::GEOLOCATION, IDS_BLOCKED_GEOLOCATION_TITLE},
       {ContentSettingsType::MIDI_SYSEX, IDS_BLOCKED_MIDI_SYSEX_TITLE},
       {ContentSettingsType::SENSORS, IDS_BLOCKED_SENSORS_TITLE},
+#if BUILDFLAG(IS_WIN)
+      {ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
+       IDS_BLOCKED_PROTECTED_CONTENT_IDENTIFIERS_TITLE},
+#endif
   };
   // Fields as for kBlockedTitleIDs, above.
   static const ContentSettingsTypeIdEntry kAccessedTitleIDs[] = {
@@ -312,14 +332,23 @@ void ContentSettingSimpleBubbleModel::SetTitle() {
       {ContentSettingsType::GEOLOCATION, IDS_ALLOWED_GEOLOCATION_TITLE},
       {ContentSettingsType::MIDI_SYSEX, IDS_ALLOWED_MIDI_SYSEX_TITLE},
       {ContentSettingsType::SENSORS, IDS_ALLOWED_SENSORS_TITLE},
+#if BUILDFLAG(IS_WIN)
+      {ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
+       IDS_ALLOWED_PROTECTED_CONTENT_IDENTIFIERS_TITLE},
+#endif
   };
-  const ContentSettingsTypeIdEntry* title_ids = kBlockedTitleIDs;
-  size_t num_title_ids = std::size(kBlockedTitleIDs);
-  if (IsContentAllowed()) {
-    title_ids = kAccessedTitleIDs;
-    num_title_ids = std::size(kAccessedTitleIDs);
-  }
-  int title_id = GetIdForContentType(title_ids, num_title_ids, content_type());
+
+  int title_id = [&]() {
+#if BUILDFLAG(IS_CHROMEOS)
+    if (content_type() == ContentSettingsType::SMART_CARD_GUARD) {
+      return IDS_ACCESSED_SMART_CARD_READER_TITLE;
+    }
+#endif
+    if (IsContentAllowed()) {
+      return GetIdForContentType(kAccessedTitleIDs, content_type());
+    }
+    return GetIdForContentType(kBlockedTitleIDs, content_type());
+  }();
   if (title_id) {
     set_title(l10n_util::GetStringUTF16(title_id));
   }
@@ -343,6 +372,10 @@ void ContentSettingSimpleBubbleModel::SetMessage() {
        base::FeatureList::IsEnabled(features::kGenericSensorExtraClasses)
            ? IDS_BLOCKED_SENSORS_MESSAGE
            : IDS_BLOCKED_MOTION_SENSORS_MESSAGE},
+#if BUILDFLAG(IS_WIN)
+      {ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
+       IDS_BLOCKED_PROTECTED_CONTENT_IDENTIFIERS_MESSAGE},
+#endif
   };
   // Fields as for kBlockedMessageIDs, above.
   const ContentSettingsTypeIdEntry kAccessedMessageIDs[] = {
@@ -355,15 +388,23 @@ void ContentSettingSimpleBubbleModel::SetMessage() {
        base::FeatureList::IsEnabled(features::kGenericSensorExtraClasses)
            ? IDS_ALLOWED_SENSORS_MESSAGE
            : IDS_ALLOWED_MOTION_SENSORS_MESSAGE},
+#if BUILDFLAG(IS_WIN)
+      {ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
+       IDS_ALLOWED_PROTECTED_CONTENT_IDENTIFIERS_MESSAGE},
+#endif
   };
-  const ContentSettingsTypeIdEntry* message_ids = kBlockedMessageIDs;
-  size_t num_message_ids = std::size(kBlockedMessageIDs);
-  if (IsContentAllowed()) {
-    message_ids = kAccessedMessageIDs;
-    num_message_ids = std::size(kAccessedMessageIDs);
-  }
-  int message_id =
-      GetIdForContentType(message_ids, num_message_ids, content_type());
+
+  int message_id = [&]() {
+#if BUILDFLAG(IS_CHROMEOS)
+    if (content_type() == ContentSettingsType::SMART_CARD_GUARD) {
+      return IDS_ACCESSED_SMART_CARD_READER_BODY;
+    }
+#endif
+    if (IsContentAllowed()) {
+      return GetIdForContentType(kAccessedMessageIDs, content_type());
+    }
+    return GetIdForContentType(kBlockedMessageIDs, content_type());
+  }();
   if (message_id) {
     set_message(l10n_util::GetStringUTF16(message_id));
   }
@@ -388,8 +429,7 @@ void ContentSettingSimpleBubbleModel::SetCustomLink() {
   static const ContentSettingsTypeIdEntry kCustomIDs[] = {
       {ContentSettingsType::MIXEDSCRIPT, IDS_ALLOW_INSECURE_CONTENT_BUTTON},
   };
-  int custom_link_id =
-      GetIdForContentType(kCustomIDs, std::size(kCustomIDs), content_type());
+  int custom_link_id = GetIdForContentType(kCustomIDs, content_type());
   if (custom_link_id) {
     set_custom_link(l10n_util::GetStringUTF16(custom_link_id));
   }
@@ -502,12 +542,12 @@ ContentSettingRPHBubbleModel::ContentSettingRPHBubbleModel(
   if (previous_handler_.IsEmpty()) {
     set_title(l10n_util::GetStringFUTF16(
         IDS_REGISTER_PROTOCOL_HANDLER_CONFIRM,
-        base::UTF8ToUTF16(pending_handler_.url().host()), protocol));
+        base::UTF8ToUTF16(pending_handler_.url().GetHost()), protocol));
   } else {
     set_title(l10n_util::GetStringFUTF16(
         IDS_REGISTER_PROTOCOL_HANDLER_CONFIRM_REPLACE,
-        base::UTF8ToUTF16(pending_handler_.url().host()), protocol,
-        base::UTF8ToUTF16(previous_handler_.url().host())));
+        base::UTF8ToUTF16(pending_handler_.url().GetHost()), protocol,
+        base::UTF8ToUTF16(previous_handler_.url().GetHost())));
   }
 
   std::u16string radio_allow_label =
@@ -656,6 +696,10 @@ void ContentSettingSingleRadioGroup::SetRadioGroup() {
       {ContentSettingsType::CLIPBOARD_READ_WRITE,
        IDS_BLOCKED_CLIPBOARD_UNBLOCK},
       {ContentSettingsType::SENSORS, IDS_BLOCKED_SENSORS_UNBLOCK},
+#if BUILDFLAG(IS_WIN)
+      {ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
+       IDS_BLOCKED_PROTECTED_CONTENT_IDENTIFIERS_UNBLOCK},
+#endif
   };
   // Fields as for kBlockedAllowIDs, above.
   static const ContentSettingsTypeIdEntry kAllowedAllowIDs[] = {
@@ -665,16 +709,18 @@ void ContentSettingSingleRadioGroup::SetRadioGroup() {
       {ContentSettingsType::CLIPBOARD_READ_WRITE,
        IDS_ALLOWED_CLIPBOARD_NO_ACTION},
       {ContentSettingsType::SENSORS, IDS_ALLOWED_SENSORS_NO_ACTION},
+#if BUILDFLAG(IS_WIN)
+      {ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
+       IDS_ALLOWED_PROTECTED_CONTENT_IDENTIFIERS_NO_ACTION},
+#endif
   };
 
   std::u16string radio_allow_label;
   if (allowed) {
-    int resource_id = GetIdForContentType(
-        kAllowedAllowIDs, std::size(kAllowedAllowIDs), content_type());
+    int resource_id = GetIdForContentType(kAllowedAllowIDs, content_type());
     radio_allow_label = l10n_util::GetStringUTF16(resource_id);
   } else {
-    int resource_id = GetIdForContentType(
-        kBlockedAllowIDs, std::size(kBlockedAllowIDs), content_type());
+    int resource_id = GetIdForContentType(kBlockedAllowIDs, content_type());
     if (content_type() == ContentSettingsType::COOKIES) {
       radio_allow_label = l10n_util::GetStringUTF16(resource_id);
     } else {
@@ -693,6 +739,10 @@ void ContentSettingSingleRadioGroup::SetRadioGroup() {
       {ContentSettingsType::CLIPBOARD_READ_WRITE,
        IDS_BLOCKED_CLIPBOARD_NO_ACTION},
       {ContentSettingsType::SENSORS, IDS_BLOCKED_SENSORS_NO_ACTION},
+#if BUILDFLAG(IS_WIN)
+      {ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
+       IDS_BLOCKED_PROTECTED_CONTENT_IDENTIFIERS_NO_ACTION},
+#endif
   };
   static const ContentSettingsTypeIdEntry kAllowedBlockIDs[] = {
       {ContentSettingsType::COOKIES, IDS_ALLOWED_ON_DEVICE_SITE_DATA_BLOCK},
@@ -700,20 +750,23 @@ void ContentSettingSingleRadioGroup::SetRadioGroup() {
       {ContentSettingsType::MIDI_SYSEX, IDS_ALLOWED_MIDI_SYSEX_BLOCK},
       {ContentSettingsType::CLIPBOARD_READ_WRITE, IDS_ALLOWED_CLIPBOARD_BLOCK},
       {ContentSettingsType::SENSORS, IDS_ALLOWED_SENSORS_BLOCK},
+#if BUILDFLAG(IS_WIN)
+      {ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
+       IDS_ALLOWED_PROTECTED_CONTENT_IDENTIFIERS_BLOCK},
+#endif
   };
 
   std::u16string radio_block_label;
   if (allowed) {
-    int resource_id = GetIdForContentType(
-        kAllowedBlockIDs, std::size(kAllowedBlockIDs), content_type());
+    int resource_id = GetIdForContentType(kAllowedBlockIDs, content_type());
     if (content_type() == ContentSettingsType::COOKIES) {
       radio_block_label = l10n_util::GetStringUTF16(resource_id);
     } else {
       radio_block_label = l10n_util::GetStringFUTF16(resource_id, display_url);
     }
   } else {
-    radio_block_label = l10n_util::GetStringUTF16(GetIdForContentType(
-        kBlockedBlockIDs, std::size(kBlockedBlockIDs), content_type()));
+    radio_block_label = l10n_util::GetStringUTF16(
+        GetIdForContentType(kBlockedBlockIDs, content_type()));
   }
 
   radio_group.radio_items = {radio_allow_label, radio_block_label};
@@ -737,9 +790,10 @@ void ContentSettingSingleRadioGroup::SetNarrowestContentSetting(
   }
 
   auto* map = HostContentSettingsMapFactory::GetForProfile(GetProfile());
-  map->SetNarrowestContentSetting(bubble_content().radio_group.url,
-                                  bubble_content().radio_group.url,
-                                  content_type(), setting);
+  map->SetNarrowestContentSetting(
+      bubble_content().radio_group.url, bubble_content().radio_group.url,
+      content_type(), setting,
+      CreateConstraintsForAutoRevocation(content_type(), setting));
 }
 
 // ContentSettingStorageAccessBubbleModel --------------------------------------
@@ -1182,7 +1236,9 @@ void ContentSettingMediaStreamBubbleModel::SetRadioGroup() {
             ->GetBrowserContext()
             ->GetPermissionController()
             ->GetPermissionStatusForCurrentDocument(
-                blink::PermissionType::CAMERA_PAN_TILT_ZOOM,
+                content::PermissionDescriptorUtil::
+                    CreatePermissionDescriptorForPermissionType(
+                        blink::PermissionType::CAMERA_PAN_TILT_ZOOM),
                 &GetPage().GetMainDocument()) ==
         blink::mojom::PermissionStatus::GRANTED;
 
@@ -1237,7 +1293,9 @@ void ContentSettingMediaStreamBubbleModel::UpdateSettings(
             permissions::PermissionSourceUI::PAGE_ACTION);
     map->SetContentSettingDefaultScope(
         page_content_settings->media_stream_access_origin(), GURL(),
-        ContentSettingsType::MEDIASTREAM_MIC, setting);
+        ContentSettingsType::MEDIASTREAM_MIC, setting,
+        CreateConstraintsForAutoRevocation(ContentSettingsType::MEDIASTREAM_MIC,
+                                           setting));
   }
   if (CameraAccessed()) {
     permissions::PermissionUmaUtil::ScopedRevocationReporter
@@ -1247,7 +1305,9 @@ void ContentSettingMediaStreamBubbleModel::UpdateSettings(
             permissions::PermissionSourceUI::PAGE_ACTION);
     map->SetContentSettingDefaultScope(
         page_content_settings->media_stream_access_origin(), GURL(),
-        ContentSettingsType::MEDIASTREAM_CAMERA, setting);
+        ContentSettingsType::MEDIASTREAM_CAMERA, setting,
+        CreateConstraintsForAutoRevocation(
+            ContentSettingsType::MEDIASTREAM_CAMERA, setting));
   }
 }
 
@@ -1539,7 +1599,9 @@ void ContentSettingDownloadsBubbleModel::CommitChanges() {
     auto* map = HostContentSettingsMapFactory::GetForProfile(GetProfile());
     map->SetNarrowestContentSetting(
         bubble_content().radio_group.url, bubble_content().radio_group.url,
-        ContentSettingsType::AUTOMATIC_DOWNLOADS, setting);
+        ContentSettingsType::AUTOMATIC_DOWNLOADS, setting,
+        CreateConstraintsForAutoRevocation(
+            ContentSettingsType::AUTOMATIC_DOWNLOADS, setting));
   }
 }
 
@@ -1736,6 +1798,8 @@ ContentSettingQuietRequestBubbleModel::ContentSettingQuietRequestBubbleModel(
       break;
     case QuietUiReason::kServicePredictedVeryUnlikelyGrant:
     case QuietUiReason::kOnDevicePredictedVeryUnlikelyGrant:
+    // TODO(crbug.com/412962300) use custom string
+    case QuietUiReason::kTriggeredDueToLackOfGesture:
       int bubble_message_string_id = 0;
       int bubble_done_button_string_id = 0;
       switch (request_type) {
@@ -1789,13 +1853,9 @@ void ContentSettingQuietRequestBubbleModel::OnManageButtonClicked() {
     switch (request_type) {
       case permissions::RequestType::kNotifications:
         delegate()->ShowContentSettingsPage(ContentSettingsType::NOTIFICATIONS);
-        base::RecordAction(base::UserMetricsAction(
-            "Permissions.Prompt.QuietBubble.Notifications.ManageClicked"));
         break;
       case permissions::RequestType::kGeolocation:
         delegate()->ShowContentSettingsPage(ContentSettingsType::GEOLOCATION);
-        base::RecordAction(base::UserMetricsAction(
-            "Permissions.Prompt.QuietBubble.Geolocation.ManageClicked"));
         break;
       default:
         NOTREACHED();
@@ -1832,26 +1892,30 @@ void ContentSettingQuietRequestBubbleModel::OnDoneButtonClicked() {
   CHECK_GT(manager->Requests().size(), 0u);
   DCHECK_EQ(manager->Requests().size(), 1u);
   auto quiet_ui_reason = manager->ReasonForUsingQuietUi();
-  const permissions::RequestType request_type =
-      manager->Requests()[0]->request_type();
+  const permissions::PermissionRequest& request = *manager->Requests()[0];
   DCHECK(quiet_ui_reason);
-  DCHECK(request_type == permissions::RequestType::kNotifications ||
-         request_type == permissions::RequestType::kGeolocation);
+  DCHECK(request.request_type() == permissions::RequestType::kNotifications ||
+         request.request_type() == permissions::RequestType::kGeolocation);
+
+  // GEOLOCATION_WITH_OPTIONS is currently not supported on desktop.
+  //
+  // TODO(crbug.com/430494523): Plumb through the selected PromptOptions once it
+  // is.
+  CHECK_NE(request.GetContentSettingsType(),
+           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+
   switch (*quiet_ui_reason) {
     case QuietUiReason::kEnabledInPrefs:
+    case QuietUiReason::kTriggeredDueToLackOfGesture:
     case QuietUiReason::kTriggeredByCrowdDeny:
     case QuietUiReason::kServicePredictedVeryUnlikelyGrant:
     case QuietUiReason::kOnDevicePredictedVeryUnlikelyGrant:
-      manager->Accept();
-      base::RecordAction(base::UserMetricsAction(
-          request_type == permissions::RequestType::kNotifications
-              ? "Permissions.Prompt.QuietBubble.Notifications.AllowClicked"
-              : "Permissions.Prompt.QuietBubble.Geolocation.AllowClicked"));
+      manager->Accept(/*prompt_options=*/std::monostate());
       break;
     case QuietUiReason::kTriggeredDueToAbusiveRequests:
     case QuietUiReason::kTriggeredDueToAbusiveContent:
     case QuietUiReason::kTriggeredDueToDisruptiveBehavior:
-      manager->Deny();
+      manager->Deny(/*prompt_options=*/std::monostate());
       base::RecordAction(base::UserMetricsAction(
           "Notifications.Quiet.ContinueBlockingClicked"));
       break;
@@ -1868,6 +1932,7 @@ void ContentSettingQuietRequestBubbleModel::OnCancelButtonClicked() {
   }
   switch (*quiet_ui_reason) {
     case QuietUiReason::kEnabledInPrefs:
+    case QuietUiReason::kTriggeredDueToLackOfGesture:
     case QuietUiReason::kTriggeredByCrowdDeny:
     case QuietUiReason::kServicePredictedVeryUnlikelyGrant:
     case QuietUiReason::kOnDevicePredictedVeryUnlikelyGrant:
@@ -1876,7 +1941,9 @@ void ContentSettingQuietRequestBubbleModel::OnCancelButtonClicked() {
     case QuietUiReason::kTriggeredDueToAbusiveRequests:
     case QuietUiReason::kTriggeredDueToAbusiveContent:
     case QuietUiReason::kTriggeredDueToDisruptiveBehavior:
-      manager->Accept();
+      CHECK_EQ(manager->Requests()[0]->request_type(),
+               permissions::RequestType::kNotifications);
+      manager->Accept(/*prompt_options=*/std::monostate());
       base::RecordAction(
           base::UserMetricsAction("Notifications.Quiet.ShowForSiteClicked"));
       break;
@@ -1926,11 +1993,19 @@ ContentSettingBubbleModel::CreateContentSettingBubbleModel(
     case ContentSettingsType::CLIPBOARD_READ_WRITE:
     case ContentSettingsType::MIDI_SYSEX:
     case ContentSettingsType::SENSORS:
+#if BUILDFLAG(IS_WIN)
+    case ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER:
+#endif
       return std::make_unique<ContentSettingSingleRadioGroup>(
           delegate, web_contents, content_type);
     case ContentSettingsType::STORAGE_ACCESS:
       return std::make_unique<ContentSettingStorageAccessBubbleModel>(
           delegate, web_contents);
+#if BUILDFLAG(IS_CHROMEOS)
+    case ContentSettingsType::SMART_CARD_GUARD:
+      return std::make_unique<ContentSettingSimpleBubbleModel>(
+          delegate, web_contents, content_type);
+#endif
     default:
       NOTREACHED() << "No bubble for the content type "
                    << static_cast<int32_t>(content_type) << ".";

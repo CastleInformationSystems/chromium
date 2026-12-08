@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include "base/command_line.h"
+#include "base/debug/stack_trace.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -30,9 +31,13 @@
 #include "chrome/browser/signin/account_reconcilor_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_ui_util.h"
+#include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_dialogs.h"
+#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
+#include "chrome/browser/ui/startup/startup_tab_provider.h"
 #include "chrome/browser/ui/startup/startup_types.h"
+#include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
 #include "components/prefs/pref_service.h"
@@ -41,16 +46,7 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/webui/flags/pref_service_flags_storage.h"
 #include "content/public/browser/browser_thread.h"
-#include "extensions/buildflags/buildflags.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
-
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-#include "chrome/browser/extensions/extension_service.h"
-#include "extensions/browser/extension_prefs.h"
-#include "extensions/browser/extension_registry.h"
-#include "extensions/browser/extension_registry_factory.h"
-#include "extensions/browser/extension_system.h"
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/browser_finder.h"
@@ -68,14 +64,6 @@ using base::UserMetricsAction;
 using content::BrowserThread;
 
 namespace {
-
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-void UnblockExtensions(Profile* profile) {
-  extensions::ExtensionService* extension_service =
-      extensions::ExtensionSystem::Get(profile)->extension_service();
-  extension_service->UnblockAllExtensions();
-}
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // Helper function to run a callback on a profile once it's initialized.
 void ProfileLoadedCallback(base::OnceCallback<void(Profile*)> callback,
@@ -97,7 +85,8 @@ void FindOrCreateNewWindowForProfile(
     Profile* profile,
     chrome::startup::IsProcessStartup process_startup,
     chrome::startup::IsFirstRun is_first_run,
-    bool always_create) {
+    bool always_create,
+    bool open_command_line_urls) {
   DCHECK(profile);
   TRACE_EVENT1("browser", "FindOrCreateNewWindowForProfile", "profile_path",
                profile->GetPath());
@@ -113,6 +102,21 @@ void FindOrCreateNewWindowForProfile(
   base::RecordAction(UserMetricsAction("NewWindow"));
   base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
   StartupBrowserCreator browser_creator;
+
+#if !BUILDFLAG(IS_CHROMEOS)
+  if (open_command_line_urls) {
+    auto* current_command_line = base::CommandLine::ForCurrentProcess();
+    StartupTabProviderImpl startup_tab_provider;
+    StartupTabs tabs = startup_tab_provider.GetCommandLineTabs(
+        *current_command_line, base::FilePath(), profile);
+    for (const auto& tab : tabs) {
+      if (tab.url.is_valid()) {
+        command_line.AppendArg(tab.url.spec());
+      }
+    }
+  }
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
   // This is not a browser launch from the user; don't record the launch mode.
   browser_creator.LaunchBrowser(command_line, profile, base::FilePath(),
                                 process_startup, is_first_run,
@@ -122,7 +126,7 @@ void FindOrCreateNewWindowForProfile(
 void OpenBrowserWindowForProfile(base::OnceCallback<void(Browser*)> callback,
                                  bool always_create,
                                  bool is_new_profile,
-                                 bool unblock_extensions,
+                                 bool open_command_line_urls,
                                  Profile* profile) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   TRACE_EVENT1("browser", "OpenBrowserWindowForProfile", "profile_path",
@@ -160,12 +164,6 @@ void OpenBrowserWindowForProfile(base::OnceCallback<void(Browser*)> callback,
   }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-  if (unblock_extensions) {
-    UnblockExtensions(profile);
-  }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
-
   // If |always_create| is false, and we have a |callback| to run, check
   // whether a browser already exists so that we can run the callback. We don't
   // want to rely on the observer listening to OnBrowserSetLastActive in this
@@ -197,8 +195,8 @@ void OpenBrowserWindowForProfile(base::OnceCallback<void(Browser*)> callback,
   // existed, which means that here a browser definitely needs to be created.
   // Passing true for |always_create| means we won't duplicate the code that
   // tries to find a browser.
-  profiles::FindOrCreateNewWindowForProfile(profile, process_startup,
-                                            is_first_run, true);
+  profiles::FindOrCreateNewWindowForProfile(
+      profile, process_startup, is_first_run, true, open_command_line_urls);
 }
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -211,12 +209,12 @@ void LoadProfileAsync(const base::FilePath& path,
 
 void SwitchToProfile(const base::FilePath& path,
                      bool always_create,
-                     base::OnceCallback<void(Browser*)> callback) {
+                     base::OnceCallback<void(Browser*)> callback,
+                     bool open_command_line_urls) {
   base::OnceCallback<void(Profile*)> open_browser_callback =
       base::BindOnce(&profiles::OpenBrowserWindowForProfile,
                      std::move(callback), always_create,
-                     /*is_new_profile=*/false,
-                     /*unblock_extensions=*/false);
+                     /*is_new_profile=*/false, open_command_line_urls);
   g_browser_process->profile_manager()->CreateProfileAsync(
       path,
       base::BindOnce(&ProfileLoadedCallback, std::move(open_browser_callback)));
@@ -237,9 +235,7 @@ bool HasProfileSwitchTargets(Profile* profile) {
 
 void CloseProfileWindows(Profile* profile) {
   DCHECK(profile);
-  BrowserList::CloseAllBrowsersWithProfile(profile,
-                                           BrowserList::CloseCallback(),
-                                           BrowserList::CloseCallback(), false);
+  chrome::CloseAllBrowsersWithProfile(profile, /*skip_beforeunload=*/false);
 }
 
 BrowserAddedForProfileObserver::BrowserAddedForProfileObserver(

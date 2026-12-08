@@ -9,6 +9,8 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.contrib.RecyclerViewActions.actionOnItemAtPosition;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
+import static org.chromium.base.test.transit.Triggers.noopTo;
+
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
@@ -31,14 +33,19 @@ import org.hamcrest.Matcher;
 import org.hamcrest.Matchers;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.transit.ConditionStatus;
+import org.chromium.base.test.transit.UiThreadCondition;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.KeyUtils;
+import org.chromium.base.ui.KeyboardUtils;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.omnibox.LocationBarLayout;
 import org.chromium.chrome.browser.omnibox.UrlBar;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteController.OnSuggestionsReceivedListener;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteCoordinator;
 import org.chromium.chrome.browser.omnibox.suggestions.DropdownItemViewInfo;
+import org.chromium.chrome.browser.omnibox.suggestions.OmniboxSuggestionsContainer;
 import org.chromium.chrome.browser.omnibox.suggestions.OmniboxSuggestionsDropdown;
 import org.chromium.chrome.browser.omnibox.suggestions.base.ActionChipsProperties;
 import org.chromium.chrome.browser.searchwidget.SearchActivity;
@@ -46,11 +53,9 @@ import org.chromium.chrome.browser.toolbar.top.ToolbarLayout;
 import org.chromium.components.omnibox.AutocompleteMatch;
 import org.chromium.components.omnibox.AutocompleteResult;
 import org.chromium.components.omnibox.suggestions.OmniboxSuggestionUiType;
-import org.chromium.content_public.browser.test.util.KeyUtils;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.modelutil.PropertyModel;
 
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -101,7 +106,7 @@ public class OmniboxTestUtils {
      * Create a ViewAction that can be executed on a Suggestion with Action Chips.
      *
      * @param position the index of an {@link
-     *         org.chromium.chrome.browser.omnibox.suggestions.action.OmniboxAction},
+     *     org.chromium.chrome.browser.omnibox.suggestions.action.OmniboxAction},
      * @param action the action to perform.
      */
     public static ViewAction actionOnOmniboxActionAtPosition(int position, ViewAction action) {
@@ -137,9 +142,8 @@ public class OmniboxTestUtils {
     /**
      * Create a new OmniboxTestUtils instance from supplied activity.
      *
-     * This method should be called if the caller intends to retain the instance
-     * for a longer period of time.
-     * For short or single-time uses, consider calling static method below.
+     * <p>This method should be called if the caller intends to retain the instance for a longer
+     * period of time. For short or single-time uses, consider calling static method below.
      */
     public OmniboxTestUtils(@NonNull Activity activity) {
         mActivity = activity;
@@ -180,21 +184,13 @@ public class OmniboxTestUtils {
      * @param active Whether the Omnibox is expected to have focus or not.
      */
     public void checkFocus(boolean active) {
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Criteria.checkThat(
-                            "unexpected Omnibox focus state",
-                            mUrlBar.hasFocus(),
-                            Matchers.is(active));
-                    InputMethodManager imm =
-                            (InputMethodManager)
-                                    mUrlBar.getContext()
-                                            .getSystemService(Context.INPUT_METHOD_SERVICE);
-                    Criteria.checkThat(
-                            "Keyboard did not reach expected state",
-                            imm.isActive(mUrlBar),
-                            Matchers.is(active));
-                });
+        noopTo().waitFor(
+                        new UrlBarHasFocusCondition(mUrlBar, active),
+                        active
+                                ? new InputMethodManagerIsActiveCondition(
+                                        mUrlBar, active) // Programmatic (Stable)
+                                : new SoftKeyboardShowingCondition(
+                                        mUrlBar, active)); // Physical (Bypasses Stickiness)
     }
 
     /**
@@ -257,46 +253,12 @@ public class OmniboxTestUtils {
 
     /** Waits for a non-empty list of omnibox suggestions to be shown. */
     public void checkSuggestionsShown() {
-        checkSuggestionsShown(true);
-    }
-
-    /** Waits for a non-empty list of omnibox suggestions to be {@link shown}. */
-    public void checkSuggestionsShown(boolean shown) {
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    OmniboxSuggestionsDropdown suggestionsDropdown =
-                            mLocationBar
-                                    .getAutocompleteCoordinator()
-                                    .getSuggestionsDropdownForTest();
-                    Criteria.checkThat(
-                            "suggestion list is null",
-                            suggestionsDropdown,
-                            Matchers.notNullValue());
-                    if (shown) {
-                        Criteria.checkThat(
-                                "suggestion list is not shown",
-                                suggestionsDropdown.getViewGroup().isShown(),
-                                Matchers.is(true));
-                        Criteria.checkThat(
-                                "suggestion list has no entries",
-                                suggestionsDropdown.getDropdownItemViewCountForTest(),
-                                Matchers.greaterThan(0));
-                    } else {
-                        Criteria.checkThat(
-                                "suggestion list is shown",
-                                suggestionsDropdown.getViewGroup().isShown(),
-                                Matchers.is(false));
-                        Criteria.checkThat(
-                                "suggestion list has entries",
-                                suggestionsDropdown.getDropdownItemViewCountForTest(),
-                                Matchers.equalTo(0));
-                    }
-                });
+        noopTo().waitFor(new SuggestionsShownCondition(mLocationBar));
     }
 
     /**
-     * Stops any subsequent AutocompleteResults from being generated.
-     * Ensures that no subsequent asynchronous AutocompleteResults could tamper with test execution.
+     * Stops any subsequent AutocompleteResults from being generated. Ensures that no subsequent
+     * asynchronous AutocompleteResults could tamper with test execution.
      */
     public void waitForAutocomplete() {
         AtomicLong previousId = new AtomicLong(-1);
@@ -357,21 +319,18 @@ public class OmniboxTestUtils {
 
         CriteriaHelper.pollUiThread(
                 () -> {
+                    OmniboxSuggestionsContainer container =
+                            mAutocomplete.getSuggestionsContainerForTest();
                     OmniboxSuggestionsDropdown dropdown =
-                            mLocationBar
-                                    .getAutocompleteCoordinator()
-                                    .getSuggestionsDropdownForTest();
+                            container.findViewById(R.id.omnibox_suggestions_dropdown);
 
-                    ModelList currentModels =
-                            mLocationBar
-                                    .getAutocompleteCoordinator()
-                                    .getSuggestionModelListForTest();
+                    ModelList currentModels = mAutocomplete.getSuggestionModelListForTest();
                     for (int i = 0; i < currentModels.size(); i++) {
                         DropdownItemViewInfo info = (DropdownItemViewInfo) currentModels.get(i);
                         T view = (T) dropdown.getDropdownItemViewForTest(i);
                         if (filter.apply(info) && view != null) {
                             result.set(
-                                    new SuggestionInfo<T>(
+                                    new SuggestionInfo<>(
                                             i,
                                             info.type,
                                             mAutocomplete.getSuggestionAt(i),
@@ -456,7 +415,7 @@ public class OmniboxTestUtils {
                 () -> {
                     mUrlBar.setText(userText);
                     // Push this to the model as well.
-                    mUrlBar.setAutocompleteText(userText, "", Optional.empty());
+                    mUrlBar.setAutocompleteText(userText, "", null, null);
                 });
         checkText(Matchers.equalTo(userText), null);
     }
@@ -488,14 +447,15 @@ public class OmniboxTestUtils {
      * @param autocompleteText The suggested autocompletion for the text.
      * @param additionalText The additional autocompletion for the text.
      */
-    public void setAutocompleteText(String autocompleteText, Optional<String> additionalText) {
+    public void setAutocompleteText(String autocompleteText, @Nullable String additionalText) {
         checkFocus(true);
 
         AtomicReference<String> userText = new AtomicReference<>();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     userText.set(mUrlBar.getTextWithoutAutocomplete());
-                    mUrlBar.setAutocompleteText(userText.get(), autocompleteText, additionalText);
+                    mUrlBar.setAutocompleteText(
+                            userText.get(), autocompleteText, additionalText, null);
                 });
         checkText(
                 Matchers.equalTo(userText.get()),
@@ -589,9 +549,10 @@ public class OmniboxTestUtils {
                         }
 
                         if (additionalTextMatcher != null) {
+                            String additionalText = mUrlBar.getAdditionalText();
                             Criteria.checkThat(
                                     "Additional Text should match",
-                                    mUrlBar.getAdditionalText().orElse(""),
+                                    additionalText != null ? additionalText : "",
                                     additionalTextMatcher);
                         }
 
@@ -626,7 +587,7 @@ public class OmniboxTestUtils {
     /**
      * Verify the Composing text in the Omnibox.
      *
-     * Unlike Autocomplete, Composing text enables more finegrained control of the edited text.
+     * <p>Unlike Autocomplete, Composing text enables more finegrained control of the edited text.
      * This is particularly relevant to certain family of languages and input connections, where
      * individual characters or sequences are modified with subsequent keystrokes (eg. T9).
      *
@@ -697,5 +658,143 @@ public class OmniboxTestUtils {
                                 suggestionIndex,
                                 OmniboxTestUtils.actionOnOmniboxActionAtPosition(
                                         actionIndex, click())));
+    }
+
+    /** Checks that the suggestions dropdown is shown. */
+    public static class SuggestionsShownCondition extends UiThreadCondition {
+        private final LocationBarLayout mLocationBar;
+
+        public SuggestionsShownCondition(LocationBarLayout locationBar) {
+            mLocationBar = locationBar;
+        }
+
+        @Override
+        protected ConditionStatus checkWithSuppliers() {
+            OmniboxSuggestionsContainer container =
+                    mLocationBar.getAutocompleteCoordinator().getSuggestionsContainerForTest();
+            OmniboxSuggestionsDropdown dropdown =
+                    mLocationBar.getAutocompleteCoordinator().getSuggestionsDropdownForTest();
+            if (container == null || dropdown == null) {
+                return notFulfilled("suggestion list is null");
+            }
+            if (!container.isShown() || !dropdown.isShown()) {
+                return notFulfilled("suggestion list is not shown");
+            }
+            int count = dropdown.getDropdownItemViewCountForTest();
+            return whether(count > 0, "suggestion list has %d entries", count);
+        }
+
+        @Override
+        public String buildDescription() {
+            return "Suggestions shown";
+        }
+    }
+
+    /** Checks that the suggestions dropdown is hidden. */
+    public static class SuggestionsNotShownCondition extends UiThreadCondition {
+        private final LocationBarLayout mLocationBar;
+
+        public SuggestionsNotShownCondition(LocationBarLayout locationBar) {
+            mLocationBar = locationBar;
+        }
+
+        @Override
+        protected ConditionStatus checkWithSuppliers() {
+            OmniboxSuggestionsContainer container =
+                    mLocationBar.getAutocompleteCoordinator().getSuggestionsContainerForTest();
+            OmniboxSuggestionsDropdown dropdown =
+                    mLocationBar.getAutocompleteCoordinator().getSuggestionsDropdownForTest();
+            // Suggestions list can't be showing if it's not constructed.
+            if (container == null || dropdown == null) {
+                return fulfilled();
+            }
+            if (container.isShown() && dropdown.isShown()) {
+                return notFulfilled("suggestion list is shown");
+            }
+            int entries = dropdown.getDropdownItemViewCountForTest();
+            if (dropdown.getDropdownItemViewCountForTest() > 0) {
+                return notFulfilled("suggestion list has %d entries", entries);
+            }
+            return fulfilled();
+        }
+
+        @Override
+        public String buildDescription() {
+            return "Suggestions not shown";
+        }
+    }
+
+    public static class UrlBarHasFocusCondition extends UiThreadCondition {
+        private final UrlBar mUrlBar;
+        private final boolean mExpectHasFocus;
+
+        public UrlBarHasFocusCondition(UrlBar urlBar) {
+            this(urlBar, /* expectHasFocus= */ true);
+        }
+
+        public UrlBarHasFocusCondition(UrlBar urlBar, boolean expectHasFocus) {
+            mUrlBar = urlBar;
+            mExpectHasFocus = expectHasFocus;
+        }
+
+        @Override
+        protected ConditionStatus checkWithSuppliers() {
+            return whether(mUrlBar.hasFocus() == mExpectHasFocus);
+        }
+
+        @Override
+        public String buildDescription() {
+            return mExpectHasFocus ? "UrlBar has focus" : "UrlBar does not have focus";
+        }
+    }
+
+    public static class InputMethodManagerIsActiveCondition extends UiThreadCondition {
+        private final View mView;
+        private final boolean mExpectActive;
+
+        public InputMethodManagerIsActiveCondition(View view) {
+            this(view, /* expectActive= */ true);
+        }
+
+        public InputMethodManagerIsActiveCondition(View view, boolean expectActive) {
+            mView = view;
+            mExpectActive = expectActive;
+        }
+
+        @Override
+        protected ConditionStatus checkWithSuppliers() {
+            InputMethodManager imm =
+                    (InputMethodManager)
+                            mView.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            return whether(imm.isActive(mView) == mExpectActive);
+        }
+
+        @Override
+        public String buildDescription() {
+            return mExpectActive
+                    ? "InputMethodManager is active"
+                    : "InputMethodManager is not active";
+        }
+    }
+
+    public static class SoftKeyboardShowingCondition extends UiThreadCondition {
+        private final View mView;
+        private final boolean mExpectShowing;
+
+        public SoftKeyboardShowingCondition(View view, boolean expectShowing) {
+            mView = view;
+            mExpectShowing = expectShowing;
+        }
+
+        @Override
+        protected ConditionStatus checkWithSuppliers() {
+            boolean isShowing = KeyboardUtils.isAndroidSoftKeyboardShowing(mView);
+            return whether(isShowing == mExpectShowing, "Keyboard showing is %b", isShowing);
+        }
+
+        @Override
+        public String buildDescription() {
+            return mExpectShowing ? "Soft keyboard is showing" : "Soft keyboard is not showing";
+        }
     }
 }

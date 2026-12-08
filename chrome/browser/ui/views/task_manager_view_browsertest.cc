@@ -19,9 +19,9 @@
 #include "chrome/browser/task_manager/task_manager_tester.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_dialogs.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/tab_contents/tab_contents_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/task_manager/task_manager_columns.h"
@@ -34,6 +34,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/test/browser_test.h"
@@ -107,10 +108,14 @@ class TaskManagerViewTest : public InProcessBrowserTest {
 
   // Looks up a tab based on its tab ID.
   content::WebContents* FindWebContentsByTabId(SessionID tab_id) {
-    auto& all_tabs = AllTabContentses();
-    auto it = std::ranges::find(all_tabs, tab_id,
-                                &sessions::SessionTabHelper::IdForTab);
-    return (it == all_tabs.end()) ? nullptr : *it;
+    content::WebContents* found = nullptr;
+    tabs::ForEachTabInterface([tab_id, &found](tabs::TabInterface* tab) {
+      if (sessions::SessionTabHelper::IdForTab(tab->GetContents()) == tab_id) {
+        found = tab->GetContents();
+      }
+      return !found;
+    });
+    return found;
   }
 
   // Returns the current TaskManagerTableModel index for a particular tab. Don't
@@ -164,15 +169,11 @@ IN_PROC_BROWSER_TEST_F(TaskManagerViewTest,
   ASSERT_TRUE(table);
 
   // Table should be sorted on the CPU column by default in descending order.
-  if (base::FeatureList::IsEnabled(features::kTaskManagerDesktopRefresh)) {
-    EXPECT_TRUE(table->GetIsSorted());
-    EXPECT_EQ(table->sort_descriptors().size(), 1u);
-    EXPECT_EQ(table->sort_descriptors()[0].column_id,
-              IDS_TASK_MANAGER_CPU_COLUMN);
-    EXPECT_FALSE(table->sort_descriptors()[0].ascending);
-  } else {
-    EXPECT_FALSE(table->GetIsSorted());
-  }
+  EXPECT_TRUE(table->GetIsSorted());
+  EXPECT_EQ(table->sort_descriptors().size(), 1u);
+  EXPECT_EQ(table->sort_descriptors()[0].column_id,
+            IDS_TASK_MANAGER_CPU_COLUMN);
+  EXPECT_FALSE(table->sort_descriptors()[0].ascending);
 
   for (size_t i = 0; i < kColumnsSize; ++i) {
     EXPECT_EQ(kColumns[i].default_visibility,
@@ -192,8 +193,7 @@ IN_PROC_BROWSER_TEST_F(TaskManagerViewTest, ColumnsSettingsAreRestored) {
   ASSERT_TRUE(table);
 
   // Table should be sorted on the CPU column by default in descending order.
-  EXPECT_EQ(table->GetIsSorted(),
-            base::FeatureList::IsEnabled(features::kTaskManagerDesktopRefresh));
+  EXPECT_TRUE(table->GetIsSorted());
   // Toggle the visibility of all columns.
   for (size_t i = 0; i < kColumnsSize; ++i) {
     EXPECT_EQ(kColumns[i].default_visibility,
@@ -254,8 +254,7 @@ IN_PROC_BROWSER_TEST_F(TaskManagerViewTest, HideAllColumnsAndRestored) {
   views::TableView* table = GetTable();
   ASSERT_TRUE(table);
 
-  EXPECT_EQ(table->GetIsSorted(),
-            base::FeatureList::IsEnabled(features::kTaskManagerDesktopRefresh));
+  EXPECT_TRUE(table->GetIsSorted());
 
   // hide all visible columns except IDS_TASK_MANAGER_TASK_COLUMN
   int task_column_index = -1;
@@ -450,7 +449,7 @@ IN_PROC_BROWSER_TEST_F(TaskManagerViewTest, RestoreBounds) {
   // Also make sure that the task manager is not restored off-screen.
   // This is a regression test for https://crbug.com/308606
   display::Display display =
-      display::Screen::GetScreen()->GetDisplayMatching(non_default_bounds);
+      display::Screen::Get()->GetDisplayMatching(non_default_bounds);
   const gfx::Rect offscreen_bounds =
       default_bounds + gfx::Vector2d(0, display.bounds().bottom());
   GetView()->GetWidget()->SetBounds(offscreen_bounds);
@@ -472,6 +471,18 @@ IN_PROC_BROWSER_TEST_F(TaskManagerViewTest, CloseByAccelerator) {
 
   EXPECT_TRUE(GetView()->GetWidget()->IsClosed());
 }
+
+#if BUILDFLAG(IS_WIN)
+IN_PROC_BROWSER_TEST_F(TaskManagerViewTest, CloseByAcceleratorOnWindows) {
+  chrome::ShowTaskManager(browser());
+
+  EXPECT_FALSE(GetView()->GetWidget()->IsClosed());
+
+  GetView()->AcceleratorPressed(ui::Accelerator(ui::VKEY_F4, ui::EF_ALT_DOWN));
+
+  EXPECT_TRUE(GetView()->GetWidget()->IsClosed());
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_CHROMEOS)
 IN_PROC_BROWSER_TEST_F(TaskManagerViewTest, AppType) {

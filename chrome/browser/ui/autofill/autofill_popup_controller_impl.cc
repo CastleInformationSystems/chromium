@@ -23,11 +23,15 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "chrome/browser/accessibility/accessibility_state_utils.h"
+#include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/ui/autofill/autofill_popup_view.h"
 #include "chrome/browser/ui/autofill/autofill_suggestion_controller_utils.h"
 #include "chrome/browser/ui/autofill/next_idle_barrier.h"
 #include "chrome/browser/ui/autofill/popup_controller_common.h"
+#include "components/accessibility_annotator/core/accessibility_query_service.h"
+#include "components/accessibility_annotator/core/annotation_reducer/memory_search_result.h"
+#include "components/autofill/content/browser/content_autofill_client.h"
+#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/browser/foundations/autofill_manager.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
@@ -43,6 +47,7 @@
 #include "components/compose/core/browser/config.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/strings/grit/components_strings.h"
+#include "content/public/browser/browser_accessibility_state.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -103,6 +108,25 @@ SuggestionFiltrationResult FilterSuggestions(
   return result;
 }
 
+void MaybeRecordAddressDeletedMetric(content::WebContents* web_contents,
+                                     const Suggestion& suggestion) {
+  if (web_contents) {
+    PersonalDataManager* pdm = PersonalDataManagerFactory::GetForBrowserContext(
+        web_contents->GetBrowserContext());
+
+    const auto* payload =
+        std::get_if<Suggestion::AutofillProfilePayload>(&suggestion.payload);
+    if (pdm && payload) {
+      const AutofillProfile* profile =
+          pdm->address_data_manager().GetProfileByGUID(payload->guid.value());
+      if (profile) {
+        AutofillMetrics::LogDeleteAddressProfileFromPopup(
+            profile->record_type());
+      }
+    }
+  }
+}
+
 }  // namespace
 
 #if !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_ANDROID)
@@ -157,12 +181,33 @@ void AutofillPopupControllerImpl::Show(
     UiSessionId ui_session_id,
     std::vector<Suggestion> suggestions,
     AutofillSuggestionTriggerSource trigger_source,
-    AutoselectFirstSuggestion autoselect_first_suggestion) {
+    AutoselectFirstSuggestion autoselect_first_suggestion,
+    AutofillSuggestionsIgnoreFocusLoss ignore_focus_loss) {
   ui_session_id_ = ui_session_id;
-  suggestions_filling_product_ =
-      !suggestions.empty() && IsStandaloneSuggestionType(suggestions[0].type)
-          ? GetFillingProductFromSuggestionType(suggestions[0].type)
-          : FillingProduct::kNone;
+  ignore_focus_loss_ = ignore_focus_loss;
+  trigger_source_ = trigger_source;
+  if (trigger_source_ == AutofillSuggestionTriggerSource::kAtMemory) {
+    suggestions_filling_product_ = FillingProduct::kAtMemory;
+  } else if (!suggestions.empty() &&
+             IsStandaloneSuggestionType(suggestions[0].type)) {
+    suggestions_filling_product_ =
+        GetFillingProductFromSuggestionType(suggestions[0].type);
+  } else {
+    suggestions_filling_product_ = FillingProduct::kNone;
+  }
+
+  if (suggestions.empty() &&
+      trigger_source_ != AutofillSuggestionTriggerSource::kAtMemory &&
+      base::FeatureList::IsEnabled(
+          features::kAutofillAndroidKeyboardAccessoryDynamicPositioning)) {
+    Hide(SuggestionHidingReason::kNoSuggestions);
+    return;
+  }
+
+  if (!suggestions.empty() &&
+      suggestions[0].type == SuggestionType::kDatalistEntry) {
+    AutofillMetrics::LogDataListSuggestionsShown();
+  }
   // Autofill popups should only be shown in focused windows because on Windows
   // the popup may overlap the focused window (see crbug.com/1239760).
   if (auto* rwhv = web_contents_->GetRenderWidgetHostView();
@@ -210,7 +255,6 @@ void AutofillPopupControllerImpl::Show(
 
   SetSuggestions(std::move(suggestions));
 
-  trigger_source_ = trigger_source;
   should_ignore_mouse_observed_outside_item_bounds_check_ =
       kTriggerSourcesExemptFromPaintChecks.contains(trigger_source_);
   if (!kTriggerSourcesExemptFromTimeReset.contains(trigger_source_)) {
@@ -221,19 +265,10 @@ void AutofillPopupControllerImpl::Show(
     OnSuggestionsChanged();
   } else {
     bool has_parent = parent_controller_ && parent_controller_->get();
-    auto search_bar_config =
-        trigger_source_ ==
-                AutofillSuggestionTriggerSource::kManualFallbackPasswords
-            ? std::optional<AutofillPopupView::SearchBarConfig>(
-                  {.placeholder = l10n_util::GetStringUTF16(
-                       IDS_AUTOFILL_POPUP_SEARCH_BAR_PASSWORDS_INPUT_PLACEHOLDER),
-                   .no_results_message = l10n_util::GetStringUTF16(
-                       IDS_AUTOFILL_POPUP_SEARCH_BAR_PASSWORDS_NOT_FOUND)})
-            : std::nullopt;
     view_ = has_parent
                 ? parent_controller_->get()->CreateSubPopupView(GetWeakPtr())
                 : AutofillPopupView::Create(GetWeakPtr(),
-                                            std::move(search_bar_config));
+                                            GetSearchBarConfig(trigger_source));
 
     // It is possible to fail to create the popup, in this case
     // treat the popup as hiding right away.
@@ -251,8 +286,6 @@ void AutofillPopupControllerImpl::Show(
   }
 
   if (IsRootPopup()) {
-    shown_time_ = base::TimeTicks::Now();
-
     // We may already be observing from a previous `Show` call.
     // TODO(crbug.com/41486228): Consider not to recycle views or controllers
     // and only permit a single call to `Show`.
@@ -307,9 +340,12 @@ bool AutofillPopupControllerImpl::IsViewVisibilityAcceptingThresholdEnabled()
 }
 
 void AutofillPopupControllerImpl::Hide(SuggestionHidingReason reason) {
-  if ((reason == SuggestionHidingReason::kFocusChanged ||
-       reason == SuggestionHidingReason::kEndEditing) &&
-      view_ && view_->HasFocus()) {
+  const bool ignore_focus_loss =
+      *ignore_focus_loss_ || (view_ && view_->HasFocus());
+  // The end editing signal is sent when the currently focused field in the
+  // renderer loses focus.
+  if (ignore_focus_loss && (reason == SuggestionHidingReason::kFocusChanged ||
+                            reason == SuggestionHidingReason::kEndEditing)) {
     return;
   }
 
@@ -335,13 +371,12 @@ void AutofillPopupControllerImpl::Hide(SuggestionHidingReason reason) {
   AutofillMetrics::LogAutofillSuggestionHidingReason(
       suggestions_filling_product_, reason);
 
-  if (IsRootPopup() && shown_time_) {
-    AutofillMetrics::LogAutofillPopupVisibleDuration(
-        suggestions_filling_product_, base::TimeTicks::Now() - *shown_time_);
-    shown_time_.reset();
-  }
-
   HideViewAndDie();
+}
+
+bool AutofillPopupControllerImpl::HasCreditCardSuggestions() const {
+  return delegate_ &&
+         delegate_->GetMainFillingProduct() == FillingProduct::kCreditCard;
 }
 
 void AutofillPopupControllerImpl::ViewDestroyed() {
@@ -354,7 +389,9 @@ void AutofillPopupControllerImpl::OnSuggestionsChanged() {
   OnSuggestionsChanged(/*prefer_prev_arrow_side=*/false);
 }
 
-void AutofillPopupControllerImpl::AcceptSuggestion(int index) {
+void AutofillPopupControllerImpl::AcceptSuggestion(
+    int index,
+    AutofillMetrics::SuggestionAcceptedMethod accept_method) {
   CHECK_LT(base::checked_cast<size_t>(index), GetSuggestions().size());
   CHECK(IsAcceptableSuggestionType(GetSuggestions()[index].type));
 
@@ -385,6 +422,8 @@ void AutofillPopupControllerImpl::AcceptSuggestion(int index) {
   AutofillMetrics::LogPopupInteraction(suggestions_filling_product_,
                                        GetPopupLevel(),
                                        PopupInteraction::kSuggestionAccepted);
+  base::UmaHistogramEnumeration("Autofill.SuggestionAccepted.Method",
+                                accept_method);
   delegate_->DidAcceptSuggestion(suggestion,
                                  AutofillSuggestionDelegate::SuggestionMetadata{
                                      .row = index,
@@ -427,6 +466,43 @@ void AutofillPopupControllerImpl::OnSuggestionsChanged(
   if (view_) {
     view_->OnSuggestionsChanged(prefer_prev_arrow_side);
   }
+}
+
+std::optional<AutofillPopupView::SearchBarConfig>
+AutofillPopupControllerImpl::GetSearchBarConfig(
+    AutofillSuggestionTriggerSource trigger_source) const {
+  switch (trigger_source) {
+    case AutofillSuggestionTriggerSource::kAtMemory:
+      return AutofillPopupView::SearchBarConfig{
+          .placeholder = l10n_util::GetStringUTF16(
+              IDS_AUTOFILL_AT_MEMORY_POPUP_SEARCH_BAR_PLACEHOLDER),
+          // TODO(crbug.com/484900654): Add a localized "no results" label.
+          .no_results_message = u""};
+    case AutofillSuggestionTriggerSource::kManualFallbackPasswords:
+      return AutofillPopupView::SearchBarConfig{
+          .placeholder = l10n_util::GetStringUTF16(
+              IDS_AUTOFILL_POPUP_SEARCH_BAR_PASSWORDS_INPUT_PLACEHOLDER),
+          .no_results_message = l10n_util::GetStringUTF16(
+              IDS_AUTOFILL_POPUP_SEARCH_BAR_PASSWORDS_NOT_FOUND)};
+    case AutofillSuggestionTriggerSource::kFormControlElementClicked:
+    case AutofillSuggestionTriggerSource::kTextareaFocusedWithoutClick:
+    case AutofillSuggestionTriggerSource::kContentEditableClicked:
+    case AutofillSuggestionTriggerSource::kTextFieldValueChanged:
+    case AutofillSuggestionTriggerSource::kTextFieldDidReceiveKeyDown:
+    case AutofillSuggestionTriggerSource::kOpenTextDataListChooser:
+    case AutofillSuggestionTriggerSource::kPasswordManager:
+    case AutofillSuggestionTriggerSource::kiOS:
+    case AutofillSuggestionTriggerSource::kManualFallbackPlusAddresses:
+    case AutofillSuggestionTriggerSource::kComposeDialogLostFocus:
+    case AutofillSuggestionTriggerSource::kComposeDelayedProactiveNudge:
+    case AutofillSuggestionTriggerSource::kPasswordManagerProcessedFocusedField:
+    case AutofillSuggestionTriggerSource::kPlusAddressUpdatedInBrowserProcess:
+    case AutofillSuggestionTriggerSource::kProactivePasswordRecovery:
+    case AutofillSuggestionTriggerSource::kGlic:
+    case AutofillSuggestionTriggerSource::kUnspecified:
+      return std::nullopt;
+  }
+  NOTREACHED();
 }
 
 void AutofillPopupControllerImpl::UpdateFilteredSuggestions() {
@@ -478,11 +554,13 @@ bool AutofillPopupControllerImpl::RemoveSuggestion(
     case FillingProduct::kAddress:
       switch (removal_method) {
         case AutofillMetrics::SingleEntryRemovalMethod::
-            kKeyboardShiftDeletePressed:
-          AutofillMetrics::LogDeleteAddressProfileFromPopup();
+            kKeyboardShiftDeletePressed: {
+          MaybeRecordAddressDeletedMetric(web_contents_.get(),
+                                          GetSuggestions()[list_index]);
           break;
+        }
         case AutofillMetrics::SingleEntryRemovalMethod::kKeyboardAccessory:
-          AutofillMetrics::LogDeleteAddressProfileFromKeyboardAccessory();
+          NOTREACHED(base::NotFatalUntil::M144);
           break;
         case AutofillMetrics::SingleEntryRemovalMethod::kDeleteButtonClicked:
           NOTREACHED();
@@ -502,10 +580,16 @@ bool AutofillPopupControllerImpl::RemoveSuggestion(
     case FillingProduct::kNone:
     case FillingProduct::kMerchantPromoCode:
     case FillingProduct::kIban:
+    case FillingProduct::kLoyaltyCard:
+    case FillingProduct::kPasskey:
     case FillingProduct::kPassword:
     case FillingProduct::kCompose:
     case FillingProduct::kPlusAddresses:
     case FillingProduct::kAutofillAi:
+    case FillingProduct::kIdentityCredential:
+    case FillingProduct::kDataList:
+    case FillingProduct::kOneTimePassword:
+    case FillingProduct::kAtMemory:
       break;
   }
 
@@ -536,12 +620,6 @@ bool AutofillPopupControllerImpl::RemoveSuggestion(
 
 FillingProduct AutofillPopupControllerImpl::GetMainFillingProduct() const {
   return delegate_->GetMainFillingProduct();
-}
-
-std::optional<AutofillClient::PopupScreenLocation>
-AutofillPopupControllerImpl::GetPopupScreenLocation() const {
-  return view_ ? view_->GetPopupScreenLocation()
-               : std::make_optional<AutofillClient::PopupScreenLocation>();
 }
 
 bool AutofillPopupControllerImpl::HasSuggestions() const {
@@ -610,14 +688,12 @@ int AutofillPopupControllerImpl::GetPopupLevel() const {
 }
 
 void AutofillPopupControllerImpl::FireControlsChangedEvent(bool is_show) {
-  if (!accessibility_state_utils::IsScreenReaderEnabled()) {
+  if (!content::BrowserAccessibilityState::GetInstance()
+           ->GetAccessibilityMode()
+           .has_mode(ui::AXMode::kExtendedProperties)) {
+    // Skip this additional tree processing unless the overall AXMode for the
+    // browser process contains the flag for extended properties.
     return;
-  }
-
-  // Retrieve the ax tree id associated with the current web contents.
-  ui::AXTreeID tree_id;
-  if (content::RenderFrameHost* rfh = web_contents_->GetFocusedFrame()) {
-    tree_id = rfh->GetAXTreeID();
   }
 
   // In order to get the AXPlatformNode for the ax node id, we first need
@@ -628,11 +704,11 @@ void AutofillPopupControllerImpl::FireControlsChangedEvent(bool is_show) {
     return;
   }
 
+  // Retrieve the ax tree id associated with the current web contents.
   ui::AXPlatformNodeDelegate* root_platform_node_delegate =
       root_platform_node->GetDelegate();
-  if (!root_platform_node_delegate) {
-    return;
-  }
+  ui::AXTreeID tree_id =
+      root_platform_node_delegate->GetTreeData().focused_tree_id;
 
   // Now get the target node from its tree ID and node ID.
   ui::AXPlatformNode* target_node =
@@ -762,7 +838,8 @@ AutofillPopupControllerImpl::OpenSubPopup(
   // pointer before, so that this method returns null when that happens.
   sub_popup_controller_ = controller->weak_ptr_factory_.GetWeakPtr();
   controller->Show(ui_session_id_, std::move(suggestions), trigger_source_,
-                   autoselect_first_suggestion);
+                   autoselect_first_suggestion,
+                   AutofillSuggestionsIgnoreFocusLoss(false));
   return sub_popup_controller_;
 }
 
@@ -795,6 +872,25 @@ AutofillPopupControllerImpl::GetSuggestionFilterMatches() const {
 
 void AutofillPopupControllerImpl::SetFilter(
     std::optional<SuggestionFilter> filter) {
+  if (suggestions_filling_product_ == FillingProduct::kAtMemory && filter) {
+    std::vector<Suggestion> suggestions;
+    if (ContentAutofillClient* client =
+            ContentAutofillClient::FromWebContents(web_contents_.get())) {
+      if (accessibility_annotator::AccessibilityQueryService* query_service =
+              client->GetAccessibilityQueryService()) {
+        for (const accessibility_annotator::MemorySearchResult& result :
+             query_service->Query(**filter)) {
+          Suggestion& s = suggestions.emplace_back(
+              result.value, SuggestionType::kAtMemorySearchResult);
+          s.labels = {{Suggestion::Text(result.description)}};
+          s.payload = Suggestion::AtMemoryPayload(result.value);
+          s.filtration_policy = Suggestion::FiltrationPolicy::kStatic;
+        }
+      }
+    }
+    SetSuggestions(std::move(suggestions));
+  }
+
   filter_ = std::move(filter);
   UpdateFilteredSuggestions();
   OnSuggestionsChanged(/*prefer_prev_arrow_side=*/true);

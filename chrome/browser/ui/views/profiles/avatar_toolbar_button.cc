@@ -19,33 +19,46 @@
 #include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/avatar_menu.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_ui_util.h"
 #include "chrome/browser/themes/theme_properties.h"
+#include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
+#include "chrome/browser/ui/profiles/profile_colors_util.h"
+#include "chrome/browser/ui/signin/dice_migration_service.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/view_ids.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/profiles/avatar_toolbar_button_delegate.h"
+#include "chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.h"
 #include "chrome/browser/ui/views/profiles/profile_menu_coordinator.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+#include "chrome/browser/webauthn/passkey_unlock_manager.h"
+#include "chrome/browser/webauthn/passkey_unlock_manager_factory.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/feature_engagement/public/tracker.h"
 #include "components/password_manager/content/common/web_ui_constants.h"
+#include "components/signin/public/base/signin_pref_names.h"
+#include "components/signin/public/base/signin_prefs.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/tribool.h"
+#include "components/sync/base/features.h"
 #include "components/user_education/common/user_education_class_properties.h"
 #include "content/public/common/url_utils.h"
 #include "google_apis/gaia/gaia_id.h"
@@ -57,11 +70,17 @@
 #include "ui/base/theme_provider.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/color/color_provider.h"
+#include "ui/color/color_provider_key.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/color_palette.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/paint_vector_icon.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
+#include "ui/gfx/text_constants.h"
+#include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/animation/ink_drop.h"
+#include "ui/views/animation/ink_drop_host.h"
 #include "ui/views/controls/button/button_controller.h"
 #include "ui/views/controls/button/label_button_border.h"
 #include "ui/views/view_class_properties.h"
@@ -72,6 +91,38 @@ constexpr int kChromeRefreshImageLabelPadding = 6;
 
 // Value used to enlarge the AvatarIcon to accommodate for DIP scaling.
 constexpr int kAvatarIconEnlargement = 1;
+
+void UpdateProfileThemeColors(Browser* browser,
+                              const ui::ColorProvider* color_provider) {
+  if (!color_provider) {
+    return;
+  }
+  CHECK(browser);
+  Profile* profile = browser->profile();
+  CHECK(profile);
+  if (profile->IsOffTheRecord() || profile->IsGuestSession()) {
+    return;
+  }
+  if (web_app::AppBrowserController::IsWebApp(browser)) {
+    return;
+  }
+  ProfileAttributesEntry* entry =
+      g_browser_process->profile_manager()
+          ->GetProfileAttributesStorage()
+          .GetProfileAttributesWithPath(profile->GetPath());
+  if (!entry) {
+    return;
+  }
+  ThemeService* service = ThemeServiceFactory::GetForProfile(profile);
+  if (!service) {
+    return;
+  }
+  // Use default profile colors only for extension and system themes.
+  entry->SetProfileThemeColors(
+      ShouldUseDefaultProfileColors(*service)
+          ? GetDefaultProfileThemeColors(color_provider)
+          : GetCurrentProfileThemeColors(*color_provider, *service));
+}
 
 }  // namespace
 
@@ -84,9 +135,23 @@ AvatarToolbarButton::AvatarToolbarButton(BrowserView* browser_view)
                                         base::Unretained(this),
                                         /*is_source_accelerator=*/false)),
       browser_(browser_view->browser()),
-      creation_time_(base::TimeTicks::Now()) {
+      creation_time_(base::TimeTicks::Now()),
+      slide_animation_(this) {
   CHECK(browser_);
-  delegate_ = std::make_unique<AvatarToolbarButtonDelegate>(this, browser_);
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser_->profile());
+  if (identity_manager) {
+    identity_manager_observation_.Observe(identity_manager);
+  }
+#if BUILDFLAG(IS_CHROMEOS)
+  // On CrOS this button should only show as badging for Incognito, Guest and
+  // captivie portal signin. It's only enabled for non captive portal Incognito
+  // where a menu is available for closing all Incognito windows.
+  Profile* profile = browser_->profile();
+  CHECK(profile);
+  SetEnabled(profile->IsOffTheRecord() && !profile->IsGuestSession() &&
+             !profile->GetOTRProfileID().IsCaptivePortal());
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Activate on press for left-mouse-button only to mimic other MenuButtons
   // without drag-drop actions (specifically the adjacent browser menu).
@@ -112,28 +177,66 @@ AvatarToolbarButton::AvatarToolbarButton(BrowserView* browser_view)
   label()->SetSkipSubpixelRenderingOpacityCheck(true);
   label()->layer()->SetFillsBoundsOpaquely(false);
   label()->SetSubpixelRenderingEnabled(false);
+
+  // With default (EASE_OUT) tween type.
+  slide_animation_.SetSlideDuration(base::Milliseconds(200));
 }
 
 AvatarToolbarButton::~AvatarToolbarButton() = default;
 
 void AvatarToolbarButton::UpdateIcon() {
-  // If the delegate state manager isn't initialized, that means the widget is
-  // not set yet and the button doesn't have access to the theme provider to set
-  // colors. Defer updating until AddedToWidget(). This may get called as a
-  // result of OnUserIdentityChanged() called from the constructor when the
-  // button is not yet added to the ToolbarView's hierarchy.
-  if (!delegate_->IsStateManagerInitialized()) {
+  // If the state manager isn't initialized, that means the widget is not set
+  // yet and the button doesn't have access to the theme provider to set colors.
+  // Defer updating until AddedToWidget(). This may get called as a result of
+  // OnUserIdentityChanged() called from the constructor when the button is not
+  // yet added to the ToolbarView's hierarchy.
+  if (!state_manager_) {
     return;
   }
 
   const int icon_size = GetIconSize();
-  ui::ImageModel icon = delegate_->GetAvatarIcon(
+  const ui::ColorProvider* const color_provider = GetColorProvider();
+  CHECK(color_provider);
+  StateProvider* state_provider = state_manager_->GetActiveStateProvider();
+  CHECK(state_provider);
+  auto [icon, icon_type] = state_provider->GetAvatarIcon(
       icon_size, GetForegroundColor(ButtonState::STATE_NORMAL),
-      GetColorProvider());
+      *color_provider);
 
   SetImageModel(ButtonState::STATE_NORMAL, icon);
   SetImageModel(ButtonState::STATE_DISABLED,
                 ui::GetDefaultDisabledIconFromImageModel(icon));
+
+  // In forced-colors mode, re-color the placeholder avatar for
+  // hover/pressed/highlighted states so it remains visible against the
+  // opaque ink drop background. Cache both icons so
+  // OnInkDropHighlightedChanged() can swap them cheaply.
+  const ui::NativeTheme* theme = GetNativeTheme();
+  if (theme &&
+      theme->forced_colors() != ui::ColorProviderKey::ForcedColors::kNone &&
+      icon_type == AvatarIconType::kPlaceholder) {
+    forced_colors_normal_icon_ = icon;
+    const SkColor hovered_color =
+        color_provider->GetColor(ui::kColorIconHovered);
+    forced_colors_hovered_icon_ =
+        ui::ImageModel::FromImage(profiles::GetSizedAvatarIcon(
+            profiles::GetPlaceholderAvatarIconWithColors(
+                hovered_color, hovered_color, icon_size,
+                profiles::PlaceholderAvatarIconParams{.has_padding = false,
+                                                      .has_background = false}),
+            icon_size, icon_size, profiles::SHAPE_CIRCLE));
+    SetImageModel(ButtonState::STATE_HOVERED, forced_colors_hovered_icon_);
+    SetImageModel(ButtonState::STATE_PRESSED, forced_colors_hovered_icon_);
+
+    // Also override STATE_NORMAL when the ink drop is highlighted
+    // (e.g. profile menu bubble is open).
+    OnInkDropHighlightedChanged();
+  } else {
+    forced_colors_normal_icon_ = ui::ImageModel();
+    forced_colors_hovered_icon_ = ui::ImageModel();
+    SetImageModel(ButtonState::STATE_HOVERED, std::nullopt);
+    SetImageModel(ButtonState::STATE_PRESSED, std::nullopt);
+  }
 
   observer_list_.Notify(&Observer::OnIconUpdated);
 }
@@ -141,16 +244,26 @@ void AvatarToolbarButton::UpdateIcon() {
 void AvatarToolbarButton::AddedToWidget() {
   // `AddedToWidget()` can potentially be called more than once. E.g: on Mac
   // when entering/exiting fullscreen.
-  if (!delegate_->IsStateManagerInitialized()) {
-    delegate_->InitializeStateManager();
+  if (!state_manager_) {
+    state_manager_ =
+        std::make_unique<AvatarToolbarButtonStateManager>(*this, browser_);
+    state_manager_->InitializeStates();
   }
 
   ToolbarButton::AddedToWidget();
 
   // A call to `OnThemeChanged()` occurred before adding the widget, and could
-  // not be processed since the delegate was not initialized yet.
+  // not be processed since the state manager was not initialized yet.
   // This will also end up calling `UpdateIcon()`.
   OnThemeChanged();
+}
+
+void AvatarToolbarButton::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+  ToolbarButton::OnBoundsChanged(previous_bounds);
+  // This is needed to update the layout insets when the button is resized.
+  // `ToolbarButton::SetHighlight` may NOT clear the text immediately when the
+  // text is empty (clearing is delayed until the bounds are changed).
+  UpdateLayoutInsets();
 }
 
 void AvatarToolbarButton::Layout(PassKey) {
@@ -175,13 +288,61 @@ void AvatarToolbarButton::Layout(PassKey) {
   image->SetSize(image_size);
 }
 
+void AvatarToolbarButton::AnimateTextChange(
+    StateProvider* state_provider,
+    const ui::ColorProvider* color_provider) {
+  const std::u16string new_text = state_provider->GetText();
+  const std::u16string_view current_text = GetText();
+
+  if (new_text == current_text ||
+      gfx::ScopedAnimationDurationScaleMode::is_zero()) {
+    SetHighlight(new_text, state_provider->GetHighlightColor(*color_provider));
+    return;
+  }
+
+  label()->SetElideBehavior(gfx::NO_ELIDE);
+
+  if (!current_text.empty() && new_text.empty()) {
+    // Defer SetHighlight() to AnimationEnded() to avoid text disappearing and
+    // collapsing the animation immediately.
+    slide_animation_.Hide();
+    return;
+  }
+
+  SetHighlight(new_text, state_provider->GetHighlightColor(*color_provider));
+
+  if (current_text.empty()) {
+    slide_animation_.Show();
+    return;
+  }
+
+  // Animate resizing between two non-empty texts.
+  UpdateLayoutInsets();
+  const int icon_width =
+      ::GetLayoutInsets(TOOLBAR_BUTTON).width() + GetIconSize();
+  const int target_width =
+      ToolbarButton::CalculatePreferredSize(views::SizeBounds(width(), {}))
+          .width();
+  double start_value = 1.0;
+  if (target_width > icon_width) {
+    start_value =
+        static_cast<double>(width() - icon_width) / (target_width - icon_width);
+  }
+
+  slide_animation_.Reset(std::clamp(start_value, 0.0, 1.0));
+  slide_animation_.Show();
+}
+
 void AvatarToolbarButton::UpdateText() {
+  CHECK(state_manager_);
+  StateProvider* state_provider = state_manager_->GetActiveStateProvider();
+  CHECK(state_provider);
   const auto* const color_provider = GetColorProvider();
   CHECK(color_provider);
 
-  SetTooltipText(delegate_->GetAvatarTooltipText());
-  auto [text, color] = delegate_->GetTextAndColor(color_provider);
-  SetHighlight(text, color);
+  AnimateTextChange(state_provider, color_provider);
+
+  SetTooltipText(state_provider->GetAvatarTooltipText());
   UpdateAccessibilityLabel();
   // Update the layout insets after `SetHighlight()` since
   // text might be updated by setting the highlight.
@@ -207,8 +368,11 @@ void AvatarToolbarButton::UpdateText() {
 }
 
 void AvatarToolbarButton::UpdateAccessibilityLabel() {
+  CHECK(state_manager_);
+  StateProvider* state_provider = state_manager_->GetActiveStateProvider();
+  CHECK(state_provider);
   std::optional<std::u16string> accessibility_label =
-      delegate_->GetAccessibilityLabel();
+      state_provider->GetAccessibilityLabel();
 
   std::u16string name;
   std::u16string description;
@@ -225,18 +389,18 @@ void AvatarToolbarButton::UpdateAccessibilityLabel() {
   if (accessibility_label.has_value()) {
     if (button_content.empty()) {
       name = accessibility_label.value();
-      description = delegate_->GetAvatarTooltipText();
+      description = state_provider->GetAvatarTooltipText();
     } else {
       name = button_content;
       description = accessibility_label.value();
     }
   } else {
     if (button_content.empty()) {
-      name = delegate_->GetAvatarTooltipText();
+      name = state_provider->GetAvatarTooltipText();
       description = std::u16string();
     } else {
       name = button_content;
-      description = delegate_->GetAvatarTooltipText();
+      description = state_provider->GetAvatarTooltipText();
     }
   }
 
@@ -244,10 +408,54 @@ void AvatarToolbarButton::UpdateAccessibilityLabel() {
   GetViewAccessibility().SetDescription(description);
 }
 
+gfx::Size AvatarToolbarButton::CalculatePreferredSize(
+    const views::SizeBounds& available_size) const {
+  gfx::Size size = ToolbarButton::CalculatePreferredSize(available_size);
+  if (slide_animation_.is_animating()) {
+    int icon_width = ::GetLayoutInsets(TOOLBAR_BUTTON).width() + GetIconSize();
+    size.set_width(icon_width + (size.width() - icon_width) *
+                                    slide_animation_.GetCurrentValue());
+  }
+  return size;
+}
+
+void AvatarToolbarButton::AnimationProgressed(const gfx::Animation* animation) {
+  CHECK_EQ(animation, &slide_animation_);
+  PreferredSizeChanged();
+}
+
+void AvatarToolbarButton::AnimationEnded(const gfx::Animation* animation) {
+  CHECK_EQ(animation, &slide_animation_);
+  label()->SetElideBehavior(gfx::ELIDE_TAIL);
+  if (slide_animation_.GetCurrentValue() == 0.0) {
+    SetHighlight(std::u16string(), std::nullopt);
+    // When animation finishes hiding the pill update the layout.
+    UpdateText();
+  }
+}
+
 std::optional<SkColor> AvatarToolbarButton::GetHighlightTextColor() const {
+  CHECK(state_manager_);
+  StateProvider* state_provider = state_manager_->GetActiveStateProvider();
+  CHECK(state_provider);
   const auto* const color_provider = GetColorProvider();
   CHECK(color_provider);
-  return delegate_->GetHighlightTextColor(color_provider);
+
+  // For the identity pill hiding animation, text color is default foreground
+  // color to avoid defaulting to background color and text disappearing
+  // immediately.
+  std::optional<SkColor> color =
+      state_provider->GetHighlightTextColor(*color_provider);
+  if (color.has_value()) {
+    return color;
+  }
+
+  if (!GetText().empty()) {
+    return color_provider->GetColor(
+        kColorAvatarButtonHighlightDefaultForeground);
+  }
+
+  return std::nullopt;
 }
 
 std::optional<SkColor> AvatarToolbarButton::GetHighlightBorderColor() const {
@@ -257,57 +465,38 @@ std::optional<SkColor> AvatarToolbarButton::GetHighlightBorderColor() const {
 }
 
 void AvatarToolbarButton::UpdateInkdrop() {
-  auto [hover_color_id, ripple_color_id] = delegate_->GetInkdropColors();
+  CHECK(state_manager_);
+  StateProvider* state_provider = state_manager_->GetActiveStateProvider();
+  CHECK(state_provider);
+  auto [hover_color_id, ripple_color_id] = state_provider->GetInkdropColors();
   ConfigureToolbarInkdropForRefresh2023(this, hover_color_id, ripple_color_id);
 }
 
 bool AvatarToolbarButton::ShouldPaintBorder() const {
-  return IsLabelPresentAndVisible() && delegate_->ShouldPaintBorder();
+  if (!IsLabelPresentAndVisible()) {
+    return false;
+  }
+  CHECK(state_manager_);
+  StateProvider* state_provider = state_manager_->GetActiveStateProvider();
+  CHECK(state_provider);
+  return state_provider->ShouldPaintBorder();
 }
 
 bool AvatarToolbarButton::ShouldBlendHighlightColor() const {
-  return this->GetWidget() && this->GetWidget()->GetCustomTheme();
+  return false;
 }
 
-base::ScopedClosureRunner AvatarToolbarButton::ShowExplicitText(
+base::ScopedClosureRunner AvatarToolbarButton::SetExplicitButtonState(
     const std::u16string& text,
-    std::optional<std::u16string> accessibility_label) {
-  return delegate_->ShowExplicitText(text, accessibility_label);
+    std::optional<std::u16string> accessibility_label,
+    std::optional<base::RepeatingCallback<void(bool)>> explicit_action) {
+  CHECK(state_manager_);
+  return state_manager_->SetExplicitState(text, std::move(accessibility_label),
+                                          std::move(explicit_action));
 }
 
-void AvatarToolbarButton::ResetButtonAction() {
-  explicit_button_pressed_action_.Reset();
-  reset_button_action_button_closure_ptr_ = nullptr;
-}
-
-base::ScopedClosureRunner AvatarToolbarButton::SetExplicitButtonAction(
-    base::RepeatingClosure explicit_closure) {
-  // This logic is similar to the one in
-  // `AvatarToolbarButtonDelegate::ShowExplicitText()`.
-  // TODO(b/323516037): look into how to combine those into one struct for
-  // consistency.
-
-  // If an action was already set, enforce resetting it and invalidate the
-  // existing reset closure internally.
-  if (!explicit_button_pressed_action_.is_null()) {
-    // It is safe to run the scoped closure multiple times. It is a no-op after
-    // the first time.
-    reset_button_action_button_closure_ptr_->RunAndReset();
-  }
-
-  explicit_button_pressed_action_ = std::move(explicit_closure);
-
-  base::ScopedClosureRunner closure = base::ScopedClosureRunner(
-      base::BindRepeating(&AvatarToolbarButton::ResetButtonAction,
-                          weak_ptr_factory_.GetWeakPtr()));
-  // Keep a pointer to the current active closure in case the current action was
-  // reset from another call to `SetExplicitButtonAction()`.
-  reset_button_action_button_closure_ptr_ = &closure;
-  return closure;
-}
-
-bool AvatarToolbarButton::HasExplicitButtonAction() const {
-  return !explicit_button_pressed_action_.is_null();
+bool AvatarToolbarButton::HasExplicitButtonState() const {
+  return state_manager_->HasExplicitButtonState();
 }
 
 void AvatarToolbarButton::SetButtonActionDisabled(bool disabled) {
@@ -333,15 +522,16 @@ void AvatarToolbarButton::MaybeShowProfileSwitchIPH() {
 
   // This will show the promo only after the IPH system is properly initialized.
   if (!web_app::AppBrowserController::IsWebApp(browser_)) {
-    browser_->window()->MaybeShowStartupFeaturePromo(
+    BrowserUserEducationInterface::From(browser_)->MaybeShowStartupFeaturePromo(
         feature_engagement::kIPHProfileSwitchFeature);
   } else {
     // Installable PasswordManager WebUI is the only web app that has an avatar
     // toolbar button.
     auto app_url = browser_->app_controller()->GetAppStartUrl();
-    CHECK(content::HasWebUIScheme(app_url) &&
-          (app_url.host() == password_manager::kChromeUIPasswordManagerHost));
-    browser_->window()->MaybeShowStartupFeaturePromo(
+    CHECK(
+        content::HasWebUIScheme(app_url) &&
+        (app_url.GetHost() == password_manager::kChromeUIPasswordManagerHost));
+    BrowserUserEducationInterface::From(browser_)->MaybeShowStartupFeaturePromo(
         feature_engagement::kIPHPasswordsWebAppProfileSwitchFeature);
   }
 }
@@ -361,7 +551,7 @@ void AvatarToolbarButton::MaybeShowSupervisedUserSignInIPH() {
 
   auto account_info = identity_manager->FindExtendedAccountInfoByAccountId(
       identity_manager->GetPrimaryAccountId(signin::ConsentLevel::kSignin));
-  if (account_info.capabilities.is_subject_to_parental_controls() !=
+  if (account_info.GetAccountCapabilities().is_subject_to_parental_controls() !=
       signin::Tribool::kTrue) {
     return;
   }
@@ -386,8 +576,56 @@ void AvatarToolbarButton::MaybeShowSupervisedUserSignInIPH() {
 
   user_education::FeaturePromoParams params(
       feature_engagement::kIPHSupervisedUserProfileSigninFeature);
-  params.title_params = base::UTF8ToUTF16(account_info.given_name);
-  browser_->window()->MaybeShowFeaturePromo(std::move(params));
+  params.title_params =
+      base::UTF8ToUTF16(account_info.GetGivenName().value_or(""));
+  BrowserUserEducationInterface::From(browser_)->MaybeShowFeaturePromo(
+      std::move(params));
+}
+
+void AvatarToolbarButton::MaybeShowSignInBenefitsIPH() {
+  if (!base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos) ||
+      !base::FeatureList::IsEnabled(
+          feature_engagement::kIPHSignInBenefitsFeature)) {
+    return;
+  }
+
+  // Prevent showing the IPH bubble right when the browser was created. Wait a
+  // small delay for a smoother animation.
+  base::TimeDelta time_since_creation = base::TimeTicks::Now() - creation_time_;
+  if (time_since_creation < g_iph_min_delay_after_creation) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&AvatarToolbarButton::MaybeShowSignInBenefitsIPH,
+                       weak_ptr_factory_.GetWeakPtr()),
+        g_iph_min_delay_after_creation - time_since_creation);
+    return;
+  }
+
+  Profile* profile = browser_->profile();
+  CHECK(profile);
+
+  // The IPH only concerns signed-in, non-syncing profiles.
+  signin::IdentityManager* const identity_manager =
+      IdentityManagerFactory::GetForProfile(profile);
+  if (!identity_manager ||
+      !identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin) ||
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync)) {
+    return;
+  }
+
+  PrefService* prefs = profile->GetPrefs();
+  CHECK(prefs);
+
+  // Users who sign in after the migration and users migrated from DICe will be
+  // notified with other promos communicating sign-in benefits.
+  if (prefs->GetBoolean(prefs::kPrimaryAccountSetAfterSigninMigration) ||
+      prefs->GetBoolean(kDiceMigrationMigrated)) {
+    return;
+  }
+
+  BrowserUserEducationInterface::From(browser_)->MaybeShowStartupFeaturePromo(
+      feature_engagement::kIPHSignInBenefitsFeature);
 }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
@@ -395,14 +633,11 @@ void AvatarToolbarButton::MaybeShowExplicitBrowserSigninPreferenceRememberedIPH(
     const AccountInfo& account_info) {
   user_education::FeaturePromoParams params(
       feature_engagement::kIPHExplicitBrowserSigninPreferenceRememberedFeature,
-      account_info.gaia.ToString());
-  params.title_params = base::UTF8ToUTF16(account_info.given_name);
-  browser_->window()->MaybeShowFeaturePromo(std::move(params));
-}
-
-void AvatarToolbarButton::MaybeShowWebSignoutIPH(const GaiaId& gaia_id) {
-  browser_->window()->MaybeShowFeaturePromo(user_education::FeaturePromoParams(
-      feature_engagement::kIPHSignoutWebInterceptFeature, gaia_id.ToString()));
+      account_info.GetGaiaId().ToString());
+  params.title_params =
+      base::UTF8ToUTF16(account_info.GetGivenName().value_or(""));
+  BrowserUserEducationInterface::From(browser_)->MaybeShowFeaturePromo(
+      std::move(params));
 }
 
 void AvatarToolbarButton::OnMouseExited(const ui::MouseEvent& event) {
@@ -417,13 +652,21 @@ void AvatarToolbarButton::OnBlur() {
 
 void AvatarToolbarButton::OnThemeChanged() {
   ToolbarButton::OnThemeChanged();
-  if (!delegate_->IsStateManagerInitialized()) {
+  if (!state_manager_) {
     return;
   }
 
-  delegate_->OnThemeChanged(GetColorProvider());
+  UpdateProfileThemeColors(browser_, GetColorProvider());
   UpdateText();
   UpdateInkdrop();
+
+  // Update icon when ink drop highlight changes (for forced-colors mode).
+  if (auto* ink_drop_host = views::InkDrop::Get(this)) {
+    ink_drop_highlight_subscription_ =
+        ink_drop_host->AddHighlightedChangedCallback(base::BindRepeating(
+            &AvatarToolbarButton::OnInkDropHighlightedChanged,
+            base::Unretained(this)));
+  }
 }
 
 // static
@@ -439,14 +682,91 @@ void AvatarToolbarButton::ButtonPressed(bool is_source_accelerator) {
     return;
   }
 
-  if (!explicit_button_pressed_action_.is_null()) {
-    explicit_button_pressed_action_.Run();
+#if !BUILDFLAG(IS_CHROMEOS)
+  if (BrowserUserEducationInterface::From(browser_)->IsFeaturePromoActive(
+          feature_engagement::kIPHPasswordsSavePrimingPromoFeature)) {
+    BrowserUserEducationInterface::From(browser_)
+        ->NotifyFeaturePromoFeatureUsed(
+            feature_engagement::kIPHPasswordsSavePrimingPromoFeature,
+            FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
+  }
+
+  if (webauthn::PasskeyUnlockManager::IsPasskeyUnlockErrorUiEnabled()) {
+    webauthn::PasskeyUnlockManager* passkey_unlock_manager =
+        webauthn::PasskeyUnlockManagerFactory::GetForProfile(
+            browser_->profile());
+    if (passkey_unlock_manager &&
+        passkey_unlock_manager->ShouldDisplayErrorUi()) {
+      webauthn::PasskeyUnlockManager::RecordErrorUIEventType(
+          webauthn::PasskeyUnlockManager::ErrorUIEventType::
+              kAvatarButtonPressed);
+    }
+  }
+#endif
+
+  // Notify observers before the action is performed to allow them to close any
+  // open dialogs.
+  observer_list_.Notify(&Observer::OnButtonPressed);
+
+  CHECK(state_manager_);
+  StateProvider* active_state_provider =
+      state_manager_->GetActiveStateProvider();
+  CHECK(active_state_provider);
+  std::optional<base::RepeatingCallback<void(bool)>> action_override =
+      active_state_provider->GetButtonActionOverride();
+  if (action_override.has_value()) {
+    action_override->Run(is_source_accelerator);
     return;
   }
 
-  // Default behavior, shows the profile menu.
-  ProfileMenuCoordinator::GetOrCreateForBrowser(browser_)->Show(
+  // By default, show the profile menu.
+  browser_->GetFeatures().profile_menu_coordinator()->Show(
       is_source_accelerator);
+}
+
+void AvatarToolbarButton::OnPrimaryAccountChanged(
+    const signin::PrimaryAccountChangeEvent& event_details) {
+  // Try showing the IPH for signin preference remembered.
+  if (event_details.GetEventTypeFor(signin::ConsentLevel::kSignin) !=
+          signin::PrimaryAccountChangeEvent::Type::kSet ||
+      event_details.GetSetPrimaryAccountAccessPoint() !=
+          signin_metrics::AccessPoint::kSigninChoiceRemembered) {
+    return;
+  }
+
+  GaiaId gaia_id = event_details.GetCurrentState().primary_account.gaia;
+  Profile* profile = browser_->profile();
+  CHECK(profile);
+  PrefService* prefs = profile->GetPrefs();
+  CHECK(prefs);
+  const SigninPrefs signin_prefs(*prefs);
+  std::optional<base::Time> last_signout_time =
+      signin_prefs.GetChromeLastSignoutTime(gaia_id);
+  if (last_signout_time &&
+      base::Time::Now() - last_signout_time.value() < base::Days(14)) {
+    // Less than two weeks since the last sign out event.
+    return;
+  }
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile);
+  CHECK(identity_manager);
+
+  AccountInfo account_info = identity_manager->FindExtendedAccountInfo(
+      event_details.GetCurrentState().primary_account);
+  if (account_info.GetGivenName().has_value()) {
+    MaybeShowExplicitBrowserSigninPreferenceRememberedIPH(account_info);
+  } else {
+    gaia_id_for_signin_choice_remembered_ = account_info.GetGaiaId();
+  }
+}
+
+void AvatarToolbarButton::OnExtendedAccountInfoUpdated(
+    const AccountInfo& info) {
+  if (info.GetGaiaId() == gaia_id_for_signin_choice_remembered_ &&
+      info.GetGivenName().has_value()) {
+    gaia_id_for_signin_choice_remembered_ = GaiaId();
+    MaybeShowExplicitBrowserSigninPreferenceRememberedIPH(info);
+  }
 }
 
 void AvatarToolbarButton::AfterPropertyChange(const void* key,
@@ -460,22 +780,10 @@ void AvatarToolbarButton::AfterPropertyChange(const void* key,
 }
 
 SkColor AvatarToolbarButton::GetForegroundColor(ButtonState state) const {
-  bool has_custom_theme =
-      this->GetWidget() && this->GetWidget()->GetCustomTheme();
-
-  // If there is a custom theme use the `ToolbarButton` version of
-  // `GetForegroundColor()` This is to avoid creating new colorIds for icons for
-  // all the different states. With chrome refresh and without any custom theme,
-  // the color would be same as the label color.
-  if (!has_custom_theme && IsLabelPresentAndVisible()) {
-    const std::optional<SkColor> foreground_color = GetHighlightTextColor();
-    const auto* const color_provider = GetColorProvider();
-    return foreground_color.has_value()
-               ? foreground_color.value()
-               : color_provider->GetColor(
-                     kColorAvatarButtonHighlightDefaultForeground);
+  if (IsLabelPresentAndVisible()) {
+    return GetHighlightTextColor().value_or(GetColorProvider()->GetColor(
+        kColorAvatarButtonHighlightDefaultForeground));
   }
-
   return ToolbarButton::GetForegroundColor(state);
 }
 
@@ -491,10 +799,20 @@ void AvatarToolbarButton::UpdateLayoutInsets() {
       IsLabelPresentAndVisible() ? AVATAR_CHIP_PADDING : TOOLBAR_BUTTON));
 }
 
-int AvatarToolbarButton::GetIconSize() const {
-  return ui::TouchUiController::Get()->touch_ui()
-             ? kDefaultTouchableIconSize
-             : kDefaultIconSizeChromeRefresh;
+void AvatarToolbarButton::OnInkDropHighlightedChanged() {
+  // In forced-colors mode, swap STATE_NORMAL between the cached normal and
+  // hovered icons based on the ink drop highlight state.
+  if (forced_colors_hovered_icon_.IsEmpty()) {
+    return;
+  }
+  CHECK(!forced_colors_normal_icon_.IsEmpty());
+  const auto* ink_drop_host = views::InkDrop::Get(this);
+  CHECK(ink_drop_host);
+  if (ink_drop_host->GetHighlighted()) {
+    SetImageModel(ButtonState::STATE_NORMAL, forced_colors_hovered_icon_);
+  } else {
+    SetImageModel(ButtonState::STATE_NORMAL, forced_colors_normal_icon_);
+  }
 }
 
 void AvatarToolbarButton::AddObserver(Observer* observer) {
@@ -509,20 +827,36 @@ void AvatarToolbarButton::RemoveObserver(Observer* observer) {
 base::AutoReset<std::optional<base::TimeDelta>>
 AvatarToolbarButton::CreateScopedInfiniteDelayOverrideForTesting(
     AvatarDelayType delay_type) {
-  return AvatarToolbarButtonDelegate::
+  return AvatarToolbarButtonStateManager::
       CreateScopedInfiniteDelayOverrideForTesting(delay_type);
 }
 
-void AvatarToolbarButton::TriggerTimeoutForTesting(AvatarDelayType delay_type) {
-  delegate_->TriggerTimeoutForTesting(delay_type);  // IN-TEST
+void AvatarToolbarButton::ClearActiveStateForTesting() {
+  CHECK(state_manager_);
+  StateProvider* state_provider = state_manager_->GetActiveStateProvider();
+  CHECK(state_provider);
+  state_provider->ClearForTesting();
 }
 
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
 // static
 base::AutoReset<std::optional<base::TimeDelta>> AvatarToolbarButton::
     CreateScopedZeroDelayOverrideSigninPendingTextForTesting() {
-  return AvatarToolbarButtonDelegate::
+  return AvatarToolbarButtonStateManager::
       CreateScopedZeroDelayOverrideSigninPendingTextForTesting();
 }
+
+void AvatarToolbarButton::ForceShowingPromoForTesting() {
+  CHECK(state_manager_);
+  state_manager_->ForceShowingPromoForTesting();
+}
+
+bool AvatarToolbarButton::
+    GetStateAndFireSignedOutTriggerDelayTimerForTesting() {
+  CHECK(state_manager_);
+  return state_manager_->GetStateAndFireSignedOutTriggerDelayTimerForTesting();
+}
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 BEGIN_METADATA(AvatarToolbarButton)
 END_METADATA

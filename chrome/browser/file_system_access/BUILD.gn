@@ -56,6 +56,13 @@ source_set("impl") {
     "//components/guest_view/buildflags",
     "//components/pdf/common:util",
   ]
+
+  if (is_android) {
+    deps += [ "//chrome/browser/ui/android/tab_model" ]
+  } else {
+    deps += [ "//chrome/browser/ui/browser_window" ]
+  }
+
   if (safe_browsing_mode != 0) {
     deps += [ "//components/safe_browsing/content/common:file_type_policies" ]
   }
@@ -113,6 +120,10 @@ if (!is_android) {
       "//ui/shell_dialogs",
       "//url",
     ]
+
+    if (is_chromeos) {
+      deps += [ "//chrome/browser/apps/app_service" ]
+    }
   }
 }
 

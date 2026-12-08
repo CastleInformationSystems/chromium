@@ -16,8 +16,10 @@
 #import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/omnibox/browser/omnibox_event_global_tracker.h"
+#import "components/omnibox/browser/omnibox_pref_names.h"
 #import "components/prefs/pref_service.h"
 #import "components/segmentation_platform/embedder/default_model/device_switcher_result_dispatcher.h"
+#import "ios/chrome/browser/bubble/model/utils.h"
 #import "ios/chrome/browser/bubble/ui_bundled/bubble_constants.h"
 #import "ios/chrome/browser/bubble/ui_bundled/bubble_presenter_delegate.h"
 #import "ios/chrome/browser/bubble/ui_bundled/bubble_util.h"
@@ -26,7 +28,10 @@
 #import "ios/chrome/browser/bubble/ui_bundled/gesture_iph/gesture_in_product_help_view_delegate.h"
 #import "ios/chrome/browser/bubble/ui_bundled/gesture_iph/toolbar_swipe_gesture_in_product_help_view.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
-#import "ios/chrome/browser/iph_for_new_chrome_user/model/utils.h"
+#import "ios/chrome/browser/fullscreen/ui_bundled/animated_scoped_fullscreen_disabler.h"
+#import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
+#import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
 #import "ios/chrome/browser/ntp/shared/metrics/feed_metrics_recorder.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presenter.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presenter_observer_bridge.h"
@@ -38,13 +43,14 @@
 #import "ios/chrome/browser/shared/model/url/url_util.h"
 #import "ios/chrome/browser/shared/model/utils/first_run_util.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
+#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/page_action_menu_entry_point_commands.h"
 #import "ios/chrome/browser/shared/public/commands/popup_menu_commands.h"
 #import "ios/chrome/browser/shared/public/commands/tab_strip_commands.h"
 #import "ios/chrome/browser/shared/public/commands/toolbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
-#import "ios/chrome/browser/shared/ui/elements/custom_highlight_button.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/named_guide.h"
 #import "ios/chrome/browser/shared/ui/util/rtl_geometry.h"
@@ -97,18 +103,32 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
   // Whether the presenter is started.
   BOOL _started;
 
+  // The fullscreen controller and disabler to block fullscreen momentarily for
+  // some bubbles while they present.
+  raw_ptr<FullscreenController> _fullscreenController;
+  std::unique_ptr<AnimatedScopedFullscreenDisabler> _animatedFullscreenDisabler;
+
   // List of existing bubble view presenters.
   BubbleViewControllerPresenter* _bottomToolbarTipBubblePresenter;
   BubbleViewControllerPresenter* _discoverFeedHeaderMenuTipBubblePresenter;
   BubbleViewControllerPresenter* _homeCustomizationMenuTipBubblePresenter;
+  BubbleViewControllerPresenter*
+      _homeBackgroundCustomizationMenuTipBubblePresenter;
   BubbleViewControllerPresenter* _readingListTipBubblePresenter;
-  BubbleViewControllerPresenter* _followWhileBrowsingBubbleTipPresenter;
   BubbleViewControllerPresenter* _defaultPageModeTipBubblePresenter;
   BubbleViewControllerPresenter* _whatsNewBubblePresenter;
   BubbleViewControllerPresenter*
       _priceNotificationsWhileBrowsingBubbleTipPresenter;
   BubbleViewControllerPresenter* _lensKeyboardPresenter;
   BubbleViewControllerPresenter* _lensOverlayEntrypointBubblePresenter;
+  BubbleViewControllerPresenter* _settingsInOverflowMenuBubblePresenter;
+  BubbleViewControllerPresenter*
+      _switchAccountWithNTPIdentityDiscBubblePresenter;
+  BubbleViewControllerPresenter* _feedSwipeBubblePresenter;
+  BubbleViewControllerPresenter* _pageActionMenuBubblePresenter;
+  BubbleViewControllerPresenter* _readerModeOptionsBubblePresenter;
+  BubbleViewControllerPresenter* _geminiImageRemixBubblePresenter;
+  BubbleViewControllerPresenter* _pinSiteToMostVisitedTilesBubblePresenter;
 
   // List of existing gestural IPH views.
   GestureInProductHelpView* _pullToRefreshGestureIPH;
@@ -121,6 +141,8 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
                 engagementTracker:
                     (raw_ptr<feature_engagement::Tracker>)engagementTracker
                      webStateList:(raw_ptr<WebStateList>)webStateList
+             fullscreenController:
+                 (raw_ptr<FullscreenController>)fullscreenController
     overlayPresenterForWebContent:
         (raw_ptr<OverlayPresenter>)webContentOverlayPresenter
                     infobarBanner:(raw_ptr<OverlayPresenter>)bannerPresenter
@@ -132,6 +154,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
     _layoutGuideCenter = layoutGuideCenter;
     _engagementTracker = engagementTracker;
     _webStateList = webStateList;
+    _fullscreenController = fullscreenController;
 
     _overlayPresenterObserver =
         std::make_unique<OverlayPresenterObserverBridge>(self);
@@ -164,19 +187,24 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
   [self disconnectOverlayPresenters];
   _webStateList = nullptr;
   _engagementTracker = nullptr;
+  self.geminiHandler = nil;
 }
 
 - (void)hideAllHelpBubbles {
   [_bottomToolbarTipBubblePresenter dismissAnimated:NO];
   [_discoverFeedHeaderMenuTipBubblePresenter dismissAnimated:NO];
   [_homeCustomizationMenuTipBubblePresenter dismissAnimated:NO];
+  [_homeBackgroundCustomizationMenuTipBubblePresenter dismissAnimated:NO];
   [_readingListTipBubblePresenter dismissAnimated:NO];
-  [_followWhileBrowsingBubbleTipPresenter dismissAnimated:NO];
   [_priceNotificationsWhileBrowsingBubbleTipPresenter dismissAnimated:NO];
   [_whatsNewBubblePresenter dismissAnimated:NO];
   [_lensKeyboardPresenter dismissAnimated:NO];
   [_defaultPageModeTipBubblePresenter dismissAnimated:NO];
   [_lensOverlayEntrypointBubblePresenter dismissAnimated:NO];
+  [_pageActionMenuBubblePresenter dismissAnimated:NO];
+  [_readerModeOptionsBubblePresenter dismissAnimated:NO];
+  [_geminiImageRemixBubblePresenter dismissAnimated:NO];
+  [_pinSiteToMostVisitedTilesBubblePresenter dismissAnimated:NO];
   [self hideAllGestureInProductHelpViewsForReason:IPHDismissalReasonType::
                                                       kUnknown];
 }
@@ -199,9 +227,6 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
 #pragma mark - Bubble presenter methods
 
 - (void)presentDiscoverFeedMenuTipBubble {
-  BubbleArrowDirection arrowDirection = IsHomeCustomizationEnabled()
-                                            ? BubbleArrowDirectionUp
-                                            : BubbleArrowDirectionDown;
   NSString* text =
       l10n_util::GetNSStringWithFixup(IDS_IOS_DISCOVER_FEED_HEADER_IPH);
 
@@ -217,27 +242,19 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
       [menuButton.superview convertPoint:menuButton.frame.origin toView:nil];
 
   // Slightly move IPH to ensure that the bubble doesn't bleed out the screen.
-  if (IsHomeCustomizationEnabled()) {
-    discoverFeedMenuAnchor.x += menuButton.frame.size.width / 2;
-    discoverFeedMenuAnchor.y += menuButton.frame.size.height;
-  } else {
-    discoverFeedMenuAnchor.x += menuButton.frame.size.width / 3;
-  }
+  discoverFeedMenuAnchor.x += menuButton.frame.size.width / 2;
+  discoverFeedMenuAnchor.y += menuButton.frame.size.height;
 
   // If the feature engagement tracker does not consider it valid to display
   // the tip, then end early to prevent the potential reassignment of the
   // existing `discoverFeedHeaderMenuTipBubblePresenter` to nil.
   BubbleViewControllerPresenter* presenter = [self
       presentBubbleForFeature:feature_engagement::kIPHDiscoverFeedHeaderFeature
-                    direction:arrowDirection
-                    alignment:IsHomeCustomizationEnabled()
-                                  ? BubbleAlignmentTopOrLeading
-                                  : BubbleAlignmentBottomOrTrailing
+                    direction:BubbleArrowDirectionUp
+                    alignment:BubbleAlignmentTopOrLeading
                          text:text
         voiceOverAnnouncement:text
-                  anchorPoint:discoverFeedMenuAnchor
-                presentAction:nil
-                dismissAction:nil];
+                  anchorPoint:discoverFeedMenuAnchor];
   if (!presenter) {
     return;
   }
@@ -271,9 +288,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
                           alignment:BubbleAlignmentTopOrLeading
                                text:text
               voiceOverAnnouncement:text
-                        anchorPoint:customizationMenuAnchor
-                      presentAction:nil
-                      dismissAction:nil];
+                        anchorPoint:customizationMenuAnchor];
   if (!presenter) {
     return;
   }
@@ -281,37 +296,41 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
   _homeCustomizationMenuTipBubblePresenter = presenter;
 }
 
-- (void)presentFollowWhileBrowsingTipBubbleAndLogWithRecorder:
-            (FeedMetricsRecorder*)recorder
-                                             popupMenuHandler:
-                                                 (id<PopupMenuCommands>)
-                                                     popupMenuHandler {
-  if (![self canPresentBubble]) {
+- (void)presentHomeBackgroundCustomizationTipBubble {
+  // Scroll the NTP to top to show the IPH on the home customization button.
+  [self.delegate scrollNTPToTopForBubblePresenter:self];
+
+  NSString* text = l10n_util::GetNSStringWithFixup(
+      IDS_IOS_HOME_BACKGROUND_CUSTOMIZATION_IPH);
+
+  UIView* menuButton =
+      [_layoutGuideCenter referencedViewUnderName:kFeedIPHNamedGuide];
+  // Checks "canPresentBubble" after checking that the NTP with feed is visible.
+  // This ensures that the feature tracker doesn't trigger the IPH event if the
+  // bubble isn't shown, which would prevent it from ever being shown again.
+  if (!menuButton || ![self canPresentBubble]) {
+    return;
+  }
+  CGPoint customizationMenuAnchor =
+      [menuButton.superview convertPoint:menuButton.frame.origin toView:nil];
+
+  // Slightly move IPH to ensure that the bubble doesn't bleed out the screen.
+  customizationMenuAnchor.x += menuButton.frame.size.width / 2;
+  customizationMenuAnchor.y += menuButton.frame.size.height;
+
+  BubbleViewControllerPresenter* presenter =
+      [self presentBubbleForFeature:
+                feature_engagement::kIPHiOSPromoBackgroundCustomizationFeature
+                          direction:BubbleArrowDirectionUp
+                          alignment:BubbleAlignmentTopOrLeading
+                               text:text
+              voiceOverAnnouncement:text
+                        anchorPoint:customizationMenuAnchor];
+  if (!presenter) {
     return;
   }
 
-  BubbleArrowDirection arrowDirection =
-      IsSplitToolbarMode(self.rootViewController) ? BubbleArrowDirectionDown
-                                                  : BubbleArrowDirectionUp;
-  NSString* text = l10n_util::GetNSString(IDS_IOS_FOLLOW_WHILE_BROWSING_IPH);
-  CGPoint toolsMenuAnchor = [self anchorPointToGuide:kToolsMenuGuide
-                                           direction:arrowDirection];
-
-  // If the feature engagement tracker does not consider it valid to display
-  // the tip, then end early to prevent the potential reassignment of the
-  // existing `followWhileBrowsingBubbleTipPresenter` to nil.
-  BubbleViewControllerPresenter* presenter = [self
-      presentBubbleForFeature:feature_engagement::kIPHFollowWhileBrowsingFeature
-                    direction:arrowDirection
-                         text:text
-        voiceOverAnnouncement:l10n_util::GetNSString(
-                                  IDS_IOS_FOLLOW_WHILE_BROWSING_IPH)
-                  anchorPoint:toolsMenuAnchor];
-  if (presenter) {
-    [popupMenuHandler notifyIPHBubblePresenting];
-    _followWhileBrowsingBubbleTipPresenter = presenter;
-  }
-  [recorder recordFollowRecommendationIPHShown];
+  _homeBackgroundCustomizationMenuTipBubblePresenter = presenter;
 }
 
 - (void)presentDefaultSiteViewTipBubbleWithSettingsMap:
@@ -340,6 +359,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
   BubbleViewControllerPresenter* presenter = [self
       presentBubbleForFeature:feature_engagement::kIPHDefaultSiteViewFeature
                     direction:arrowDirection
+                    alignment:BubbleAlignmentBottomOrTrailing
                          text:text
         voiceOverAnnouncement:l10n_util::GetNSString(
                                   IDS_IOS_DEFAULT_PAGE_MODE_TIP_VOICE_OVER)
@@ -369,6 +389,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
   BubbleViewControllerPresenter* presenter = [self
       presentBubbleForFeature:feature_engagement::kIPHWhatsNewFeature
                     direction:arrowDirection
+                    alignment:BubbleAlignmentBottomOrTrailing
                          text:text
         voiceOverAnnouncement:l10n_util::GetNSString(IDS_IOS_WHATS_NEW_IPH_TEXT)
                   anchorPoint:toolsMenuAnchor];
@@ -398,6 +419,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
       [self presentBubbleForFeature:
                 feature_engagement::kIPHPriceNotificationsWhileBrowsingFeature
                           direction:arrowDirection
+                          alignment:BubbleAlignmentBottomOrTrailing
                                text:text
               voiceOverAnnouncement:text
                         anchorPoint:toolsMenuAnchor];
@@ -423,9 +445,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
                     alignment:BubbleAlignmentTopOrLeading
                          text:text
         voiceOverAnnouncement:text
-                  anchorPoint:lensButtonAnchor
-                presentAction:nil
-                dismissAction:nil];
+                  anchorPoint:lensButtonAnchor];
   if (presenter) {
     _lensKeyboardPresenter = presenter;
   }
@@ -443,7 +463,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
 
   BOOL isBottomOmnibox = IsBottomOmniboxAvailable() &&
                          GetApplicationContext()->GetLocalState()->GetBoolean(
-                             prefs::kBottomOmnibox);
+                             omnibox::kIsOmniboxInBottomPosition);
   BubbleArrowDirection arrowDirection =
       isBottomOmnibox ? BubbleArrowDirectionDown : BubbleArrowDirectionUp;
   NSString* text = l10n_util::GetNSString(IDS_IOS_LENS_OVERLAY_TOOLTIP_TEXT);
@@ -466,12 +486,114 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
         voiceOverAnnouncement:text
                   anchorPoint:CGPoint(
                                   lensOverlayEntrypointAnchor.x + anchorXOffset,
-                                  lensOverlayEntrypointAnchor.y)
-                presentAction:nil
-                dismissAction:nil];
+                                  lensOverlayEntrypointAnchor.y)];
 
   if (presenter) {
     _lensOverlayEntrypointBubblePresenter = presenter;
+  }
+}
+
+- (void)presentOverflowMenuSettingsBubble {
+  if (![self canPresentBubble]) {
+    return;
+  }
+
+  // Only show on top of the NTP:
+  // If the user had opened the account menu from the NTP, chances are they were
+  // looking for settings (because that's where the account particle disc used
+  // to link), so this IPH will help them.
+  // If they had opened the account menu from anywhere else, there's no
+  // connection to settings, and so this IPH wouldn't make sense.
+  web::WebState* currentWebState = _webStateList->GetActiveWebState();
+  if (!IsUrlNtp(currentWebState->GetVisibleURL())) {
+    return;
+  }
+
+  BubbleArrowDirection arrowDirection =
+      IsSplitToolbarMode(self.rootViewController) ? BubbleArrowDirectionDown
+                                                  : BubbleArrowDirectionUp;
+  NSString* text =
+      l10n_util::GetNSString(IDS_IOS_SETTINGS_IN_OVERFLOW_MENU_IPH_TEXT);
+
+  CGPoint toolsMenuAnchor = [self anchorPointToGuide:kToolsMenuGuide
+                                           direction:arrowDirection];
+
+  // If the feature engagement tracker does not consider it valid to display
+  // the IPH, then end early to prevent the potential reassignment of the
+  // existing presenter to nil.
+  BubbleViewControllerPresenter* presenter =
+      [self presentBubbleForFeature:
+                feature_engagement::kIPHiOSSettingsInOverflowMenuBubbleFeature
+                          direction:arrowDirection
+                          alignment:BubbleAlignmentBottomOrTrailing
+                               text:text
+              voiceOverAnnouncement:text
+                        anchorPoint:toolsMenuAnchor];
+  if (presenter) {
+    _settingsInOverflowMenuBubblePresenter = presenter;
+  }
+}
+
+- (void)presentSwitchAccountsWithNTPAccountParticleDiscBubble {
+  if (![self canPresentBubbleWithCheckTabScrolledToTop:YES]) {
+    return;
+  }
+
+  // Only show if the user has previously used a web-triggered flow to switch
+  // accounts in Chrome.
+  // Note: This condition can't be handled by the `feature_engagement::Tracker`
+  // internally, because it's per-device while the tracker is per-profile.
+  if (!GetApplicationContext()->GetLocalState()->GetBoolean(
+          prefs::kHasSwitchedAccountsViaWebFlow)) {
+    return;
+  }
+
+  BubbleArrowDirection arrowDirection = BubbleArrowDirectionUp;
+
+  CGPoint identityDiscAnchor =
+      [self anchorPointToGuide:kNTPIdentityDiscButtonGuide
+                     direction:arrowDirection];
+
+  // The identity disc button is slightly larger than it visually appears, so
+  // move the bubble a bit closer.
+  CGFloat anchorYOffset = -8;
+
+  BubbleViewControllerPresenter* presenter = [self
+      presentBubbleForFeature:
+          feature_engagement::
+              kIPHiOSSwitchAccountsWithNTPAccountParticleDiscFeature
+                    direction:arrowDirection
+                    alignment:BubbleAlignmentBottomOrTrailing
+                         text:l10n_util::GetNSString(
+                                  IDS_IOS_SWITCH_ACCOUNTS_IPH_MESSAGE)
+        voiceOverAnnouncement:
+            l10n_util::GetNSString(
+                IDS_IOS_SWITCH_ACCOUNTS_IPH_ACCESSIBILITY_LABEL)
+                  anchorPoint:CGPoint(identityDiscAnchor.x,
+                                      identityDiscAnchor.y + anchorYOffset)];
+  if (presenter) {
+    _switchAccountWithNTPIdentityDiscBubblePresenter = presenter;
+  }
+}
+
+- (void)presentPinSiteToMostVisitedTilesBubble {
+  if (![self canPresentBubble]) {
+    return;
+  }
+  NSString* text = l10n_util::GetNSString(
+      IDS_IOS_CONTENT_SUGGESTIONS_PIN_SITE_IN_PRODUCT_HELP);
+  BubbleViewControllerPresenter* presenter = [self
+      presentBubbleForFeature:feature_engagement::
+                                  kIPHiOSPinMostVisitedSiteFeature
+                    direction:BubbleArrowDirectionUp
+                    alignment:BubbleAlignmentTopOrLeading
+                         text:text
+        voiceOverAnnouncement:text
+                  anchorPoint:
+                      [self anchorPointToGuide:kNTPFirstMostVisitedTileGuide
+                                     direction:BubbleArrowDirectionUp]];
+  if (presenter) {
+    _pinSiteToMostVisitedTilesBubblePresenter = presenter;
   }
 }
 
@@ -489,8 +611,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
       feature_engagement::kIPHiOSPullToRefreshFeature;
   BOOL userEligibleForPullToRefreshIPH =
       deviceSwitcherResultDispatcher &&
-      iph_for_new_chrome_user::IsUserNewSafariSwitcher(
-          deviceSwitcherResultDispatcher) &&
+      IsUserNewSafariSwitcher(deviceSwitcherResultDispatcher) &&
       _engagementTracker->WouldTriggerHelpUI(pullToRefreshFeature);
   if (!userEligibleForPullToRefreshIPH) {
     return;
@@ -511,10 +632,8 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
   }
   const base::Feature& backForwardSwipeFeature =
       feature_engagement::kIPHiOSSwipeBackForwardFeature;
-  BOOL userEligible =
-      IsFirstRunRecent(base::Days(60)) &&
-      _engagementTracker->WouldTriggerHelpUI(backForwardSwipeFeature);
-  if (!userEligible) {
+
+  if (!_engagementTracker->WouldTriggerHelpUI(backForwardSwipeFeature)) {
     return;
   }
 
@@ -562,9 +681,7 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
   }
   const base::Feature& feature =
       feature_engagement::kIPHiOSSwipeToolbarToChangeTabFeature;
-  BOOL userEligible = IsFirstRunRecent(base::Days(60)) &&
-                      _engagementTracker->WouldTriggerHelpUI(feature);
-  if (!userEligible) {
+  if (!_engagementTracker->WouldTriggerHelpUI(feature)) {
     return;
   }
   web::WebState* currentWebState = _webStateList->GetActiveWebState();
@@ -620,34 +737,218 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
   toolbarSwipeGestureIPH.delegate = self;
   [self.rootViewController.view addSubview:toolbarSwipeGestureIPH];
   AddSameConstraints(toolbarSwipeGestureIPH, guide);
-
+  [self.geminiHandler
+      hideFloatyIfInvokedAnimated:NO
+                       fromSource:gemini::FloatyUpdateSource::GestureIph];
   [toolbarSwipeGestureIPH startAnimation];
   _toolbarSwipeGestureIPH = toolbarSwipeGestureIPH;
+}
+
+- (void)presentFeedSwipeGestureInProductHelp {
+  // TODO(crbug.com/402803175): Present animated IPH.
+}
+
+- (void)presentFeedSwipeBubble {
+  if (![self canPresentBubble]) {
+    return;
+  }
+
+  web::WebState* currentWebState = _webStateList->GetActiveWebState();
+  if (!IsUrlNtp(currentWebState->GetVisibleURL())) {
+    return;
+  }
+
+  NSString* text = l10n_util::GetNSString(IDS_IOS_FEED_SWIPE_IPH);
+
+  CGPoint toolbarAnchor = [self anchorPointToGuide:kSecondaryToolbarGuide
+                                         direction:BubbleArrowDirectionDown];
+
+  // Tip bubble should present slightly above the toolbar/bottom of screen and
+  // not on the toolbar itself.
+  CGFloat anchorYOffset = -25;
+
+  // If the feature engagement tracker does not consider it valid to display
+  // the IPH, then end early to prevent the potential reassignment of the
+  // existing presenter to nil.
+  BubbleViewControllerPresenter* presenter = [self
+      presentBubbleForFeature:feature_engagement::kIPHiOSFeedSwipeStaticFeature
+                    direction:BubbleArrowDirectionDown
+                    alignment:BubbleAlignmentCenter
+                         text:text
+        voiceOverAnnouncement:text
+                  anchorPoint:CGPoint(toolbarAnchor.x,
+                                      toolbarAnchor.y + anchorYOffset)];
+  if (presenter) {
+    _feedSwipeBubblePresenter = presenter;
+  }
+}
+
+- (void)presentPageActionMenuBubble {
+  if (![self canPresentBubbleWithCheckTabScrolledToTop:NO]) {
+    return;
+  }
+
+  web::WebState* currentWebState = _webStateList->GetActiveWebState();
+  if (currentWebState && IsUrlNtp(currentWebState->GetVisibleURL())) {
+    return;
+  }
+
+  BOOL isBottomOmnibox = IsBottomOmniboxAvailable() &&
+                         GetApplicationContext()->GetLocalState()->GetBoolean(
+                             omnibox::kIsOmniboxInBottomPosition);
+  BubbleArrowDirection arrowDirection =
+      isBottomOmnibox ? BubbleArrowDirectionDown : BubbleArrowDirectionUp;
+  NSString* text = l10n_util::GetNSString(IDS_IOS_BWG_IPH_TEXT);
+
+  CGPoint pageActionMenuEntrypointAnchor =
+      [self anchorPointToGuide:kPageActionMenuEntrypointGuide
+                     direction:arrowDirection];
+
+  // To prevent the bubble from extending beyond the screen's edge, an offset is
+  // added, with the anchor point positioned at the top left corner.
+  // TODO(crbug.com/365049480): Remove this offset once the bubble view margins
+  // are fixed.
+  CGFloat anchorXOffset = UseRTLLayout() ? -2 : 2;
+
+  __weak __typeof(self) weakSelf = self;
+  BubbleViewControllerPresenter* presenter = [self
+      presentBubbleForFeature:feature_engagement::kIPHIOSPageActionMenu
+      direction:arrowDirection
+      alignment:BubbleAlignmentTopOrLeading
+      text:text
+      voiceOverAnnouncement:text
+      anchorPoint:CGPoint(pageActionMenuEntrypointAnchor.x + anchorXOffset,
+                          pageActionMenuEntrypointAnchor.y)
+      presentAction:^{
+        [weakSelf.pageActionMenuEntryPointHandler
+            toggleEntryPointHighlight:YES];
+      }
+      dismissAction:^(IPHDismissalReasonType reason) {
+        [weakSelf.pageActionMenuEntryPointHandler toggleEntryPointHighlight:NO];
+      }];
+
+  if (presenter) {
+    _pageActionMenuBubblePresenter = presenter;
+  }
+}
+
+- (void)presentReaderModeOptionsBubble {
+  if (![self canPresentBubbleWithCheckTabScrolledToTop:NO]) {
+    return;
+  }
+
+  web::WebState* currentWebState = _webStateList->GetActiveWebState();
+  if (!currentWebState || IsUrlNtp(currentWebState->GetVisibleURL())) {
+    return;
+  }
+
+  BOOL isBottomOmnibox = IsBottomOmniboxAvailable() &&
+                         GetApplicationContext()->GetLocalState()->GetBoolean(
+                             omnibox::kIsOmniboxInBottomPosition);
+  BubbleArrowDirection arrowDirection =
+      isBottomOmnibox ? BubbleArrowDirectionDown : BubbleArrowDirectionUp;
+  NSString* text =
+      l10n_util::GetNSString(IDS_IOS_READER_MODE_OPTIONS_IPH_DESCRIPTION);
+
+  CGPoint readerModeOptionsAnchor =
+      [self anchorPointToGuide:kReaderModeOptionsEntrypointGuide
+                     direction:arrowDirection];
+
+  // An adjusted x offset to ensure that the bubble frame is on-screen.
+  CGFloat anchorXOffset = UseRTLLayout() ? -38 : 38;
+
+  BubbleViewControllerPresenter* presenter = [self
+      presentBubbleForFeature:feature_engagement::
+                                  kIPHiOSReaderModeOptionsFeature
+                    direction:arrowDirection
+                    alignment:BubbleAlignmentTopOrLeading
+                         text:text
+        voiceOverAnnouncement:text
+                  anchorPoint:CGPoint(readerModeOptionsAnchor.x + anchorXOffset,
+                                      readerModeOptionsAnchor.y)];
+
+  if (presenter) {
+    _readerModeOptionsBubblePresenter = presenter;
+  }
+}
+
+- (void)presentGeminiImageRemixBubbleWithBWGHandler:(id<BWGCommands>)BWGHandler
+                    pageActionMenuEntryPointHandler:
+                        (id<PageActionMenuEntryPointCommands>)
+                            pageActionMenuEntryPointHandler {
+  if (![self canPresentBubbleWithCheckTabScrolledToTop:NO]) {
+    return;
+  }
+
+  BOOL isBottomOmnibox = IsBottomOmniboxAvailable() &&
+                         GetApplicationContext()->GetLocalState()->GetBoolean(
+                             prefs::kBottomOmnibox);
+  BubbleArrowDirection arrowDirection =
+      isBottomOmnibox ? BubbleArrowDirectionDown : BubbleArrowDirectionUp;
+  NSString* text =
+      l10n_util::GetNSString(IDS_IOS_GEMINI_IMAGE_REMIX_ENTRY_POINT_IPH);
+
+  CGPoint pageActionMenuEntrypointAnchor =
+      [self anchorPointToGuide:kPageActionMenuEntrypointGuide
+                     direction:arrowDirection];
+  // To prevent the bubble from extending beyond the screen's edge, an offset is
+  // added, with the anchor point positioned at the top left corner.
+  // TODO(crbug.com/365049480): Remove this offset once the bubble view margins
+  // are fixed.
+  CGFloat anchorXOffset = UseRTLLayout() ? -2 : 2;
+
+  BubbleViewControllerPresenter* presenter = [self
+      presentBubbleForFeature:feature_engagement::kIPHiOSGeminiImageRemixFeature
+      direction:arrowDirection
+      alignment:BubbleAlignmentTopOrLeading
+      text:text
+      voiceOverAnnouncement:text
+      anchorPoint:CGPoint(pageActionMenuEntrypointAnchor.x + anchorXOffset,
+                          pageActionMenuEntrypointAnchor.y)
+      anchorViewFrame:
+          [self anchorViewFrameForGuide:kPageActionMenuEntrypointGuide]
+      presentAction:^{
+        [pageActionMenuEntryPointHandler toggleEntryPointHighlight:YES];
+      }
+      dismissAction:^(IPHDismissalReasonType reason) {
+        [pageActionMenuEntryPointHandler toggleEntryPointHighlight:NO];
+        base::UmaHistogramEnumeration(
+            "IOS.Gemini.ImageRemix.IPH.DismissalReason", reason);
+
+        if (reason == IPHDismissalReasonType::kTappedIPH ||
+            reason == IPHDismissalReasonType::kTappedAnchorView) {
+          base::RecordAction(
+              base::UserMetricsAction("MobileGeminiImageRemixIPHTapped"));
+          [BWGHandler
+              startGeminiFlowWithStartupState:
+                  [[GeminiStartupState alloc]
+                      initWithEntryPoint:gemini::EntryPoint::ImageRemixIPH]];
+        }
+      }];
+
+  if (presenter) {
+    _geminiImageRemixBubblePresenter = presenter;
+  }
 }
 
 #pragma mark - GestureInProductHelpViewDelegate
 
 - (void)gestureInProductHelpView:(GestureInProductHelpView*)view
             didDismissWithReason:(IPHDismissalReasonType)reason {
-  const feature_engagement::Tracker::SnoozeAction snoozeAction =
-      feature_engagement::Tracker::SnoozeAction::DISMISSED;
   std::string dismissButtonTappedEvent;
   if (view == _pullToRefreshGestureIPH) {
     dismissButtonTappedEvent =
         feature_engagement::events::kIOSPullToRefreshIPHDismissButtonTapped;
-    [self featureDismissed:feature_engagement::kIPHiOSPullToRefreshFeature
-                withSnooze:snoozeAction];
+    [self featureDismissed:feature_engagement::kIPHiOSPullToRefreshFeature];
   } else if (view == _swipeBackForwardGestureIPH) {
     dismissButtonTappedEvent =
         feature_engagement::events::kIOSSwipeBackForwardIPHDismissButtonTapped;
-    [self featureDismissed:feature_engagement::kIPHiOSSwipeBackForwardFeature
-                withSnooze:snoozeAction];
+    [self featureDismissed:feature_engagement::kIPHiOSSwipeBackForwardFeature];
   } else if (view == _toolbarSwipeGestureIPH) {
     dismissButtonTappedEvent = feature_engagement::events::
         kIOSSwipeToolbarToChangeTabIPHDismissButtonTapped;
     [self featureDismissed:feature_engagement::
-                               kIPHiOSSwipeToolbarToChangeTabFeature
-                withSnooze:snoozeAction];
+                               kIPHiOSSwipeToolbarToChangeTabFeature];
   } else {
     NOTREACHED();
   }
@@ -655,6 +956,10 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
       !dismissButtonTappedEvent.empty()) {
     _engagementTracker->NotifyEvent(dismissButtonTappedEvent);
   }
+  [self.geminiHandler
+      updateFloatyVisibilityIfEligibleAnimated:NO
+                                    fromSource:gemini::FloatyUpdateSource::
+                                                   GestureIph];
 }
 
 - (void)gestureInProductHelpView:(GestureInProductHelpView*)view
@@ -705,17 +1010,40 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
 - (BubbleViewControllerPresenter*)
     presentBubbleForFeature:(const base::Feature&)feature
                   direction:(BubbleArrowDirection)direction
+                  alignment:(BubbleAlignment)alignment
                        text:(NSString*)text
       voiceOverAnnouncement:(NSString*)voiceOverAnnouncement
                 anchorPoint:(CGPoint)anchorPoint {
   return [self presentBubbleForFeature:feature
                              direction:direction
-                             alignment:BubbleAlignmentBottomOrTrailing
+                             alignment:alignment
                                   text:text
                  voiceOverAnnouncement:voiceOverAnnouncement
                            anchorPoint:anchorPoint
                          presentAction:nil
                          dismissAction:nil];
+}
+
+// Convenience method that calls -presentBubbleForFeature with a CGRectZero
+// `anchorViewFrame`.
+- (BubbleViewControllerPresenter*)
+    presentBubbleForFeature:(const base::Feature&)feature
+                  direction:(BubbleArrowDirection)direction
+                  alignment:(BubbleAlignment)alignment
+                       text:(NSString*)text
+      voiceOverAnnouncement:(NSString*)voiceOverAnnouncement
+                anchorPoint:(CGPoint)anchorPoint
+              presentAction:(ProceduralBlock)presentAction
+              dismissAction:(void (^)(IPHDismissalReasonType))dismissAction {
+  return [self presentBubbleForFeature:feature
+                             direction:direction
+                             alignment:alignment
+                                  text:text
+                 voiceOverAnnouncement:voiceOverAnnouncement
+                           anchorPoint:anchorPoint
+                       anchorViewFrame:CGRectZero
+                         presentAction:presentAction
+                         dismissAction:dismissAction];
 }
 
 // Presents and returns a bubble view controller for the `feature` with an arrow
@@ -727,8 +1055,9 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
                        text:(NSString*)text
       voiceOverAnnouncement:(NSString*)voiceOverAnnouncement
                 anchorPoint:(CGPoint)anchorPoint
+            anchorViewFrame:(CGRect)anchorViewFrame
               presentAction:(ProceduralBlock)presentAction
-              dismissAction:(ProceduralBlock)dismissAction {
+              dismissAction:(void (^)(IPHDismissalReasonType))dismissAction {
   DCHECK(_engagementTracker);
   BubbleViewControllerPresenter* presenter =
       [self bubblePresenterForFeature:feature
@@ -744,8 +1073,12 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
                       anchorPoint:anchorPoint] &&
       ([self shouldForcePresentBubbleForFeature:feature] ||
        _engagementTracker->ShouldTriggerHelpUI(feature))) {
+    if ([self shouldDisableFullscreenForFeature:feature]) {
+      [self startAnimatedFullscreenDisabler];
+    }
     [presenter presentInViewController:self.rootViewController
-                           anchorPoint:anchorPoint];
+                           anchorPoint:anchorPoint
+                       anchorViewFrame:anchorViewFrame];
     if (presentAction) {
       presentAction();
     }
@@ -780,6 +1113,19 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
                               toView:guide.owningView.window];
   [self.rootViewController.view removeLayoutGuide:guide];
   return anchorPointInWindow;
+}
+
+// Returns the frame of a layout guide used as anchor view for a bubble. The
+// frame is in the window coordinates.
+- (CGRect)anchorViewFrameForGuide:(GuideName*)guideName {
+  UILayoutGuide* guide = [_layoutGuideCenter makeLayoutGuideNamed:guideName];
+  CHECK(guide);
+  [self.rootViewController.view addLayoutGuide:guide];
+  CGRect frame = guide.layoutFrame;
+  CGRect frameInWindow = [guide.owningView convertRect:frame
+                                                toView:guide.owningView.window];
+  [self.rootViewController.view removeLayoutGuide:guide];
+  return frameInWindow;
 }
 
 // Returns whether the tab can present a bubble tip.
@@ -822,11 +1168,16 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
 }
 
 - (BOOL)isTabScrolledToTop {
+  web::WebState* currentWebState = _webStateList->GetActiveWebState();
+  if (!currentWebState) {
+    return NO;
+  }
+
   // If NTP exists, check if it is scrolled to top.
   if ([self.delegate isNTPActiveForBubblePresenter:self]) {
-    return [self.delegate isNTPScrolledToTopForBubblePresenter:self];
+    return NewTabPageTabHelper::FromWebState(currentWebState)
+        ->IsScrolledToTop();
   }
-  web::WebState* currentWebState = _webStateList->GetActiveWebState();
   CRWWebViewScrollViewProxy* scrollProxy =
       currentWebState->GetWebViewProxy().scrollViewProxy;
   CGPoint scrollOffset = scrollProxy.contentOffset;
@@ -844,20 +1195,20 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
                     direction:(BubbleArrowDirection)direction
                     alignment:(BubbleAlignment)alignment
                          text:(NSString*)text
-                dismissAction:(ProceduralBlock)dismissAction {
+                dismissAction:(void (^)(IPHDismissalReasonType))dismissAction {
   DCHECK(_engagementTracker);
   // Capture `weakSelf` instead of the feature engagement tracker object
   // because `weakSelf` will safely become `nil` if it is deallocated, whereas
   // the feature engagement tracker will remain pointing to invalid memory if
   // its owner (the ProfileIOS) is deallocated.
   __weak BubblePresenter* weakSelf = self;
-  CallbackWithIPHDismissalReasonType dismissalCallbackWithSnoozeAction =
-      ^(IPHDismissalReasonType IPHDismissalReasonType,
-        feature_engagement::Tracker::SnoozeAction snoozeAction) {
+  CallbackWithIPHDismissalReasonType dismissalCallback =
+      ^(IPHDismissalReasonType IPHDismissalReasonType) {
         if (dismissAction) {
-          dismissAction();
+          dismissAction(IPHDismissalReasonType);
         }
-        [weakSelf featureDismissed:feature withSnooze:snoozeAction];
+        [weakSelf stopAnimatedFullscreenDisabler];
+        [weakSelf featureDismissed:feature];
       };
 
   BubbleViewControllerPresenter* bubbleViewControllerPresenter =
@@ -865,10 +1216,24 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
           initDefaultBubbleWithText:text
                      arrowDirection:direction
                           alignment:alignment
-                  dismissalCallback:dismissalCallbackWithSnoozeAction];
+                  dismissalCallback:dismissalCallback];
 
   bubbleViewControllerPresenter.customBubbleVisibilityDuration =
       [self bubbleVisibilityDurationForFeature:feature];
+  bubbleViewControllerPresenter.ignoreWebContentAreaInteractions =
+      [self shouldIgnoreWebContentAreaInteractionsForFeature:feature];
+
+  BOOL isLensOverlayIPH =
+      (feature.name ==
+           feature_engagement::kIPHiOSLensOverlayEscapeHatchTipFeature.name ||
+       feature.name ==
+           feature_engagement::kIPHiOSLensOverlayEntrypointTipFeature.name);
+  BOOL isPageActionMenuIPH =
+      feature.name == feature_engagement::kIPHIOSPageActionMenu.name;
+  BOOL isGeminiImageRemixIPH =
+      feature.name == feature_engagement::kIPHiOSGeminiImageRemixFeature.name;
+  bubbleViewControllerPresenter.forceDisablePanGestureRecognizer =
+      isLensOverlayIPH || isPageActionMenuIPH || isGeminiImageRemixIPH;
 
   return bubbleViewControllerPresenter;
 }
@@ -944,18 +1309,36 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
     [self.rootViewController.view addSubview:gestureIPHView];
     gestureIPHView.delegate = self;
     AddSameConstraints(gestureIPHView, contentAreaGuide);
+    [self.geminiHandler
+        hideFloatyIfInvokedAnimated:NO
+                         fromSource:gemini::FloatyUpdateSource::GestureIph];
     return gestureIPHView;
   }
   return nil;
 }
 
-- (void)featureDismissed:(const base::Feature&)feature
-              withSnooze:
-                  (feature_engagement::Tracker::SnoozeAction)snoozeAction {
+// Stops the animated fullscreen disabler.
+- (void)stopAnimatedFullscreenDisabler {
+  _animatedFullscreenDisabler = nullptr;
+}
+
+// Creates and starts the animated fullscreen disabler.
+- (void)startAnimatedFullscreenDisabler {
+  _animatedFullscreenDisabler =
+      std::make_unique<AnimatedScopedFullscreenDisabler>(_fullscreenController);
+  _animatedFullscreenDisabler->StartAnimation();
+}
+
+- (void)featureDismissed:(const base::Feature&)feature {
   if (!_engagementTracker) {
     return;
   }
-  _engagementTracker->DismissedWithSnooze(feature, snoozeAction);
+  // Don't alert FET if bubble was force presented, because in that case, the
+  // FET was never informed of the initial presentation.
+  if ([self shouldForcePresentBubbleForFeature:feature]) {
+    return;
+  }
+  _engagementTracker->Dismissed(feature);
 }
 
 // Returns the custom duration of the bubble for `feature`, or 0 if there is
@@ -963,23 +1346,49 @@ BOOL CanGestureInProductHelpViewFitInGuide(GestureInProductHelpView* view,
 - (NSTimeInterval)bubbleVisibilityDurationForFeature:
     (const base::Feature&)feature {
   // Display FollowWhileBrowsing in-product help bubble with custom duration.
-  if (feature.name == feature_engagement::kIPHFollowWhileBrowsingFeature.name) {
+  if (feature.name == feature_engagement::kIPHFollowWhileBrowsingFeature.name ||
+      feature.name == feature_engagement::kIPHIOSPageActionMenu.name ||
+      feature.name == feature_engagement::kIPHiOSGeminiImageRemixFeature.name) {
     return kDefaultLongDurationBubbleVisibility;
   }
 
   return 0;
 }
 
-// Return YES if the bubble should always be presented. Ex. if force present
-// bubble set by system experimental settings.
-- (BOOL)shouldForcePresentBubbleForFeature:(const base::Feature&)feature {
-  // Always present follow IPH if it's triggered by system experimental
-  // settings.
-  if (feature.name == feature_engagement::kIPHFollowWhileBrowsingFeature.name &&
-      experimental_flags::ShouldAlwaysShowFollowIPH()) {
+// Returns whether the web content area interactions should be ignored for the
+// given feature.
+- (BOOL)shouldIgnoreWebContentAreaInteractionsForFeature:
+    (const base::Feature&)feature {
+  if (feature.name == feature_engagement::kIPHIOSPageActionMenu.name ||
+      feature.name == feature_engagement::kIPHiOSGeminiImageRemixFeature.name) {
     return YES;
   }
 
+  return NO;
+}
+
+// Returns whether fullscreen should be disabled before presenting the bubble
+// for a given feature.
+- (BOOL)shouldDisableFullscreenForFeature:(const base::Feature&)feature {
+  if (feature.name == feature_engagement::kIPHIOSPageActionMenu.name ||
+      feature.name == feature_engagement::kIPHiOSGeminiImageRemixFeature.name) {
+    return YES;
+  }
+
+  return NO;
+}
+
+// Return YES if the bubble should always be presented. Ex. if force present
+// bubble set by system experimental settings. The bubble presenter will not
+// inform the FET of dismissal in this case. The client is responsible for
+// informing the FET.
+- (BOOL)shouldForcePresentBubbleForFeature:(const base::Feature&)feature {
+  // The background customization feature bubble is tied in with other IPH, so
+  // the feature engagement tracker is checked externally to this class.
+  if (feature.name ==
+      feature_engagement::kIPHiOSPromoBackgroundCustomizationFeature.name) {
+    return YES;
+  }
   return NO;
 }
 

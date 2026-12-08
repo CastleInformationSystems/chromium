@@ -44,9 +44,34 @@ chromium-metrics-reviews@google.com.
       summary="The context menu was shown for an image which is also a link."/>
   <variant name=".Link"
       summary="The context menu was shown for a (non-image) link"/>
+  <variant name=".LinkWithInterestFor"
+      summary="The context menu was shown for a link (image or non-image)
+               that has the `interestfor` attribute."/>
+  <variant name=".Page" summary="The context menu was shown for a page."/>
   <variant name=".SharedHighlightingInteraction"
       summary="The context menu was shown from tap on highlighted text."/>
   <variant name=".Video" summary="The context menu was shown for a video"/>
+</variants>
+
+<!-- LINT.IfChange(DefaultBrowserEntrypointType) -->
+
+<variants name="DefaultBrowserEntrypointType">
+  <variant name="BubbleDialog"
+      summary="the bubble dialog anchored to app menu button"/>
+  <variant name="ChangeDetectedNotification"
+      summary="the change detected Os notification"/>
+  <variant name="InfoBar" summary="the startup infobar"/>
+  <variant name="ModalDialogWithoutSettingsIllustration"
+      summary="the modal dialog without settings illustration"/>
+  <variant name="ModalDialogWithSettingsIllustration"
+      summary="the modal dialog with settings illustration"/>
+  <variant name="SettingsPage" summary="the settings page"/>
+</variants>
+
+<!-- LINT.ThenChange(//chrome/browser/default_browser/default_browser_controller.h:DefaultBrowserEntrypointType) -->
+
+<variants name="DefaultBrowserSetterType">
+  <variant name="ShellIntegration" summary="the shell integration setter"/>
 </variants>
 
 <!-- LINT.IfChange(TopChromeWebUIName) -->
@@ -54,21 +79,30 @@ chromium-metrics-reviews@google.com.
 <variants name="TopChromeWebUIName">
   <variant name=""/>
   <variant name=".BookmarksSidePanel"/>
+  <variant name=".CommentsSidePanel"/>
   <variant name=".CompanionSidePanelUntrusted"/>
   <variant name=".Compose"/>
+  <variant name=".ContextualTasks"/>
   <variant name=".CustomizeChrome"/>
   <variant name=".DataSharingBubble"/>
   <variant name=".Emoji"/>
+  <variant name=".ExtensionsWebStoreZeroStatePromo"/>
   <variant name=".Feed"/>
+  <variant name=".Feedback"/>
   <variant name=".HistoryClustersSidePanel"/>
+  <variant name=".HistorySidePanel"/>
   <variant name=".LensOverlayUntrusted"/>
   <variant name=".LensSidePanelUntrusted"/>
   <variant name=".MakoUntrusted"/>
+  <variant name=".NewTabFooter"/>
+  <variant name=".OmniboxPopup"/>
   <variant name=".PerformanceSidePanel"/>
   <variant name=".ReadAnythingUntrusted"/>
   <variant name=".ReadingList"/>
+  <variant name=".ReloadButtonUI"/>
   <variant name=".ShoppingInsightsSidePanel"/>
   <variant name=".TabSearch"/>
+  <variant name=".UserEducation"/>
   <variant name=".UserNotesSidePanel"/>
 </variants>
 
@@ -83,6 +117,7 @@ chromium-metrics-reviews@google.com.
   <variant name="Downloads"/>
   <variant name="History"/>
   <variant name="HistoryClustersSidePanel"/>
+  <variant name="HistorySidePanel"/>
   <variant name="NewTabPage"/>
   <variant name="NewTabPageThirdParty"/>
   <variant name="ReadAnythingSidePanel"/>
@@ -97,10 +132,9 @@ chromium-metrics-reviews@google.com.
 <!-- LINT.ThenChange(//tools/metrics/histograms/metadata/others/histograms.xml:WebUIHostnameForCodeCache) -->
 
 <histogram name="Bubble.{BubbleName}.CloseReason" enum="WidgetClosedReason"
-    expires_after="2025-07-13">
+    expires_after="2026-07-22">
   <owner>kerenzhu@chromium.org</owner>
   <owner>dayeung@chromium.org</owner>
-  <owner>temao@chromium.org</owner>
   <owner>yuhengh@chromium.org</owner>
   <owner>tluk@chromium.org</owner>
   <owner>robliao@chromium.org</owner>
@@ -109,8 +143,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Bubble.{BubbleName}.CreateToPresentationTime" units="ms"
-    expires_after="2025-07-13">
-  <owner>temao@chromium.org</owner>
+    expires_after="2026-07-22">
   <owner>yuhengh@chromium.org</owner>
   <owner>kerenzhu@chromium.org</owner>
   <owner>dayeung@chromium.org</owner>
@@ -124,8 +157,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Bubble.{BubbleName}.CreateToVisibleTime" units="ms"
-    expires_after="2025-07-13">
-  <owner>temao@chromium.org</owner>
+    expires_after="2026-07-22">
   <owner>yuhengh@chromium.org</owner>
   <owner>kerenzhu@chromium.org</owner>
   <owner>dayeung@chromium.org</owner>
@@ -139,11 +171,10 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Bubble.{BubbleName}.TimeVisible" units="ms"
-    expires_after="2025-07-13">
+    expires_after="2026-07-22">
   <owner>yuhengh@chromium.org</owner>
   <owner>kerenzhu@chromium.org</owner>
   <owner>dayeung@chromium.org</owner>
-  <owner>temao@chromium.org</owner>
   <owner>tluk@chromium.org</owner>
   <owner>robliao@chromium.org</owner>
   <summary>Records the time a bubble is visible.</summary>
@@ -151,7 +182,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContextMenu.LensSupportStatus" enum="LensSupportStatus"
-    expires_after="2025-07-13">
+    expires_after="2026-07-26">
   <owner>benwgold@google.com</owner>
   <owner>lens-chrome@google.com</owner>
   <summary>
@@ -161,8 +192,28 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram base="true" name="ContextMenu.SelectedOptionDesktop"
-    enum="ContextMenuOptionDesktop" expires_after="2025-07-13">
+<histogram name="ContextMenu.SelectedOptionAndroid{Type}"
+    enum="ContextMenuOptionAndroid" expires_after="never">
+<!-- expires-never: part of top-line metric (internal: go/chrome-browser-nsm) -->
+
+<!-- expires-never: part of vital metric ChromeSearch.Actions -->
+
+  <owner>twellington@chromium.org</owner>
+  <owner>clank-app-team@google.com</owner>
+  <summary>
+    {Type}
+
+    The option that the user selected from a context menu on Android. This is
+    logged on Android only; check out ContextMenu.SelectedOptionIOS for iOS, and
+    ContextMenu.SelectedOptionDesktop for desktop. Note that if a menu is
+    invoked on mixed content, only one of the submetrics receives the log; read
+    the code to determine which one.
+  </summary>
+  <token key="Type" variants="ContextMenuAndroidTypes"/>
+</histogram>
+
+<histogram name="ContextMenu.SelectedOptionDesktop{ContextMenuTypeDesktop}"
+    enum="ContextMenuOptionDesktop" expires_after="2026-07-26">
   <owner>avi@chromium.org</owner>
   <owner>mpearson@chromium.org</owner>
   <summary>
@@ -170,12 +221,26 @@ chromium-metrics-reviews@google.com.
     logged on desktop only; check out ContextMenu.SelectedOptionIOS for iOS, and
     ContextMenu.SelectedOptionAndroid for Android. Note that if a menu is
     invoked on mixed content, only one of the submetrics receives the log; read
-    the code to determine which one.
+    the code to determine which one. {ContextMenuTypeDesktop}
   </summary>
+  <token key="ContextMenuTypeDesktop">
+    <variant name=".Image"
+        summary="The context menu was shown for a (non-link) image"/>
+    <variant name=".ImageLink"
+        summary="The context menu was shown for an image which is also a link"/>
+    <variant name=".MisspelledWord"
+        summary="The context menu was shown for a misspelt word"/>
+    <variant name=".Other"
+        summary="The context menu was shown in a context other than those
+                 explicitly enumerated"/>
+    <variant name=".SelectedText"
+        summary="The context menu was shown for a text selection"/>
+    <variant name=".Video" summary="The context menu was shown for a video"/>
+  </token>
 </histogram>
 
 <histogram name="ContextMenu.Shown{Type}" enum="BooleanPresent"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>mpearson@chromium.org</owner>
   <owner>twellington@chromium.org</owner>
   <owner>clank-app-team@google.com</owner>
@@ -214,42 +279,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="DefaultBrowser.AppMenu.DefaultChipShown" enum="BooleanShown"
-    expires_after="2025-07-13">
-  <owner>agale@chromium.org</owner>
-  <owner>robliao@chromium.org</owner>
-  <summary>
-    Whether the default browser app menu chip has been shown when it is eligible
-    to be shown. This is logged every time the ToolbarView renders the app menu
-    and the default browser prompt is eligible to be shown. This is a proxy for
-    how often the default chip gets pre-empted. This is emitted each time the
-    type and severity of the app menu is updated.
-  </summary>
-</histogram>
-
-<histogram name="DefaultBrowser.AppMenu.TimesShownBeforeAccept" units="count"
-    expires_after="2025-07-27">
-  <owner>agale@chromium.org</owner>
-  <owner>robliao@chromium.org</owner>
-  <summary>
-    Times the default browser app menu chip has been shown before the user
-    accepted the prompt. This is emitted each time a user accepts the prompt by
-    clicking the chip and then the associated menu item.
-  </summary>
-</histogram>
-
-<histogram name="DefaultBrowser.AppMenu.TimeToSetDefault" units="ms"
-    expires_after="2025-07-13">
-  <owner>agale@chromium.org</owner>
-  <owner>robliao@chromium.org</owner>
-  <summary>
-    Time duration between when the prompt was shown and when it was accepted.
-    Only logged when the prompt is accepted.
-  </summary>
-</histogram>
-
 <histogram name="DefaultBrowser.InfoBar.TimesShownBeforeAccept" units="count"
-    expires_after="2025-07-13">
+    expires_after="2026-08-02">
   <owner>agale@chromium.org</owner>
   <owner>robliao@chromium.org</owner>
   <summary>
@@ -259,7 +290,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DefaultBrowser.InfoBar.UserInteraction"
-    enum="DefaultBrowserInfoBarUserInteraction" expires_after="2025-07-13">
+    enum="DefaultBrowserInfoBarUserInteraction" expires_after="2026-07-26">
   <owner>pmonette@chromium.org</owner>
   <owner>robliao@chromium.org</owner>
   <summary>
@@ -267,11 +298,13 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="DefaultBrowser.SetDefaultResult2" enum="DefaultWebClientState"
-    expires_after="M85">
-  <owner>pmonette@chromium.org</owner>
+<histogram name="DefaultBrowser.PinInfoBar.UserInteraction"
+    enum="PinInfoBarUserInteraction" expires_after="2026-07-17">
+  <owner>jessemckenna@google.com</owner>
+  <owner>davidbienvenu@chromium.org</owner>
   <summary>
-    The outcome of an attempt to set Chrome as the user's default browser.
+    User interaction with the pin-to-taskbar infobar (e.g., accepted, ignored,
+    dismissed).
   </summary>
 </histogram>
 
@@ -299,8 +332,572 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram
+    name="DefaultBrowser.{DefaultBrowserEntrypointType}.{DefaultBrowserSetterType}.Interaction"
+    enum="DefaultBrowserUserInteraction" expires_after="2026-07-01">
+  <owner>alsan@chromium.org</owner>
+  <owner>atharvmaan@chromium.org</owner>
+  <owner>koretadaniel@chromium.org</owner>
+  <owner>chrome-desktop-ui-waterloo@google.com</owner>
+  <summary>
+    Records the action taken by user when presented with an option to set Chrome
+    as the default browser from {DefaultBrowserEntrypointType} with
+    {DefaultBrowserSetterType} as the setter.
+  </summary>
+</histogram>
+
+<histogram
+    name="DefaultBrowser.{DefaultBrowserEntrypointType}.{DefaultBrowserSetterType}.Shown"
+    units="count" expires_after="2026-07-01">
+  <owner>alsan@chromium.org</owner>
+  <owner>atharvmaan@chromium.org</owner>
+  <owner>koretadaniel@chromium.org</owner>
+  <owner>chrome-desktop-ui-waterloo@google.com</owner>
+  <summary>
+    Records how many times {DefaultBrowserEntrypointType} entrypoint with
+    {DefaultBrowserSetterType} as the setter was shown to the user.
+  </summary>
+</histogram>
+
+<histogram name="DefaultBrowser.{DefaultBrowserSetterType}.Result"
+    enum="BooleanSuccess" expires_after="2026-07-01">
+  <owner>alsan@chromium.org</owner>
+  <owner>atharvmaan@chromium.org</owner>
+  <owner>koretadaniel@chromium.org</owner>
+  <owner>chrome-desktop-ui-waterloo@google.com</owner>
+  <summary>
+    Records whether setting Chrome as the default browser was successful using
+    {DefaultBrowserSetterType}.
+  </summary>
+</histogram>
+
+<histogram name="DefaultBrowser.{DefaultBrowserStateValidator}Result"
+    enum="DefaultBrowserStateValidationResult" expires_after="2026-11-25">
+  <owner>alsan@chromium.org</owner>
+  <owner>atharvmaan@chromium.org</owner>
+  <owner>koretadaniel@chromium.org</owner>
+  <owner>chrome-desktop-ui-waterloo@google.com</owner>
+  <summary>
+    Only logged on Windows.
+
+    Logs a comparison of the default browser state check result using the
+    standard Win API compared to {DefaultBrowserStateValidator}. Results are
+    relative to the Win API checker; e.g., a false-positive means the Win API
+    detected the default browser but the alternative validator did not.
+  </summary>
+  <token key="DefaultBrowserStateValidator">
+    <variant name="HttpProgIdAssocValidation"
+        summary="AssocQueryString to get the HTTP default client's program ID"/>
+    <variant name="HttpProgIdRegistryValidation"
+        summary="the HTTP default client's program ID from the registry"/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.NewWindow{CreationSource}.BrowserWindow.FirstPaint.{StartPoint}"
+    units="ms" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the time from {StartPoint} to 'First Paint' of the new browser
+    window. {CreationSource}
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="CreationSource">
+    <variant name=".AllSources" summary="Aggregated across all sources"/>
+    <variant name=".BrowserInitiated"
+        summary="Triggered by browser action, e.g. shortcut or menu"/>
+    <variant name=".DragToNewWindow"
+        summary="Triggered by dragging a tab to a new window"/>
+    <variant name=".SessionRestore" summary="Triggered by session restore"/>
+  </token>
+  <token key="StartPoint">
+    <variant name="FromConstructor"
+        summary="immediately before the Browser constructor is called"/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.NewWindow{CreationSource}.BrowserWindow.ShowRequestedToFirstPaint"
+    units="ms" expires_after="2026-09-17">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the duration from the initial show/activation request of a new
+    browser window to its first paint. {CreationSource}
+
+    This metric is used to measure the impact of window show deferral. It is
+    recorded only once per window lifecycle. If multiple windows are shown
+    during startup, e.g. due to session restore, the first window is measured in
+    &quot;InitialWebUI.Startup&quot; and not in this histogram.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="CreationSource">
+    <variant name=".AllSources" summary="Aggregated across all sources"/>
+    <variant name=".BrowserInitiated"
+        summary="Triggered by browser action, e.g. shortcut or menu"/>
+    <variant name=".DragToNewWindow"
+        summary="Triggered by dragging a tab to a new window"/>
+    <variant name=".SessionRestore" summary="Triggered by session restore"/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.NewWindow{CreationSource}.BrowserWindowToReloadButton.FirstPaintGap"
+    units="ms" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the delay between the native browser window's first presentation
+    (paint) and the Reload Button first paint in a new window. {CreationSource}
+
+    This is a direct, session-linked measurement of the delta, unlike the
+    separately logged `.FirstPaint` metrics. Used to quantify the rendering lag.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="CreationSource">
+    <variant name=".AllSources" summary="Aggregated across all sources"/>
+    <variant name=".BrowserInitiated"
+        summary="Triggered by browser action, e.g. shortcut or menu"/>
+    <variant name=".DragToNewWindow"
+        summary="Triggered by dragging a tab to a new window"/>
+    <variant name=".SessionRestore" summary="Triggered by session restore"/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.NewWindow{CreationSource}.ReloadButton.{PaintType}.{StartPoint}"
+    units="ms" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the time from {StartPoint} to first {PaintType} of the Reload Button
+    in the new browser window. {CreationSource}
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="CreationSource">
+    <variant name=".AllSources" summary="Aggregated across all sources"/>
+    <variant name=".BrowserInitiated"
+        summary="Triggered by browser action, e.g. shortcut or menu"/>
+    <variant name=".DragToNewWindow"
+        summary="Triggered by dragging a tab to a new window"/>
+    <variant name=".SessionRestore" summary="Triggered by session restore"/>
+  </token>
+  <token key="PaintType">
+    <variant name="FirstContentfulPaint" summary="contentful paint"/>
+    <variant name="FirstPaint" summary="paint"/>
+  </token>
+  <token key="StartPoint">
+    <variant name="FromConstructor"
+        summary="immediately before the Browser constructor is called"/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.ReloadButton.ChangeVisibleModeToNextPaintIn{VisibleMode}"
+    units="ms" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the latency from the initiation of a visible mode change to the
+    first paint of the button in the new {VisibleMode} mode, i.e. the duration
+    from Reload icon to Stop icon or from Stop icon to Reload icon.
+
+    If there are multiple mode changes before the first paint, the time origin
+    starts from the last mode change.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="VisibleMode">
+    <variant name="Reload" summary="Reload"/>
+    <variant name="Stop" summary="Stop"/>
+  </token>
+</histogram>
+
+<histogram name="InitialWebUI.ReloadButton.InputCount"
+    enum="ReloadButtonInputType" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Counts the number of times the ReloadButton is activated, sliced by input
+    type.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+</histogram>
+
+<histogram name="InitialWebUI.ReloadButton.InputToNextPaint{InputType}"
+    units="ms" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the latency from a {InputType} input event to the next paint of the
+    button.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="InputType">
+    <variant name=".KeyPress" summary="KeyPress"/>
+    <variant name=".MouseRelease" summary="MouseRelease"/>
+  </token>
+</histogram>
+
+<histogram name="InitialWebUI.ReloadButton.InputToReload{InputType}" units="ms"
+    expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the latency from a {InputType} input event to the completion of the
+    browser's reload command execution.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="InputType">
+    <variant name=".KeyPress" summary="KeyPress"/>
+    <variant name=".MouseRelease" summary="MouseRelease"/>
+  </token>
+</histogram>
+
+<histogram name="InitialWebUI.ReloadButton.InputToStop{InputType}" units="ms"
+    expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the latency from a {InputType} input event to the completion of the
+    browser's stop command execution.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="InputType">
+    <variant name=".KeyPress" summary="KeyPress"/>
+    <variant name=".MouseRelease" summary="MouseRelease"/>
+  </token>
+</histogram>
+
+<histogram name="InitialWebUI.ReloadButton.MouseHoverToNextPaint" units="ms"
+    expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the time from a mouseenter event on the ReloadButton to the
+    completion of its immediate visual update (e.g., painted in hovered state).
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+</histogram>
+
+<histogram name="InitialWebUI.ReloadButton.MousePressToNextPaint" units="ms"
+    expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the time from a mousedown event on the ReloadButton to the
+    completion of its immediate visual update (e.g., painted in pressed state).
+    If there are multiple mouse presses before the visual update, the time
+    origin starts from the last mouse press.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+</histogram>
+
+<histogram
+    name="InitialWebUI.Startup{Scenario}.BrowserWindow.FirstPaint{StartupTemperature}"
+    units="ms" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the time from {Scenario} browser application startup to the first
+    presentation of the browser window onto the screen{StartupTemperature}.
+
+    This metric is mutually exclusive by scenarios.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics
+    feature is enabled.
+  </summary>
+  <token key="Scenario">
+    <variant name="" summary="standard"/>
+    <variant name=".FirstRun" summary="first run"/>
+    <variant name=".SessionRestore"
+        summary="session restored (without showing the Profile Picker)"/>
+  </token>
+  <token key="StartupTemperature">
+    <variant name="" summary=""/>
+    <variant name=".Temperature.ColdStartup"
+        summary=", where startup was cold (mostly hard faults). Only
+                 available on Windows."/>
+    <variant name=".Temperature.Other"
+        summary=", where startup temperature was undetermined"/>
+    <variant name=".Temperature.WarmStartup"
+        summary=", where startup was warm (almost no hard faults). Only
+                 available on Windows."/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.Startup{Scenario}.BrowserWindow.ShowRequestedToFirstPaint{StartupTemperature}"
+    units="ms" expires_after="2026-09-06">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the duration from the initial show/activation request of the first
+    browser window during {Scenario} startup to its first
+    paint{StartupTemperature}.
+
+    This metric is used to measure the impact of window show deferral. It is
+    recorded only once per browser process. If multiple windows are shown during
+    startup, e.g. due to session restore, only the first window is measured, and
+    all the others are measured in the &quot;InitialWebUI.NewWindow&quot;
+    histogram.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics
+    feature is enabled.
+  </summary>
+  <token key="Scenario">
+    <variant name="" summary="standard"/>
+    <variant name=".FirstRun" summary="first run"/>
+    <variant name=".SessionRestore"
+        summary="session restored (without showing the Profile Picker)"/>
+  </token>
+  <token key="StartupTemperature">
+    <variant name="" summary=""/>
+    <variant name=".Temperature.ColdStartup"
+        summary=", where startup was cold (mostly hard faults). Only
+                 available on Windows."/>
+    <variant name=".Temperature.Other"
+        summary=", where startup temperature was undetermined"/>
+    <variant name=".Temperature.WarmStartup"
+        summary=", where startup was warm (almost no hard faults). Only
+                 available on Windows."/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.Startup{Scenario}.BrowserWindowToReloadButton.FirstPaintGap{StartupTemperature}"
+    units="ms" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the delay between the native browser window's first presentation
+    (paint) and the Reload Button first paint during {Scenario} startup
+    {StartupTemperature}
+
+    This is a direct, session-linked measurement of the delta, unlike the
+    separately logged `.FirstPaint` metrics. Used to quantify the rendering lag
+    of the WebUI process relative to the native UI creation during heavy
+    resource contention at startup.
+
+    This metric is mutually exclusive by scenarios.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics
+    feature is enabled.
+  </summary>
+  <token key="Scenario">
+    <variant name="" summary="standard"/>
+    <variant name=".FirstRun" summary="first run"/>
+    <variant name=".SessionRestore"
+        summary="session restored (without showing the Profile Picker)"/>
+  </token>
+  <token key="StartupTemperature">
+    <variant name="" summary=""/>
+    <variant name=".Temperature.ColdStartup"
+        summary=", where startup was cold (mostly hard faults). Only
+                 available on Windows."/>
+    <variant name=".Temperature.Other"
+        summary=", where startup temperature was undetermined"/>
+    <variant name=".Temperature.WarmStartup"
+        summary=", where startup was warm (almost no hard faults). Only
+                 available on Windows."/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.Startup{Scenario}.ReloadButton.RendererProcessCreated{StartupTemperature}"
+    units="ms" expires_after="2026-07-05">
+  <owner>elkurin@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the duration from the start of {Scenario} browser application
+    startup to the point where the dedicated renderer process for the Reload
+    button WebUI is initialized {StartupTemperature}.
+
+    This metric specifically measures the renderer process creation cost (Cost
+    A), which is an overhead incurred by the Initial WebUI architecture that
+    does not exist in the native C++ Views implementation.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics
+    feature is enabled.
+  </summary>
+  <token key="Scenario">
+    <variant name="" summary="standard"/>
+    <variant name=".FirstRun" summary="first run"/>
+    <variant name=".SessionRestore"
+        summary="session restored (without showing the Profile Picker)"/>
+  </token>
+  <token key="StartupTemperature">
+    <variant name="" summary=""/>
+    <variant name=".Temperature.ColdStartup"
+        summary=", where startup was cold (mostly hard faults). Only
+                 available on Windows."/>
+    <variant name=".Temperature.Other"
+        summary=", where startup temperature was undetermined"/>
+    <variant name=".Temperature.WarmStartup"
+        summary=", where startup was warm (almost no hard faults). Only
+                 available on Windows."/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.Startup{Scenario}.ReloadButton.RendererProcessLaunched{StartupTemperature}"
+    units="ms" expires_after="2026-07-05">
+  <owner>elkurin@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the duration from the start of {Scenario} browser application
+    startup to the point where the dedicated renderer process for the Reload
+    button WebUI is launched {StartupTemperature}.
+
+    This metrics captures the completion of the process launch sequence.
+    Comparing this with the `.RendererProcessCreated` metric reveals the time
+    spent in the process launch phase, specifically isolating the OS and Sandbox
+    overhead incurred before the renderer becomes available.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics
+    feature is enabled.
+  </summary>
+  <token key="Scenario">
+    <variant name="" summary="standard"/>
+    <variant name=".FirstRun" summary="first run"/>
+    <variant name=".SessionRestore"
+        summary="session restored (without showing the Profile Picker)"/>
+  </token>
+  <token key="StartupTemperature">
+    <variant name="" summary=""/>
+    <variant name=".Temperature.ColdStartup"
+        summary=", where startup was cold (mostly hard faults). Only
+                 available on Windows."/>
+    <variant name=".Temperature.Other"
+        summary=", where startup temperature was undetermined"/>
+    <variant name=".Temperature.WarmStartup"
+        summary=", where startup was warm (almost no hard faults). Only
+                 available on Windows."/>
+  </token>
+</histogram>
+
+<histogram
+    name="InitialWebUI.Startup{Scenario}.ReloadButton.{PaintType}{StartupTemperature}"
+    units="ms" expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the time spent initializing a newly constructed ReloadButton in the
+    {Scenario} browser application startup with pre/post Initial WebUI setup.
+    The timer starts immediately after the browser application
+    startup{StartupTemperature}, and ends immediately after a {PaintType} of the
+    view is requested.
+
+    This metric is mutually exclusive by scenarios.
+
+    For FirstPaint, the paint is requested by either the browser process
+    (pre-Initial WebUI) or by the WebUI renderer process (post-Initial WebUI).
+
+    Only recorded on desktop platforms.
+  </summary>
+  <token key="Scenario">
+    <variant name="" summary="standard"/>
+    <variant name=".FirstRun" summary="first run"/>
+    <variant name=".SessionRestore"
+        summary="session restored (without showing the Profile Picker)"/>
+  </token>
+  <token key="PaintType">
+    <variant name="FirstContentfulPaint" summary="contentful paint"/>
+    <variant name="FirstPaint" summary="paint"/>
+  </token>
+  <token key="StartupTemperature">
+    <variant name="" summary=""/>
+    <variant name=".Temperature.ColdStartup"
+        summary=", where startup was cold (mostly hard faults). Only
+                 available on Windows."/>
+    <variant name=".Temperature.Other"
+        summary=", where startup temperature was undetermined"/>
+    <variant name=".Temperature.WarmStartup"
+        summary=", where startup was warm (almost no hard faults). Only
+                 available on Windows."/>
+  </token>
+</histogram>
+
+<histogram name="InitialWebUI.Toolbar.RenderProcessGone"
+    enum="TerminationStatus" expires_after="2026-07-05">
+  <owner>leimy@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the status when the Web UI Toolbar render process is terminated.
+
+    This is recorded every time when `WebUIToolbarWebView` receives
+    `PrimaryMainFrameRenderProcessGone()` signal including the normal
+    termination (i.e. `TERMINATION_STATUS_NORMAL_TERMINATION` and
+    `TERMINATION_STATUS_STILL_RUNNING`).
+  </summary>
+</histogram>
+
+<histogram name="InitialWebUI.Toolbar.RenderProcessGoneExceedingRecoveryLimit"
+    enum="Boolean" expires_after="2026-07-05">
+  <owner>leimy@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Record the number of times that the Web UI Toolbar render process is
+    terminated abnormmaly and it exceeds the recovery limit.
+  </summary>
+</histogram>
+
+<histogram name="InitialWebUI.View.Creation" enum="InitialWebUIView"
+    expires_after="2026-07-05">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the counts of key Initial WebUI views when they are created in the
+    constructor. Use this to normalize other metrics.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+</histogram>
+
+<histogram name="ListMenuUtils.SetupCallbacksRecursively.Duration"
+    units="microseconds" expires_after="2026-10-01">
+  <owner>jhimawan@google.com</owner>
+  <owner>clank-app-team@google.com</owner>
+  <summary>
+    Timing histogram for ListMenuUtils#SetupCallbacksRecursively method.
+  </summary>
+</histogram>
+
+<histogram name="MenuModelBridge.AddExtensionItems.Duration"
+    units="microseconds" expires_after="2026-10-01">
+  <owner>jhimawan@google.com</owner>
+  <owner>clank-app-team@google.com</owner>
+  <summary>
+    Timing histogram for MenuModelBridge#AddExtensionItems method. This is
+    recorded only for clients with high-resolution clocks.
+  </summary>
+</histogram>
+
 <histogram name="RenderTextHarfBuzz.GetFallbackFontsTime" units="ms"
-    expires_after="2025-07-13">
+    expires_after="2026-09-14">
   <owner>dayeung@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <summary>
@@ -311,7 +908,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="RenderTextHarfBuzz.GetFallbackFontTime" units="ms"
-    expires_after="2025-07-13">
+    expires_after="2026-11-16">
   <owner>dayeung@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <summary>
@@ -329,7 +926,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="RenderTextHarfBuzz.ShapeRunsFallback" enum="ShapeRunFallback"
-    expires_after="2025-07-13">
+    expires_after="2026-07-26">
   <owner>dayeung@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <summary>
@@ -339,7 +936,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="RenderTextHarfBuzz.ShapeRunsWithFallbackFontsTime" units="ms"
-    expires_after="2025-07-13">
+    expires_after="2026-07-12">
   <owner>dayeung@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <summary>
@@ -348,21 +945,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="RenderViewContextMenu.OpenLinkAsProfile" enum="OpenLinkAs"
-    expires_after="2025-06-08">
-  <owner>gabolvr@google.com</owner>
-  <owner>droger@chromium.org</owner>
-  <summary>
-    Count the clicks and displays of renderer view context menu item Open Link
-    as Profile, as well as Open Link in Incognito Window for comparison. If Open
-    Link as Profile is a submenu, it is counted as displayed even if the submenu
-    is not open, and only counted one time regardless the amount of items in the
-    submenu.
-  </summary>
-</histogram>
-
 <histogram name="RenderViewContextMenu.Shown" enum="RenderViewContextMenuItem"
-    expires_after="2025-07-13">
+    expires_after="2026-07-26">
   <owner>avi@chromium.org</owner>
   <owner>edwardjung@chromium.org</owner>
   <owner>mpearson@chromium.org</owner>
@@ -372,6 +956,8 @@ chromium-metrics-reviews@google.com.
 <histogram name="RenderViewContextMenu.Used" enum="RenderViewContextMenuItem"
     expires_after="never">
 <!-- expires-never: part of top-line metric (internal: go/chrome-browser-nsm) -->
+
+<!-- expires-never: part of vital metric ChromeSearch.Actions -->
 
   <owner>avi@chromium.org</owner>
   <owner>mpearson@chromium.org</owner>
@@ -393,6 +979,13 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Snackbar.DismissalReason" enum="SnackbarDismissalReason"
+    expires_after="2026-08-30">
+  <owner>lazzzis@google.com</owner>
+  <owner>src/chrome/browser/ui/messages/OWNERS</owner>
+  <summary>Records the reason why a snackbar was dismissed.</summary>
+</histogram>
+
 <histogram name="Snackbar.Shown" enum="SnackbarIdentifier"
     expires_after="never">
 <!-- expires-never: Required as long as snackbars exist. -->
@@ -407,7 +1000,7 @@ chromium-metrics-reviews@google.com.
 <histogram name="Toolbar.ChromeLabs.{State}LabAction"
     enum="ChromeLabsSelectedLab" expires_after="never">
 <!-- expires-never: Chrome Labs is a feature that allows teams to add their
-experiemntal features for users to try out and give feedback on before it is
+experimental features for users to try out and give feedback on before it is
 fully rolled out. We want teams that add their features to Chrome Labs to
 continue to have access to metrics on how many users enable (or disable) their
 features through Chrome Labs. -->
@@ -429,9 +1022,28 @@ features through Chrome Labs. -->
   </token>
 </histogram>
 
+<histogram name="TopChromeUI.{UIName}.RequestToFirstContentfulPaint" units="ms"
+    expires_after="2026-09-12">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webui@google.com</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Measures the time elapsed from the initiation of a user-initiated request to
+    its first contentful paint for a Top Chrome UI: {UIName}.
+
+    This metric is recorded for both Native and WebUI implementations. To ensure
+    comparative parity, it is recorded at most once per window instance. This
+    aligns the native view lifecycle with the WebUI document lifecycle.
+
+    Only recorded on desktop platforms.
+  </summary>
+  <token key="UIName">
+    <variant name="OmniboxPopup" summary="Omnibox Popup"/>
+  </token>
+</histogram>
+
 <histogram name="Views.ColorProviderCacheSize" units="entries"
-    expires_after="2025-03-09">
-  <owner>pkasting@chromium.org</owner>
+    expires_after="2026-01-11">
   <owner>tluk@chromium.org</owner>
   <owner>skau@chromium.org</owner>
   <summary>
@@ -444,7 +1056,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="Views.InvalidatesDuringLayout" units="count"
-    expires_after="2025-07-06">
+    expires_after="2026-07-19">
   <owner>dpranke@chromium.org</owner>
   <owner>elainechien@chromium.org</owner>
   <owner>kylixrd@chromium.org</owner>
@@ -486,7 +1098,7 @@ features through Chrome Labs. -->
 
 <histogram
     name="Views.{Process}.NumColorProvidersInitializedDuringOnNativeThemeUpdated"
-    units="providers" expires_after="2025-07-06">
+    units="providers" expires_after="2026-07-19">
   <owner>pkasting@chromium.org</owner>
   <owner>tluk@chromium.org</owner>
   <owner>skau@chromium.org</owner>
@@ -503,7 +1115,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="Views.{Process}.TimeSpentInitializingColorProvider" units="ms"
-    expires_after="2025-07-06">
+    expires_after="2026-01-11">
   <owner>pkasting@chromium.org</owner>
   <owner>tluk@chromium.org</owner>
   <owner>skau@chromium.org</owner>
@@ -520,7 +1132,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="Views.{Process}.TimeSpentProcessingOnNativeThemeUpdatedEvent"
-    units="ms" expires_after="2025-07-06">
+    units="ms" expires_after="2026-01-11">
   <owner>pkasting@chromium.org</owner>
   <owner>tluk@chromium.org</owner>
   <owner>skau@chromium.org</owner>
@@ -537,7 +1149,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WebUI.ColorsStylesheetServingDuration" units="ms"
-    expires_after="2025-07-27">
+    expires_after="2026-08-09">
   <owner>skau@chromium.org</owner>
   <owner>tluk@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -551,14 +1163,14 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WebUI.CreatedForUrl" enum="WebUIUrlHashes"
-    expires_after="2025-07-06">
+    expires_after="2026-07-19">
   <owner>dpapad@chromium.org</owner>
   <owner>chrome-webui@google.com</owner>
   <summary>URLs for which Chrome creates WebUIControllers.</summary>
 </histogram>
 
 <histogram name="WebUI.Settings.PathVisited" enum="WebUISettingsPathHashes"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>dschuyler@chromium.org</owner>
   <owner>tbuckley@chromium.org</owner>
   <owner>bettes@chromium.org</owner>
@@ -573,7 +1185,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WebUI.ShownUrl" enum="WebUIUrlHashes"
-    expires_after="2025-07-27">
+    expires_after="2026-08-09">
   <owner>kerenzhu@chromium.org</owner>
   <owner>dpapad@chromium.org</owner>
   <owner>chrome-webui@google.com</owner>
@@ -587,8 +1199,18 @@ features through Chrome Labs. -->
   </summary>
 </histogram>
 
+<histogram name="WebUI.TopChrome.Preload.Reason" enum="WebUIPreloadReason"
+    expires_after="2026-08-02">
+  <owner>kerenzhu@chromium.org</owner>
+  <owner>tluk@chromium.org</owner>
+  <owner>robliao@chromium.org</owner>
+  <summary>
+    The reason of preloading a WebUI. Logged when a preloaded WebUI is created.
+  </summary>
+</histogram>
+
 <histogram name="WebUI.TopChrome.Preload.Result" enum="WebUIPreloadResult"
-    expires_after="2025-07-06">
+    expires_after="2026-08-02">
   <owner>kerenzhu@chromium.org</owner>
   <owner>dayeung@chromium.org</owner>
   <owner>elainechien@chromium.org</owner>
@@ -601,9 +1223,10 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WebUI.TopChrome.RequestToFCP{WebUIName}" units="ms"
-    expires_after="2025-08-10">
+    expires_after="2026-08-23">
   <owner>kerenzhu@chromium.org</owner>
   <owner>chrome-webui-for-features@google.com</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
   <summary>
     Measures the time elapsed from the initiation of a WebUI request to its
     first contentful paint. This metric applies to the main frame documents of
@@ -614,9 +1237,10 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WebUI.TopChrome.RequestToLCP{WebUIName}" units="ms"
-    expires_after="2025-06-08">
+    expires_after="2026-08-23">
   <owner>kerenzhu@chromium.org</owner>
   <owner>chrome-webui-for-features@google.com</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
   <summary>
     Measures the time elapsed from the initiation of a WebUI request to its
     largest contentful paint. This metric applies to the main frame documents of
@@ -640,7 +1264,6 @@ features through Chrome Labs. -->
 
 <histogram name="WebUICodeCache.FeatureEnabled" enum="Boolean"
     expires_after="2025-06-08">
-  <owner>temao@chromium.org</owner>
   <owner>tluk@chromium.org</owner>
   <summary>
     True if WebUICodeCache feature is enabled. This counts the number of times
@@ -648,204 +1271,114 @@ features through Chrome Labs. -->
   </summary>
 </histogram>
 
-<histogram name="WebUITabStrip.CloseAction" enum="WebUITabStripCloseActions"
-    expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    The WebUI tab strip is a more touch-friendly tab strip used in place of
-    Chrome's native tab strip in some cases. It can be opened and closed. This
-    records how a user closed it.
-  </summary>
-</histogram>
-
-<histogram name="WebUITabStrip.CloseTabAction"
-    enum="WebUITabStripCloseTabActions" expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    The WebUI tab strip is a more touch-friendly tab strip used in place of
-    Chrome's native tab strip in some cases. This records how a user closed a
-    tab within the WebUI tab strip.
-  </summary>
-</histogram>
-
-<histogram name="WebUITabStrip.LoadCompletedTime" units="ms"
-    expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    The amount of time between the RenderFrameHost StartProvisionalLoad event
-    and the RenderFrameHost DocumentOnLoadCompleted event for the WebUI tab
-    strip page. This happens once when a browser window with WebUI tab strip
-    enabled is created. WebUITabStrip.LoadDocumentTime should be smaller or
-    equal to WebUITabStrip.LoadCoimpletedTime.
-  </summary>
-</histogram>
-
-<histogram name="WebUITabStrip.LoadDocumentTime" units="ms"
-    expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    The amount of time between the RenderFrameHost StartProvisionalLoad and
-    DidFinishDocumentLoad events for the WebUI tab strip page. This happens once
-    when a browser window with WebUI tab strip enabled is created.
-    WebUITabStrip.LoadDocumentTime should be smaller or equal to
-    WebUITabStrip.LoadCoimpletedTime.
-  </summary>
-</histogram>
-
-<histogram name="WebUITabStrip.OpenAction" enum="WebUITabStripOpenActions"
-    expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    The WebUI tab strip is a more touch-friendly tab strip used in place of
-    Chrome's native tab strip in some cases. It can be opened and closed. This
-    records how a user opened it.
-  </summary>
-</histogram>
-
-<histogram name="WebUITabStrip.OpenDuration" units="ms"
-    expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    The WebUI tab strip is a more touch-friendly tab strip used in place of
-    Chrome's native tab strip in some cases. It can be opened and closed. This
-    records how long it was open when closing.
-  </summary>
-</histogram>
-
-<histogram name="WebUITabStrip.TabActivation" units="ms"
-    expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    WebUI Tabstrip: Time from activating a tab from WebUI to receiving an
-    activation notification in WebUI.
-  </summary>
-</histogram>
-
-<histogram name="WebUITabStrip.TabCreation" units="ms"
-    expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    WebUI Tabstrip: Time needed to create all of the tab elements at launch.
-  </summary>
-</histogram>
-
-<histogram name="WebUITabStrip.TabDataReceived" units="ms"
-    expires_after="2025-11-12">
-  <owner>robliao@chromium.org</owner>
-  <owner>tluk@chromium.org</owner>
-  <summary>
-    WebUI Tabstrip: Time from requesting the tab data to receiving the data.
-  </summary>
-</histogram>
-
 <histogram name="WrenchMenu.MenuAction" enum="WrenchMenuAction"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>ainslie@chromium.org</owner>
   <owner>edwardjung@chromium.org</owner>
   <summary>Number of times that each menu item is clicked.</summary>
 </histogram>
 
-<histogram name="WrenchMenu.TimeToAction.{Action}" units="ms"
-    expires_after="2025-08-24">
+<histogram name="WrenchMenu.TimeToAction{Action}" units="ms"
+    expires_after="2026-07-05">
   <owner>ainslie@chromium.org</owner>
   <owner>edwardjung@chromium.org</owner>
   <summary>
     The time a user takes to select a menu item after opening the menu.
   </summary>
   <token key="Action">
-    <variant name="About"/>
-    <variant name="AddNewProfile"/>
-    <variant name="AppInfo"/>
-    <variant name="BetaForum"/>
-    <variant name="BookmarkAllTabs"/>
-    <variant name="BookmarkPage"/>
-    <variant name="Cast"/>
-    <variant name="ChromeOSRestart"/>
-    <variant name="ChromeTips"/>
-    <variant name="ClearBrowsingData"/>
-    <variant name="CloseProfile"/>
-    <variant name="Copy"/>
-    <variant name="CopyUrl"/>
-    <variant name="CreateHostedApp"/>
-    <variant name="CreateQrCode"/>
-    <variant name="CustomizeChrome"/>
-    <variant name="Cut"/>
-    <variant name="DeclutterTabs"/>
-    <variant name="DevTools"/>
-    <variant name="DevToolsConsole"/>
-    <variant name="DevToolsDevices"/>
-    <variant name="DistillPage"/>
-    <variant name="EnterFullScreen"/>
-    <variant name="Exit"/>
-    <variant name="Feedback"/>
-    <variant name="Find"/>
-    <variant name="HelpPage"/>
-    <variant name="ImportSettings"/>
-    <variant name="InstallPwa"/>
-    <variant name="LoginForDeviceTabs"/>
-    <variant name="ManageChromeProfiles"/>
-    <variant name="ManageExtensions"/>
-    <variant name="ManageGoogleAccount"/>
-    <variant name="NewIncognitoWindow"/>
-    <variant name="NewTab"/>
-    <variant name="NewWindow"/>
-    <variant name="OpenBookmark"/>
-    <variant name="OpenGuestProfile"/>
-    <variant name="OpenInChrome"/>
-    <variant name="OpenInPwaWindow"/>
-    <variant name="OpenRecentTab"/>
-    <variant name="PasswordManager"/>
-    <variant name="Paste"/>
-    <variant name="Print"/>
-    <variant name="ProfilingEnabled"/>
-    <variant name="ReadingListAddTab"/>
-    <variant name="ReadingListShowUi"/>
-    <variant name="RequestTabletSite"/>
-    <variant name="RestoreTab"/>
-    <variant name="SafetyHubNotificationManageExtensions"/>
-    <variant name="SafetyHubNotificationOpenSafetyHub"/>
-    <variant name="SafetyHubNotificationPasswordCheck"/>
-    <variant name="SavePage"/>
-    <variant name="SendToDevices"/>
-    <variant name="SetBrowserAsDefault"/>
-    <variant name="Settings"/>
-    <variant name="ShowAddresses"/>
-    <variant name="ShowBookmarkBar"/>
-    <variant name="ShowBookmarkMgr"/>
-    <variant name="ShowBookmarkSidePanel"/>
-    <variant name="ShowChromeLabs"/>
-    <variant name="ShowCustomizeChromeSidePanel"/>
-    <variant name="ShowDownloads"/>
-    <variant name="ShowHistory"/>
-    <variant name="ShowHistoryClustersSidePanel"/>
-    <variant name="ShowKaleidoscope"/>
-    <variant name="ShowLensOverlay"/>
-    <variant name="ShowPasswordManager"/>
-    <variant name="ShowPaymentMethods"/>
-    <variant name="ShowPerformanceSettings"/>
-    <variant name="ShowReadingModeSidePanel"/>
-    <variant name="ShowSavedTabGroups"/>
-    <variant name="ShowSigninWhenPaused"/>
-    <variant name="ShowSyncSettings"/>
-    <variant name="ShowTranslate"/>
-    <variant name="ShowTurnOnSync"/>
-    <variant name="SiteSettings"/>
-    <variant name="SwitchToAnotherProfile"/>
-    <variant name="TaskManager"/>
-    <variant name="ViewSource"/>
-    <variant name="VisitChromeWebStore"/>
-    <variant name="Win8MetroRestart"/>
-    <variant name="WinDesktopRestart"/>
-    <variant name="ZoomMinus"/>
-    <variant name="ZoomPlus"/>
+    <variant name=""/>
+    <variant name=".About"/>
+    <variant name=".AddNewProfile"/>
+    <variant name=".AppInfo"/>
+    <variant name=".BetaForum"/>
+    <variant name=".BookmarkAllTabs"/>
+    <variant name=".BookmarkPage"/>
+    <variant name=".Cast"/>
+    <variant name=".ChromeOSRestart"/>
+    <variant name=".ChromeTips"/>
+    <variant name=".ChromeWhatsNew"/>
+    <variant name=".ClearBrowsingData"/>
+    <variant name=".CloseProfile"/>
+    <variant name=".Copy"/>
+    <variant name=".CopyUrl"/>
+    <variant name=".CreateHostedApp"/>
+    <variant name=".CreateQrCode"/>
+    <variant name=".CustomizeChrome"/>
+    <variant name=".Cut"/>
+    <variant name=".DevTools"/>
+    <variant name=".DevToolsConsole"/>
+    <variant name=".DevToolsDevices"/>
+    <variant name=".DistillPage"/>
+    <variant name=".EnterFullScreen"/>
+    <variant name=".Exit"/>
+    <variant name=".Feedback"/>
+    <variant name=".Find"/>
+    <variant name=".FindExtensions"/>
+    <variant name=".HelpPage"/>
+    <variant name=".ImportSettings"/>
+    <variant name=".InstallPwa"/>
+    <variant name=".LoginForDeviceTabs"/>
+    <variant name=".ManageChromeProfiles"/>
+    <variant name=".ManageExtensions"/>
+    <variant name=".ManageGoogleAccount"/>
+    <variant name=".NewIncognitoWindow"/>
+    <variant name=".NewTab"/>
+    <variant name=".NewWindow"/>
+    <variant name=".OpenBookmark"/>
+    <variant name=".OpenGlic"/>
+    <variant name=".OpenGuestProfile"/>
+    <variant name=".OpenInChrome"/>
+    <variant name=".OpenInPwaWindow"/>
+    <variant name=".OpenRecentTab"/>
+    <variant name=".PasswordManager"/>
+    <variant name=".Paste"/>
+    <variant name=".Print"/>
+    <variant name=".ProfilingEnabled"/>
+    <variant name=".ReadingListAddTab"/>
+    <variant name=".ReadingListShowUi"/>
+    <variant name=".RequestTabletSite"/>
+    <variant name=".RestoreTab"/>
+    <variant name=".SafetyHubNotificationManageExtensions"/>
+    <variant name=".SafetyHubNotificationOpenSafetyHub"/>
+    <variant name=".SafetyHubNotificationPasswordCheck"/>
+    <variant name=".SavePage"/>
+    <variant name=".SeeDeviceTabs"/>
+    <variant name=".SendToDevices"/>
+    <variant name=".SetBrowserAsDefault"/>
+    <variant name=".Settings"/>
+    <variant name=".ShowAddresses"/>
+    <variant name=".ShowBookmarkBar"/>
+    <variant name=".ShowBookmarkMgr"/>
+    <variant name=".ShowBookmarkSidePanel"/>
+    <variant name=".ShowChromeLabs"/>
+    <variant name=".ShowContactInfo"/>
+    <variant name=".ShowCustomizeChromeSidePanel"/>
+    <variant name=".ShowDownloads"/>
+    <variant name=".ShowHistory"/>
+    <variant name=".ShowHistoryClustersSidePanel"/>
+    <variant name=".ShowIdentityDocs"/>
+    <variant name=".ShowKaleidoscope"/>
+    <variant name=".ShowLensOverlay"/>
+    <variant name=".ShowPasswordManager"/>
+    <variant name=".ShowPaymentMethods"/>
+    <variant name=".ShowPerformanceSettings"/>
+    <variant name=".ShowReadingModeSidePanel"/>
+    <variant name=".ShowSavedTabGroups"/>
+    <variant name=".ShowSignin"/>
+    <variant name=".ShowSigninWhenPaused"/>
+    <variant name=".ShowSyncSettings"/>
+    <variant name=".ShowTranslate"/>
+    <variant name=".ShowTravel"/>
+    <variant name=".ShowTurnOnSync"/>
+    <variant name=".SiteSettings"/>
+    <variant name=".SwitchToAnotherProfile"/>
+    <variant name=".TaskManager"/>
+    <variant name=".ViewSource"/>
+    <variant name=".VisitChromeWebStore"/>
+    <variant name=".Win8MetroRestart"/>
+    <variant name=".WinDesktopRestart"/>
+    <variant name=".ZoomMinus"/>
+    <variant name=".ZoomPlus"/>
   </token>
 </histogram>
 

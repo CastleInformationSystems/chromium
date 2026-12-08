@@ -21,13 +21,6 @@
 #include "components/prefs/pref_service.h"
 #endif
 
-#if BUILDFLAG(IS_WIN)
-#include <tuple>
-
-#include "ui/accessibility/accessibility_features.h"
-#include "ui/accessibility/platform/ax_platform.h"
-#endif
-
 namespace policy {
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -230,28 +223,10 @@ IN_PROC_BROWSER_TEST_F(AccessibilityPolicyTest, StickyKeysEnabled) {
   EXPECT_FALSE(accessibility_manager->IsStickyKeysEnabled());
 }
 
-// TODO(b/307433336): Remove this once the flag is enabled by default.
-// TODO(b/307433336): Move these tests to a separate file since these are not
+// TODO(b/448267171): Move these tests to a separate file since these are not
 // accessibility related.
-class AccessibilityPolicyTouchVirtualKeyboardEnabledTest
-    : public AccessibilityPolicyTest,
-      public testing::WithParamInterface<bool> {
- public:
-  AccessibilityPolicyTouchVirtualKeyboardEnabledTest() {
-    feature_list_.InitWithFeatureState(
-        ash::features::kTouchVirtualKeyboardPolicyListenPrefsAtLogin,
-        GetParam());
-  }
 
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-INSTANTIATE_TEST_SUITE_P(,
-                         AccessibilityPolicyTouchVirtualKeyboardEnabledTest,
-                         ::testing::Values(true, false));
-
-IN_PROC_BROWSER_TEST_P(AccessibilityPolicyTouchVirtualKeyboardEnabledTest,
+IN_PROC_BROWSER_TEST_F(AccessibilityPolicyTest,
                        TouchVirtualKeyboardEnabledDefault) {
   auto* keyboard_client = ChromeKeyboardControllerClient::Get();
   ASSERT_TRUE(keyboard_client);
@@ -266,7 +241,7 @@ IN_PROC_BROWSER_TEST_P(AccessibilityPolicyTouchVirtualKeyboardEnabledTest,
   EXPECT_FALSE(keyboard_client->is_keyboard_enabled());
 }
 
-IN_PROC_BROWSER_TEST_P(AccessibilityPolicyTouchVirtualKeyboardEnabledTest,
+IN_PROC_BROWSER_TEST_F(AccessibilityPolicyTest,
                        TouchVirtualKeyboardEnabledTrueEnablesVirtualKeyboard) {
   auto* keyboard_client = ChromeKeyboardControllerClient::Get();
   ASSERT_TRUE(keyboard_client);
@@ -283,8 +258,8 @@ IN_PROC_BROWSER_TEST_P(AccessibilityPolicyTouchVirtualKeyboardEnabledTest,
   EXPECT_TRUE(keyboard_client->is_keyboard_enabled());
 }
 
-IN_PROC_BROWSER_TEST_P(
-    AccessibilityPolicyTouchVirtualKeyboardEnabledTest,
+IN_PROC_BROWSER_TEST_F(
+    AccessibilityPolicyTest,
     TouchVirtualKeyboardEnabledFalseDisablesVirtualKeyboard) {
   auto* keyboard_client = ChromeKeyboardControllerClient::Get();
   ASSERT_TRUE(keyboard_client);
@@ -549,64 +524,42 @@ IN_PROC_BROWSER_TEST_F(AccessibilityPolicyTest, ColorCorrectionEnabled) {
   accessibility_manager->SetColorCorrectionEnabled(false);
   EXPECT_TRUE(accessibility_manager->IsColorCorrectionEnabled());
 }
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
-#if BUILDFLAG(IS_WIN)
-// Tests that the UiAutomationProviderEnabled policy is respected when set, and
-// that the UiaProvider feature takes effect only when the policy is not set.
-class UiAutomationProviderPolicyTest
-    : public PolicyTest,
-      public ::testing::WithParamInterface<
-          std::tuple<PolicyTest::BooleanPolicy, bool>> {
- protected:
-  static PolicyTest::BooleanPolicy GetBooleanPolicyParam() {
-    return std::get<0>(GetParam());
-  }
+// Verifies that the FaceGaze accessibility feature can be forced off via
+// policy.
+IN_PROC_BROWSER_TEST_F(AccessibilityPolicyTest, FaceGazeForcedOff) {
+  AccessibilityManager* accessibility_manager = AccessibilityManager::Get();
+  PrefService* prefs = browser()->profile()->GetPrefs();
 
-  static bool GetFeatureEnabledParam() { return std::get<1>(GetParam()); }
+  // Verify that FaceGaze is initially disabled.
+  EXPECT_FALSE(accessibility_manager->IsFaceGazeEnabled());
 
-  UiAutomationProviderPolicyTest() {
-    feature_list_.InitWithFeatureState(::features::kUiaProvider,
-                                       GetFeatureEnabledParam());
-  }
+  // Manually enable FaceGaze.
+  prefs->SetBoolean(ash::prefs::kAccessibilityFaceGazeEnabled, true);
+  EXPECT_TRUE(accessibility_manager->IsFaceGazeEnabled());
 
-  void SetUpInProcessBrowserTestFixture() override {
-    PolicyTest::SetUpInProcessBrowserTestFixture();
-    if (const auto boolean_policy = GetBooleanPolicyParam();
-        boolean_policy != BooleanPolicy::kNotConfigured) {
-      PolicyMap policy_map;
-      SetPolicy(&policy_map, key::kUiAutomationProviderEnabled,
-                base::Value(boolean_policy == BooleanPolicy::kTrue));
-      UpdateProviderPolicy(policy_map);
-    }
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_P(UiAutomationProviderPolicyTest, IsUiaProviderEnabled) {
-  if (const auto boolean_policy = GetBooleanPolicyParam();
-      boolean_policy == BooleanPolicy::kNotConfigured) {
-    // Enabled or disabled according to the variations framework.
-    ASSERT_EQ(::ui::AXPlatform::GetInstance().IsUiaProviderEnabled(),
-              GetFeatureEnabledParam());
-  } else {
-    // Enabled or disabled according to the value of the policy.
-    ASSERT_EQ(::ui::AXPlatform::GetInstance().IsUiaProviderEnabled(),
-              boolean_policy == BooleanPolicy::kTrue);
-  }
+  // Verify that policy overrides the manual setting.
+  PolicyMap policies;
+  policies.Set(key::kFaceGazeEnabled, POLICY_LEVEL_MANDATORY, POLICY_SCOPE_USER,
+               POLICY_SOURCE_CLOUD, base::Value(false), nullptr);
+  UpdateProviderPolicy(policies);
+  EXPECT_FALSE(accessibility_manager->IsFaceGazeEnabled());
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    UiAutomationProviderPolicyTest,
-    ::testing::Combine(
-        ::testing::Values(PolicyTest::BooleanPolicy::kNotConfigured,
-                          PolicyTest::BooleanPolicy::kFalse,
-                          PolicyTest::BooleanPolicy::kTrue),
-        ::testing::Bool()));
+// Verifies that the FaceGaze accessibility feature can be forced on via
+// policy.
+IN_PROC_BROWSER_TEST_F(AccessibilityPolicyTest, FaceGazeForcedOn) {
+  // Verify that FaceGaze is initially disabled.
+  AccessibilityManager* accessibility_manager = AccessibilityManager::Get();
+  EXPECT_FALSE(accessibility_manager->IsFaceGazeEnabled());
 
-#endif  // BUILDFLAG(IS_WIN)
+  // Verify that policy overrides the manual setting.
+  PolicyMap policies;
+  policies.Set(key::kFaceGazeEnabled, POLICY_LEVEL_MANDATORY, POLICY_SCOPE_USER,
+               POLICY_SOURCE_CLOUD, base::Value(true), nullptr);
+  UpdateProviderPolicy(policies);
+  EXPECT_TRUE(accessibility_manager->IsFaceGazeEnabled());
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace policy

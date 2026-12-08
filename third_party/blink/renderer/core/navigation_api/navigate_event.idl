@@ -22,7 +22,6 @@
   [RuntimeEnabled=NavigateEventSourceElement] readonly attribute Element? sourceElement;
 
   [RaisesException] void intercept(optional NavigationInterceptOptions options = {});
-  [RaisesException, RuntimeEnabled=NavigateEventCommitBehavior] void commit();
-  [RaisesException, RuntimeEnabled=NavigateEventCommitBehavior] void redirect(USVString url);
+  [RaisesException,RuntimeEnabled=NavigateEventDeferCrossDocumentCommit] void deferPageSwap(NavigationDeferPageSwapOptions options);
   [RaisesException] void scroll();
 };

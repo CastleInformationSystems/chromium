@@ -42,7 +42,6 @@
 #include "ui/views/widget/widget.h"
 
 using testing::_;
-using testing::Invoke;
 using testing::Mock;
 using testing::NiceMock;
 using testing::WithArg;
@@ -140,7 +139,7 @@ class CastDialogViewTest : public ChromeViewsTestBase {
 
     // Create an anchor for the dialog.
     anchor_widget_ =
-        CreateTestWidget(views::Widget::InitParams::WIDGET_OWNS_NATIVE_WIDGET,
+        CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET,
                          views::Widget::InitParams::TYPE_WINDOW);
     anchor_widget_->Show();
   }

@@ -27,19 +27,23 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.RuntimeEnvironment;
 
 import org.chromium.base.Callback;
 import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.chrome.browser.actor.ActorKeyedService;
+import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
+import org.chromium.chrome.browser.actor.StoppedReason;
 import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabGroupUtils.GroupsPendingDestroy;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
+import org.chromium.chrome.browser.tab_ui.ActionConfirmationManager;
+import org.chromium.chrome.browser.tab_ui.ActionConfirmationManager.MaybeBlockingResult;
 import org.chromium.chrome.browser.tabmodel.TabModelActionListener.DialogType;
 import org.chromium.chrome.browser.tabmodel.TabModelRemover.TabModelRemoverFlowHandler;
-import org.chromium.chrome.browser.tasks.tab_management.ActionConfirmationManager;
-import org.chromium.chrome.browser.tasks.tab_management.ActionConfirmationManager.MaybeBlockingResult;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
 import org.chromium.components.browser_ui.widget.ActionConfirmationResult;
 import org.chromium.components.data_sharing.DataSharingService;
@@ -48,6 +52,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.List;
 
@@ -68,15 +73,17 @@ public class TabRemoverImplUnitTest {
     @Mock private Runnable mUndoRunnable;
     @Mock private TabRemover mMockTabRemover;
     @Mock private TabModelActionListener mListener;
-    @Mock private Callback<Integer> mOnResult;
+    @Mock private Callback<@ActionConfirmationResult Integer> mOnResult;
     @Mock private Callback<MaybeBlockingResult> mOnMaybeBlockingResult;
     @Mock private DataSharingService mDataSharingService;
     @Mock private TabGroupSyncService mTabGroupSyncService;
     @Mock private Callback<TabClosureParams> mTabClosureCallback;
     @Mock private Runnable mFinishBlocking;
+    @Mock private ActorKeyedService mActorKeyedService;
+    @Mock private ModalDialogManager mModalDialogManager;
 
     @Captor private ArgumentCaptor<TabModelRemoverFlowHandler> mHandlerCaptor;
-    @Captor private ArgumentCaptor<Callback<Integer>> mOnResultCaptor;
+    @Captor private ArgumentCaptor<Callback<@ActionConfirmationResult Integer>> mOnResultCaptor;
     @Captor private ArgumentCaptor<Callback<MaybeBlockingResult>> mOnMaybeBlockingResultCaptor;
 
     private MockTabModel mTabModel;
@@ -86,7 +93,9 @@ public class TabRemoverImplUnitTest {
     public void setUp() {
         DataSharingServiceFactory.setForTesting(mDataSharingService);
         TabGroupSyncServiceFactory.setForTesting(mTabGroupSyncService);
+        ActorKeyedServiceFactory.setForTesting(mActorKeyedService);
         when(mTabGroupSyncService.getAllGroupIds()).thenReturn(new String[] {});
+        when(mTabGroupSyncService.isObservingLocalChanges()).thenReturn(true);
 
         when(mProfile.isOffTheRecord()).thenReturn(false);
         mTabModel = spy(new MockTabModel(mProfile, null));
@@ -103,7 +112,7 @@ public class TabRemoverImplUnitTest {
         mTabModel.addTab(/* id= */ 0);
         TabClosureParams params = TabClosureParams.closeAllTabs().build();
         mTabRemoverImpl.forceCloseTabs(params);
-        verify(mTabGroupModelFilter).closeTabs(params);
+        verify(mTabModel).closeTabs(params);
     }
 
     @Test
@@ -144,11 +153,27 @@ public class TabRemoverImplUnitTest {
         handler.performAction();
         verify(mListener)
                 .willPerformActionOrShowDialog(DialogType.NONE, /* willSkipDialog= */ true);
-        verify(mTabGroupModelFilter).closeTabs(eq(params));
+        verify(mTabModel).closeTabs(eq(params));
         verify(mListener)
                 .onConfirmationDialogResult(
                         DialogType.NONE, ActionConfirmationResult.IMMEDIATE_CONTINUE);
         verifyNoMoreInteractions(mListener);
+    }
+
+    @Test
+    public void testCloseTabsHandler_getOngoingActorTasks() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).build();
+
+        mTabRemoverImpl.closeTabs(params, /* allowDialog= */ false, mListener);
+        verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(false));
+        TabModelRemoverFlowHandler handler = mHandlerCaptor.getValue();
+
+        when(mActorKeyedService.getActiveTaskIdOnTab(0)).thenReturn(123);
+
+        List<Integer> taskIds = handler.getOngoingActorTasks();
+        assertEquals(1, taskIds.size());
+        assertEquals(Integer.valueOf(123), taskIds.get(0));
     }
 
     @Test
@@ -190,7 +215,7 @@ public class TabRemoverImplUnitTest {
         verify(mOnResult).onResult(ActionConfirmationResult.IMMEDIATE_CONTINUE);
 
         handler.performAction();
-        verify(mTabGroupModelFilter).closeTabs(eq(params));
+        verify(mTabModel).closeTabs(eq(params));
         verify(mListener)
                 .onConfirmationDialogResult(
                         DialogType.NONE, ActionConfirmationResult.IMMEDIATE_CONTINUE);
@@ -202,10 +227,11 @@ public class TabRemoverImplUnitTest {
         int id = 0;
         Tab tab0 = mTabModel.addTab(id);
         tab0.setTabGroupId(TAB_GROUP_ID.tabGroupId);
-        tab0.setRootId(id);
-        when(mTabGroupModelFilter.getRelatedTabListForRootId(id)).thenReturn(List.of(tab0));
+        when(mTabGroupModelFilter.getTabsInGroup(TAB_GROUP_ID.tabGroupId))
+                .thenReturn(List.of(tab0));
         TabClosureParams params =
-                TabClosureParams.forCloseTabGroup(mTabGroupModelFilter, id).build();
+                TabClosureParams.forCloseTabGroup(mTabGroupModelFilter, TAB_GROUP_ID.tabGroupId)
+                        .build();
 
         mTabRemoverImpl.closeTabs(params, /* allowDialog= */ true, mListener);
         verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(true));
@@ -239,7 +265,7 @@ public class TabRemoverImplUnitTest {
         verify(mOnResult).onResult(ActionConfirmationResult.IMMEDIATE_CONTINUE);
 
         handler.performAction();
-        verify(mTabGroupModelFilter).closeTabs(any(TabClosureParams.class));
+        verify(mTabModel).closeTabs(any(TabClosureParams.class));
 
         verifyNoMoreInteractions(mListener);
     }
@@ -281,7 +307,7 @@ public class TabRemoverImplUnitTest {
         verify(mOnResult).onResult(ActionConfirmationResult.CONFIRMATION_POSITIVE);
 
         handler.performAction();
-        verify(mTabGroupModelFilter).closeTabs(any(TabClosureParams.class));
+        verify(mTabModel).closeTabs(any(TabClosureParams.class));
 
         verifyNoMoreInteractions(mListener);
     }
@@ -330,7 +356,7 @@ public class TabRemoverImplUnitTest {
         verify(mOnMaybeBlockingResult).onResult(maybeBlockingResult);
 
         handler.performAction();
-        verify(mTabGroupModelFilter).closeTabs(any(TabClosureParams.class));
+        verify(mTabModel).closeTabs(any(TabClosureParams.class));
 
         verifyNoMoreInteractions(mListener);
     }
@@ -380,7 +406,7 @@ public class TabRemoverImplUnitTest {
         verify(mOnMaybeBlockingResult).onResult(maybeBlockingResult);
 
         handler.performAction();
-        verify(mTabGroupModelFilter).closeTabs(any(TabClosureParams.class));
+        verify(mTabModel).closeTabs(any(TabClosureParams.class));
 
         verifyNoMoreInteractions(mListener);
     }
@@ -548,6 +574,40 @@ public class TabRemoverImplUnitTest {
                                 (TabClosureParams placeholderCloseParams) -> {
                                     return placeholderCloseParams.tabs.equals(placeholderTabs);
                                 }));
+    }
+
+    @Test
+    public void testCloseTabs_ActorTaskDeletion() {
+        // Use a real TabModelRemover to test the full flow, but mock the ActionConfirmationManager.
+        TabModelRemover realRemover =
+                spy(
+                        new TabModelRemover(
+                                RuntimeEnvironment.application,
+                                mModalDialogManager,
+                                () -> mTabGroupModelFilter));
+        when(realRemover.getActionConfirmationManager()).thenReturn(mActionConfirmationManager);
+        TabRemoverImpl realTabRemoverImpl = new TabRemoverImpl(realRemover);
+
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).build();
+
+        // Setup ongoing task.
+        when(mActorKeyedService.getActiveTaskIdOnTab(0)).thenReturn(123);
+
+        realTabRemoverImpl.closeTabs(params, /* allowDialog= */ true, mListener);
+
+        // Capture the callback passed to ActionConfirmationManager.
+        verify(mActionConfirmationManager)
+                .processActorTaskDeletionAttempt(mOnResultCaptor.capture());
+
+        // Confirm the dialog.
+        mOnResultCaptor.getValue().onResult(ActionConfirmationResult.CONFIRMATION_POSITIVE);
+
+        // Verify task is stopped.
+        verify(mActorKeyedService).stopTask(123, StoppedReason.STOPPED_BY_USER);
+
+        // Verify the action is performed.
+        verify(mTabModel).closeTabs(any(TabClosureParams.class));
     }
 
     @Test

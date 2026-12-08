@@ -12,6 +12,7 @@
 #include "base/memory/raw_ptr.h"
 #include "build/build_config.h"
 #include "components/spellcheck/common/spellcheck.mojom.h"
+#include "components/spellcheck/common/spelling_marker.h"
 #include "components/spellcheck/spellcheck_buildflags.h"
 #include "content/public/renderer/render_frame_observer.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -69,6 +70,9 @@ class SpellCheckProvider : public content::RenderFrameObserver,
   // when typing in the middle of a word.
   void RequestTextChecking(
       const std::u16string& text,
+      const std::vector<spellcheck::SpellingMarker>& spelling_markers,
+      blink::WebTextCheckClient::ShouldForceRefreshTextCheckService
+          should_force_refresh,
       std::unique_ptr<blink::WebTextCheckingCompletion> completion);
 
   // The number of ongoing spell check host requests.
@@ -116,6 +120,9 @@ class SpellCheckProvider : public content::RenderFrameObserver,
       std::vector<blink::WebString>* optional_suggestions) override;
   void RequestCheckingOfText(
       const blink::WebString& text,
+      const std::vector<blink::WebSpellingMarker>& spelling_markers,
+      blink::WebTextCheckClient::ShouldForceRefreshTextCheckService
+          should_force_refresh,
       std::unique_ptr<blink::WebTextCheckingCompletion> completion) override;
 
 #if BUILDFLAG(USE_RENDERER_SPELLCHECKER)
@@ -135,7 +142,9 @@ class SpellCheckProvider : public content::RenderFrameObserver,
                           const std::vector<SpellCheckResult>& results);
 
   // Makes mojo calls to the browser process to perform platform spellchecking.
-  void RequestTextCheckingFromBrowser(const std::u16string& text);
+  void RequestTextCheckingFromBrowser(
+      const std::u16string& text,
+      const std::vector<spellcheck::SpellingMarker>& spelling_markers);
 
 #if BUILDFLAG(IS_WIN)
   // Callback for when spellcheck service has been initialized on demand.

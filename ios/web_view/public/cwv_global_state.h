@@ -11,6 +11,16 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// Flags that specify options that should be set before starting the early
+// initialization.
+CWV_EXPORT
+@interface CWVEarlyInitFlags : NSObject
+
+// Set to `YES` to enable the autofill across iframes feature.
+@property(nonatomic, readwrite) BOOL autofillAcrossIframesEnabled;
+
+@end
+
 // Manages internal global state that must be initialized before accessing any
 // of the other public APIs //ios/web_view/public.
 CWV_EXPORT
@@ -31,8 +41,14 @@ CWV_EXPORT
 // Deprecated. Use `customUserAgent` instead.
 @property(nonatomic, copy, nullable) NSString* userAgentProduct;
 
+// Returns `YES` if `-[CWVGlobalState earlyInit]` has been called.
+@property(nonatomic, readonly, getter=isEarlyInitialized) BOOL earlyInitialized;
+
 // Returns `YES` if `-[CWVGlobalState start]` has been called.
 @property(nonatomic, readonly, getter=isStarted) BOOL started;
+
+// Returns `YES` if the autofill across iframes feature is enabled.
+@property(nonatomic, readonly) BOOL autofillAcrossIframesEnabled;
 
 - (instancetype)init NS_UNAVAILABLE;
 
@@ -43,9 +59,19 @@ CWV_EXPORT
                clientID:(NSString*)clientID
            clientSecret:(NSString*)clientSecret;
 
-// Starts and initializes internal global state machinery. This should be called
-// early during the host app's launch process. For example, in
+// Initializes internal global state machinery with the default flags. See
+// -earlyInitWithFlags for more details.
+- (void)earlyInit;
+
+// Initializes internal global state machinery with `flags` specifying options
+// that should be set before starting the early initialization. This should be
+// called as early as possible during the host app's launch process. For
+// example, in
 // `-[UIApplicationDelegate application:willFinishLaunchingWithOptions:]`.
+- (void)earlyInitWithFlags:(CWVEarlyInitFlags*)flags;
+
+// Starts up internal global state machinery. This can be called anytime after
+// `earlyInit`, but must be called before using any other CWV* classes.
 - (void)start;
 
 // Stops and deinitializes internal global state machinery. This should be

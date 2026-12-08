@@ -14,9 +14,11 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
+#include "components/os_crypt/async/common/encryptor.h"
 #include "components/sync/base/legacy_directory_deletion.h"
 #include "components/sync/base/sync_invalidation_adapter.h"
 #include "components/sync/base/sync_stop_metadata_fate.h"
+#include "components/sync/engine/configure_reason.h"
 #include "components/sync/engine/cycle/sync_cycle_snapshot.h"
 #include "components/sync/engine/data_type_activation_response.h"
 #include "components/sync/engine/engine_components_factory.h"
@@ -43,7 +45,7 @@ namespace syncer {
 
 namespace {
 
-const base::FilePath::CharType kNigoriStorageFilename[] =
+constexpr base::FilePath::CharType kNigoriStorageFilename[] =
     FILE_PATH_LITERAL("Nigori.bin");
 
 void RecordInvalidationPerDataType(DataType type) {
@@ -143,7 +145,7 @@ void SyncEngineBackend::DoInitialize(
     DLOG(FATAL) << "Sync Data directory creation failed.";
   }
 
-  authenticated_account_id_ = params.authenticated_account_info.account_id;
+  authenticated_gaia_id_ = params.authenticated_account_info.gaia;
 
   auto nigori_processor = std::make_unique<NigoriDataTypeProcessor>();
   // Note: NIGORI always runs in SyncMode::kFull (see
@@ -157,7 +159,8 @@ void SyncEngineBackend::DoInitialize(
   sync_encryption_handler_ = std::make_unique<NigoriSyncBridgeImpl>(
       std::move(nigori_processor),
       std::make_unique<NigoriStorageImpl>(
-          sync_data_folder_.Append(kNigoriStorageFilename)));
+          sync_data_folder_.Append(kNigoriStorageFilename),
+          std::move(params.encryptor)));
 
   sync_manager_ = params.sync_manager_factory->CreateSyncManager(name_);
   sync_manager_->AddObserver(this);
@@ -181,8 +184,8 @@ void SyncEngineBackend::DoInitialize(
   LoadAndConnectNigoriController();
 
   ConfigureReason reason = sync_manager_->InitialSyncEndedTypes().empty()
-                               ? CONFIGURE_REASON_NEW_CLIENT
-                               : CONFIGURE_REASON_NEWLY_ENABLED_DATA_TYPE;
+                               ? ConfigureReason::kNewClient
+                               : ConfigureReason::kExistingClientRestart;
 
   DataTypeSet new_control_types =
       Difference(ControlTypes(), sync_manager_->InitialSyncEndedTypes());
@@ -474,15 +477,17 @@ bool SyncEngineBackend::HasUnsyncedItemsForTest() const {
 void SyncEngineBackend::LoadAndConnectNigoriController() {
   // The controller for Nigori is not exposed to the UI thread or the
   // DataTypeManager, so we need to start it here manually.
-  ConfigureContext configure_context = {
-      .authenticated_account_id = authenticated_account_id_,
-      .cache_guid = sync_manager_->cache_guid(),
-      // Always use kFull mode: it is actually not relevant for Nigori and
-      // switching modes harder to detect on this level / can make first sync
-      // setup more complicated.
-      .sync_mode = SyncMode::kFull,
-      .configuration_start_time = base::Time::Now()};
+  ConfigureContext configure_context;
+  configure_context.authenticated_gaia_id = authenticated_gaia_id_;
+  configure_context.cache_guid = sync_manager_->cache_guid();
+  // Always use kFull mode: it is actually not relevant for Nigori and
+  // switching modes harder to detect on this level / can make first sync
+  // setup more complicated.
+  configure_context.sync_mode = SyncMode::kFull;
+  configure_context.configuration_start_time = base::Time::Now();
+
   nigori_controller_->LoadModels(configure_context, base::DoNothing());
+
   DCHECK_EQ(nigori_controller_->state(), DataTypeController::MODEL_LOADED);
   sync_manager_->GetDataTypeConnector()->ConnectDataType(
       NIGORI, nigori_controller_->Connect());

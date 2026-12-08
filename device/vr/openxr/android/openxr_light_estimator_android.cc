@@ -9,6 +9,7 @@
 
 #include "base/containers/flat_set.h"
 #include "base/no_destructor.h"
+#include "base/trace_event/trace_event.h"
 #include "device/vr/openxr/openxr_extension_helper.h"
 #include "device/vr/public/mojom/vr_service.mojom.h"
 #include "third_party/openxr/dev/xr_android.h"
@@ -46,22 +47,24 @@ mojom::XRLightEstimationDataPtr OpenXrLightEstimatorAndroid::GetLightEstimate(
   if (light_estimator_ == XR_NULL_HANDLE) {
     return nullptr;
   }
+  TRACE_EVENT0("xr", "GetLightEstimate");
 
   XrLightEstimateGetInfoANDROID estimate_info = {
       XR_TYPE_LIGHT_ESTIMATE_GET_INFO_ANDROID};
   estimate_info.space = mojo_space_;
   estimate_info.time = frame_time;
 
+  XrLightEstimateANDROID estimate = {XR_TYPE_LIGHT_ESTIMATE_ANDROID};
+  XrNextChainBuilder next_chain(&estimate);
+
   XrDirectionalLightANDROID directional_light = {
       XR_TYPE_DIRECTIONAL_LIGHT_ANDROID};
+  next_chain.Add(&directional_light);
 
   XrSphericalHarmonicsANDROID ambient_harmonics = {
       XR_TYPE_SPHERICAL_HARMONICS_ANDROID};
   ambient_harmonics.kind = XR_SPHERICAL_HARMONICS_KIND_AMBIENT_ANDROID;
-  ambient_harmonics.next = &directional_light;
-
-  XrLightEstimateANDROID estimate = {XR_TYPE_LIGHT_ESTIMATE_ANDROID};
-  estimate.next = &ambient_harmonics;
+  next_chain.Add(&ambient_harmonics);
 
   XrResult result =
       extension_helper_->ExtensionMethods().xrGetLightEstimateANDROID(
@@ -120,19 +123,23 @@ OpenXrLightEstimatorAndroidFactory::GetRequestedExtensions() const {
 }
 
 std::set<device::mojom::XRSessionFeature>
-OpenXrLightEstimatorAndroidFactory::GetSupportedFeatures(
-    const OpenXrExtensionEnumeration* extension_enum) const {
-  if (!IsEnabled(extension_enum)) {
+OpenXrLightEstimatorAndroidFactory::GetSupportedFeatures() const {
+  if (!IsEnabled()) {
     return {};
   }
 
   return {device::mojom::XRSessionFeature::LIGHT_ESTIMATION};
 }
 
-void OpenXrLightEstimatorAndroidFactory::ProcessSystemProperties(
+void OpenXrLightEstimatorAndroidFactory::CheckAndUpdateEnabledState(
     const OpenXrExtensionEnumeration* extension_enum,
     XrInstance instance,
     XrSystemId system) {
+  if (!AreAllRequestedExtensionsSupported(extension_enum)) {
+    SetEnabled(false);
+    return;
+  }
+
   XrSystemLightEstimationPropertiesANDROID light_estimation_properties{
       XR_TYPE_SYSTEM_LIGHT_ESTIMATION_PROPERTIES_ANDROID};
 
@@ -145,7 +152,7 @@ void OpenXrLightEstimatorAndroidFactory::ProcessSystemProperties(
     lighting_supported = light_estimation_properties.supportsLightEstimation;
   }
 
-  SetSystemPropertiesSupport(lighting_supported);
+  SetEnabled(lighting_supported);
 }
 
 std::unique_ptr<OpenXrLightEstimator>
@@ -153,7 +160,7 @@ OpenXrLightEstimatorAndroidFactory::CreateLightEstimator(
     const OpenXrExtensionHelper& extension_helper,
     XrSession session,
     XrSpace mojo_space) const {
-  bool is_supported = IsEnabled(extension_helper.ExtensionEnumeration());
+  bool is_supported = IsEnabled();
   DVLOG(2) << __func__ << " is_supported=" << is_supported;
   if (is_supported) {
     return std::make_unique<OpenXrLightEstimatorAndroid>(extension_helper,

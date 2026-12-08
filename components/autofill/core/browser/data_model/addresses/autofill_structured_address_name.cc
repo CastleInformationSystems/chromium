@@ -4,6 +4,7 @@
 
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_name.h"
 
+#include <string>
 #include <utility>
 
 #include "base/i18n/case_conversion.h"
@@ -14,6 +15,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/autofill_type.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_normalization_utils.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_constants.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_format_provider.h"
@@ -121,14 +123,15 @@ std::vector<const re2::RE2*> NameLast::GetParseRegularExpressionsByRelevance()
   auto* pattern_provider = StructuredAddressesRegExProvider::Instance();
   DCHECK(pattern_provider);
 
-  if (base::FeatureList::IsEnabled(features::kAutofillSupportLastNamePrefix)) {
-    return {pattern_provider->GetRegEx(RegEx::kParseLastName)};
-  }
-
   // Check if the name has the characteristics of an Hispanic/Latinx name.
   if (HasHispanicLatinxNameCharacteristics(base::UTF16ToUTF8(GetValue()))) {
     return {pattern_provider->GetRegEx(RegEx::kParseHispanicLastName)};
   }
+
+  if (base::FeatureList::IsEnabled(features::kAutofillSupportLastNamePrefix)) {
+    return {pattern_provider->GetRegEx(RegEx::kParseLastName)};
+  }
+
   return {pattern_provider->GetRegEx(RegEx::kParseLastNameIntoSecondLastName)};
 }
 
@@ -265,8 +268,8 @@ std::u16string NameFull::GetFormatString() const {
   auto* pattern_provider = StructuredAddressesFormatProvider::GetInstance();
   CHECK(pattern_provider);
   // TODO(crbug.com/40275657): Add i18n support for name format strings.
-  return pattern_provider->GetPattern(GetStorageType(), /*country_code=*/"",
-                                      info);
+  return std::u16string(pattern_provider->GetPattern(
+      GetStorageType(), /*country_code=*/"", info));
 }
 
 NameFull::~NameFull() = default;
@@ -287,13 +290,16 @@ bool AlternativeNameAddressComponent::SameAs(
     return false;
   }
 
-  if (GetValueForComparison(GetValue(), other) !=
-          other.GetValueForComparison(other.GetValue(), *this) ||
+  const AddressCountryCode common_country_code =
+      AddressComponent::GetCommonCountry(other.GetCountryCode(),
+                                         GetCountryCode());
+  if (GetValueForComparison(GetValue(), common_country_code) !=
+          other.GetValueForComparison(other.GetValue(), common_country_code) ||
       GetVerificationStatus() != other.GetVerificationStatus()) {
     return false;
   }
 
-  for (size_t i = 0; i < other.Subcomponents().size(); i++) {
+  for (size_t i = 0; i < other.Subcomponents().size(); ++i) {
     if (!(Subcomponents()[i]->SameAs(*other.Subcomponents()[i]))) {
       return false;
     }
@@ -304,9 +310,9 @@ bool AlternativeNameAddressComponent::SameAs(
 
 std::u16string AlternativeNameAddressComponent::GetValueForComparison(
     const std::u16string& value,
-    const AddressComponent& other) const {
+    const AddressCountryCode& common_country_code) const {
   return TransliterateAlternativeName(
-      AddressComponent::GetValueForComparison(GetValue(), other));
+      normalization::NormalizeForComparison(GetValue()));
 }
 
 AlternativeGivenName::AlternativeGivenName()
@@ -361,8 +367,8 @@ std::u16string AlternativeFullName::GetFormatString() const {
   auto* pattern_provider = StructuredAddressesFormatProvider::GetInstance();
   CHECK(pattern_provider);
   // TODO(crbug.com/40275657): Add i18n support for name format strings.
-  return pattern_provider->GetPattern(GetStorageType(), /*country_code=*/"",
-                                      info);
+  return std::u16string(pattern_provider->GetPattern(
+      GetStorageType(), /*country_code=*/"", info));
 }
 
 }  // namespace autofill

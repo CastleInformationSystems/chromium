@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/base64.h"
@@ -28,6 +29,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/sequence_checker.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/task_traits.h"
@@ -45,6 +47,7 @@
 #include "components/attribution_reporting/attribution_scopes_data.h"
 #include "components/attribution_reporting/eligibility.h"
 #include "components/attribution_reporting/event_level_epsilon.h"
+#include "components/attribution_reporting/max_event_level_reports.h"
 #include "components/attribution_reporting/privacy_math.h"
 #include "components/attribution_reporting/registration_eligibility.mojom-forward.h"
 #include "components/attribution_reporting/source_type.mojom-forward.h"
@@ -78,7 +81,7 @@
 #include "services/network/public/mojom/attribution.mojom.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "services/network/test/test_utils.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "url/gurl.h"
@@ -112,23 +115,23 @@ class Adjuster : public ReportBodyAdjuster {
   ~Adjuster() override = default;
 
  private:
-  void AdjustEventLevel(base::Value::Dict& report_body) override {
+  void AdjustEventLevel(base::DictValue& report_body) override {
     AdjustTime(report_body, "scheduled_report_time");
   }
 
-  void AdjustAggregatable(base::Value::Dict& report_body) override {
+  void AdjustAggregatable(base::DictValue& report_body) override {
     AdjustAggregatableReportSharedInfo(report_body);
   }
 
-  void AdjustAggregatableDebug(base::Value::Dict& report_body) override {
+  void AdjustAggregatableDebug(base::DictValue& report_body) override {
     AdjustAggregatableReportSharedInfo(report_body);
   }
 
-  void AdjustAggregatableReportSharedInfo(base::Value::Dict& report_body) {
+  void AdjustAggregatableReportSharedInfo(base::DictValue& report_body) {
     std::string* shared_info = report_body.FindString("shared_info");
     CHECK(shared_info);
 
-    std::optional<base::Value::Dict> shared_info_dict =
+    std::optional<base::DictValue> shared_info_dict =
         base::JSONReader::ReadDict(*shared_info, base::JSON_PARSE_RFC);
     CHECK(shared_info_dict);
 
@@ -139,12 +142,12 @@ class Adjuster : public ReportBodyAdjuster {
     AdjustTime(*shared_info_dict, "source_registration_time",
                /*skip_adjust_value=*/"0");
 
-    std::string adjusted_shared_info;
-    base::JSONWriter::Write(*shared_info_dict, &adjusted_shared_info);
+    std::string adjusted_shared_info =
+        base::WriteJson(*shared_info_dict).value_or("");
 
     // The payloads were encrypted with the original shared info, therefore
     // need to be re-encrypted with the adjusted shared info.
-    base::Value::List* payloads =
+    base::ListValue* payloads =
         report_body.FindList("aggregation_service_payloads");
     CHECK(payloads);
 
@@ -176,7 +179,7 @@ class Adjuster : public ReportBodyAdjuster {
   // Adjust the field that contains a string encoding seconds from the UNIX
   // epoch. It needs to be adjusted relative to the simulator's origin time in
   // order for test output to be consistent.
-  void AdjustTime(base::Value::Dict& dict,
+  void AdjustTime(base::DictValue& dict,
                   std::string_view key,
                   std::string_view skip_adjust_value = "") {
     if (std::string* str = dict.FindString(key);
@@ -214,7 +217,7 @@ class AttributionInteropContentBrowserClient : public TestContentBrowserClient {
     std::vector<base::Time> times;
     for (const auto& event : events) {
       if (const auto* data =
-              absl::get_if<AttributionSimulationEvent::Response>(&event.data);
+              std::get_if<AttributionSimulationEvent::Response>(&event.data);
           data && data->debug_permission) {
         times.push_back(event.time);
       }
@@ -267,7 +270,7 @@ class ControllableStorageDelegate : public AttributionResolverDelegateImpl {
         null_aggregatable_reports_days;
     for (auto& event : run.events) {
       if (auto* data =
-              absl::get_if<AttributionSimulationEvent::Response>(&event.data)) {
+              std::get_if<AttributionSimulationEvent::Response>(&event.data)) {
         if (data->randomized_response.has_value()) {
           responses.emplace_back(
               event.time,
@@ -299,7 +302,9 @@ class ControllableStorageDelegate : public AttributionResolverDelegateImpl {
   // AttributionResolverDelegateImpl:
   GetRandomizedResponseResult GetRandomizedResponse(
       const attribution_reporting::mojom::SourceType source_type,
-      const attribution_reporting::TriggerSpecs& trigger_specs,
+      const attribution_reporting::TriggerDataSet& trigger_data,
+      const attribution_reporting::EventReportWindows& event_report_windows,
+      const attribution_reporting::MaxEventLevelReports max_event_level_reports,
       const attribution_reporting::EventLevelEpsilon epsilon,
       const std::optional<attribution_reporting::AttributionScopesData>&
           scopes_data) override {
@@ -307,7 +312,8 @@ class ControllableStorageDelegate : public AttributionResolverDelegateImpl {
 
     ASSIGN_OR_RETURN(auto response_data,
                      AttributionResolverDelegateImpl::GetRandomizedResponse(
-                         source_type, trigger_specs, epsilon, scopes_data));
+                         source_type, trigger_data, event_report_windows,
+                         max_event_level_reports, epsilon, scopes_data));
 
     auto it = randomized_responses_.find(base::Time::Now());
     if (it == randomized_responses_.end()) {
@@ -316,15 +322,25 @@ class ControllableStorageDelegate : public AttributionResolverDelegateImpl {
 
     // Avoid crashing in `AttributionStorageSql::StoreSource()` by returning an
     // arbitrary error here, which will manifest as unexpected test output.
-    if (!attribution_reporting::IsValid(it->second, trigger_specs)) {
-      LOG(ERROR) << "invalid randomized response with trigger_specs="
-                 << trigger_specs;
+    if (!attribution_reporting::IsValid(it->second, trigger_data,
+                                        event_report_windows,
+                                        max_event_level_reports)) {
+      LOG(ERROR) << "invalid randomized response with trigger_data="
+                 << trigger_data;
       return base::unexpected(attribution_reporting::RandomizedResponseError::
                                   kExceedsChannelCapacityLimit);
     }
 
     response_data.response() = std::exchange(it->second, std::nullopt);
     return response_data;
+  }
+
+  std::optional<AttributionResolverDelegate::OfflineReportDelayConfig>
+  GetOfflineReportDelayConfig() const override {
+    return OfflineReportDelayConfig{
+        .min = base::Minutes(5),
+        .max = base::Minutes(5),
+    };
   }
 
   bool GenerateNullAggregatableReportForLookbackDay(
@@ -351,7 +367,7 @@ class ControllableStorageDelegate : public AttributionResolverDelegateImpl {
 };
 
 void Handle(const AttributionSimulationEvent::StartRequest& event,
-            AttributionDataHostManager& data_host_manager) {
+            AttributionManager& manager) {
   std::optional<RegistrationEligibility> eligibility =
       attribution_reporting::GetRegistrationEligibility(event.eligibility);
   if (!eligibility.has_value()) {
@@ -362,6 +378,7 @@ void Handle(const AttributionSimulationEvent::StartRequest& event,
       event.context_origin, event.fenced, kFrameId,
       /*last_navigation_id=*/kNavigationId);
 
+  auto& data_host_manager = *manager.GetDataHostManager();
   std::optional<blink::AttributionSrcToken> attribution_src_token;
   if (event.eligibility == AttributionReportingEligibility::kNavigationSource) {
     attribution_src_token.emplace();
@@ -370,27 +387,28 @@ void Handle(const AttributionSimulationEvent::StartRequest& event,
         /*background_registrations_count=*/1);
     data_host_manager.NotifyNavigationRegistrationStarted(
         suitable_context, *attribution_src_token, kNavigationId,
-        /*devtools_request_id=*/"");
+        /*devtools_request_id=*/"",
+        /*from_context_menu=*/false);
     data_host_manager.NotifyNavigationRegistrationCompleted(
         *attribution_src_token);
   }
 
-  data_host_manager.NotifyBackgroundRegistrationStarted(
+  manager.GetDataHostManager()->NotifyBackgroundRegistrationStarted(
       BackgroundRegistrationsId(event.request_id), std::move(suitable_context),
       *eligibility, attribution_src_token,
       /*devtools_request_id=*/"");
 }
 
 void Handle(const AttributionSimulationEvent::Response& event,
-            AttributionDataHostManager& data_host_manager) {
-  data_host_manager.NotifyBackgroundRegistrationData(
+            AttributionManager& manager) {
+  manager.GetDataHostManager()->NotifyBackgroundRegistrationData(
       BackgroundRegistrationsId(event.request_id), event.response_headers.get(),
       event.url);
 }
 
 void Handle(const AttributionSimulationEvent::EndRequest& event,
-            AttributionDataHostManager& data_host_manager) {
-  data_host_manager.NotifyBackgroundRegistrationCompleted(
+            AttributionManager& manager) {
+  manager.GetDataHostManager()->NotifyBackgroundRegistrationCompleted(
       BackgroundRegistrationsId(event.request_id));
 }
 
@@ -414,6 +432,7 @@ void FastForwardUntilReportsConsumed(AttributionManager& manager,
     run_loop.Run();
 
     if (delta.is_negative()) {
+      task_environment.FastForwardBy(base::TimeDelta());
       break;
     }
     task_environment.FastForwardBy(delta);
@@ -433,9 +452,8 @@ RunAttributionInteropSimulation(
   DCHECK(std::ranges::is_sorted(run.events, /*comp=*/{},
                                 &AttributionSimulationEvent::time));
 
-  std::vector<base::test::FeatureRef> enabled_features(
-      {blink::features::kKeepAliveInBrowserMigration,
-       blink::features::kAttributionReportingInBrowserMigration});
+  std::vector<base::test::FeatureRefAndParams> enabled_features(
+      {{blink::features::kKeepAliveInBrowserMigration, {}}});
 
   std::optional<AttributionOsLevelManager::ScopedApiStateForTesting>
       scoped_api_state;
@@ -444,8 +462,8 @@ RunAttributionInteropSimulation(
   }
 
   base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(enabled_features,
-                                       /*disabled_features=*/{});
+  scoped_feature_list.InitWithFeaturesAndParameters(enabled_features,
+                                                    /*disabled_features=*/{});
 
   attribution_reporting::ScopedMaxEventLevelEpsilonForTesting
       scoped_max_event_level_epsilon(run.config.max_event_level_epsilon);
@@ -551,9 +569,34 @@ RunAttributionInteropSimulation(
 
   for (const auto& event : run.events) {
     task_environment.FastForwardBy(event.time - base::Time::Now());
-
-    absl::visit(
-        [&](const auto& data) { Handle(data, *manager->GetDataHostManager()); },
+    std::visit(
+        absl::Overload{
+            [&](const AttributionSimulationEvent::Connection& event) {
+              if (!event.connected) {
+                test_url_loader_factory.SetInterceptor(
+                    base::BindLambdaForTesting([&](const network::
+                                                       ResourceRequest& req) {
+                      test_url_loader_factory.AddResponse(
+                          req.url, network::mojom::URLResponseHead::New(),
+                          /*content=*/"",
+                          network::URLLoaderCompletionStatus(
+                              net::ERR_INTERNET_DISCONNECTED),
+                          network::TestURLLoaderFactory::Redirects(),
+                          network::TestURLLoaderFactory::ResponseProduceFlags::
+                              kSendHeadersOnNetworkError);
+                    }));
+              } else {
+                test_url_loader_factory.SetInterceptor(
+                    base::BindLambdaForTesting(
+                        [&](const network::ResourceRequest& req) {
+                          output.reports.emplace_back(
+                              MakeReport(req, time_origin, hpke_key));
+                          test_url_loader_factory.AddResponse(req.url.spec(),
+                                                              /*content=*/"");
+                        }));
+              }
+            },
+            [&](const auto& data) { Handle(data, *manager); }},
         event.data);
   }
 
@@ -565,41 +608,40 @@ RunAttributionInteropSimulation(
 void MaybeAdjustReportBody(const GURL& url,
                            base::Value& payload,
                            ReportBodyAdjuster& adjuster) {
-  if (base::EndsWith(url.path_piece(), "/report-aggregate-attribution")) {
-    if (base::Value::Dict* dict = payload.GetIfDict()) {
+  if (base::EndsWith(url.path(), "/report-aggregate-attribution")) {
+    if (base::DictValue* dict = payload.GetIfDict()) {
       adjuster.AdjustAggregatable(*dict);
     }
-  } else if (base::EndsWith(url.path_piece(), "/report-event-attribution")) {
-    if (base::Value::Dict* dict = payload.GetIfDict()) {
+  } else if (base::EndsWith(url.path(), "/report-event-attribution")) {
+    if (base::DictValue* dict = payload.GetIfDict()) {
       adjuster.AdjustEventLevel(*dict);
     }
-  } else if (url.path_piece() ==
-             "/.well-known/attribution-reporting/debug/verbose") {
-    if (base::Value::List* list = payload.GetIfList()) {
+  } else if (url.path() == "/.well-known/attribution-reporting/debug/verbose") {
+    if (base::ListValue* list = payload.GetIfList()) {
       for (auto& item : *list) {
-        base::Value::Dict* dict = item.GetIfDict();
+        base::DictValue* dict = item.GetIfDict();
         if (!dict) {
           continue;
         }
 
         const std::string* debug_data_type = dict->FindString("type");
-        base::Value::Dict* body = dict->FindDict("body");
+        base::DictValue* body = dict->FindDict("body");
         if (debug_data_type && body) {
           adjuster.AdjustVerboseDebug(*debug_data_type, *body);
         }
       }
     }
-  } else if (url.path_piece() ==
+  } else if (url.path() ==
              "/.well-known/attribution-reporting/debug/"
              "report-aggregate-debug") {
-    if (base::Value::Dict* dict = payload.GetIfDict()) {
+    if (base::DictValue* dict = payload.GetIfDict()) {
       adjuster.AdjustAggregatableDebug(*dict);
     }
   }
 }
 
 void ReportBodyAdjuster::AdjustVerboseDebug(std::string_view debug_data_type,
-                                            base::Value::Dict& body) {
+                                            base::DictValue& body) {
   if (debug_data_type == "trigger-event-excessive-reports" ||
       debug_data_type == "trigger-event-low-priority") {
     AdjustEventLevel(body);

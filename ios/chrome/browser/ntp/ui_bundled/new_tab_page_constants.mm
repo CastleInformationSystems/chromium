@@ -12,9 +12,6 @@ NSString* const kNTPIncognitoViewIdentifier = @"kNTPIncognitoViewIdentifier";
 
 NSString* const kNTPFeedHeaderIdentifier = @"kNTPFeedHeaderIdentifier";
 
-NSString* const kNTPFeedHeaderManagementButtonIdentifier =
-    @"kNTPFeedHeaderManagementButtonIdentifier";
-
 NSString* const kNTPFeedHeaderSortButtonIdentifier =
     @"kNTPFeedHeaderSortButtonIdentifier";
 
@@ -29,10 +26,24 @@ NSString* const kNTPCustomizationMenuButtonIdentifier =
 NSString* const kNTPFeedHeaderIdentityDiscBadge =
     @"kNTPFeedHeaderIdentityDiscBadge";
 
+NSString* const kNTPFakeOmniboxAccessibilityButton =
+    @"kNTPFakeOmniboxAccessibilityButton";
+
+NSString* const kNTPMIAIdentifier = @"kNTPMIAIdentifier";
+
+NSString* const kNTPLensQuickActionIdentifier =
+    @"kNTPLensQuickActionIdentifier";
+
+NSString* const kNTPVoiceSearchQuickActionIdentifier =
+    @"kNTPVoiceSearchQuickActionIdentifier";
+
+NSString* const kNTPIncognitoQuickActionIdentifier =
+    @"kNTPIncognitoQuickActionIdentifier";
+
 const CGFloat kHomeModuleContainerCornerRadius = 24.0f;
 
 const CGFloat kHomeModuleMinimumPadding = 4;
 
-const CGFloat kSpaceBetweenModules = 14;
-
 const NSInteger kCustomizationNewBadgeMaxImpressionCount = 3;
+
+const float kBottomMagicStackPadding = 14.0f;

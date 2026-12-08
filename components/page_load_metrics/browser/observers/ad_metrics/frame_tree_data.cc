@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "components/page_load_metrics/browser/observers/ad_metrics/frame_tree_data.h"
 
@@ -21,6 +17,7 @@
 #include "components/page_load_metrics/common/page_load_metrics.mojom.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/child_process_id_util.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
@@ -53,9 +50,8 @@ unsigned int GetFullFrameDepth(content::RenderFrameHost* rfh) {
 }  // namespace
 
 FrameTreeData::FrameTreeData(content::FrameTreeNodeId root_frame_tree_node_id,
-                             int heavy_ad_network_threshold_noise)
+                             base::ByteCount heavy_ad_network_threshold_noise)
     : root_frame_tree_node_id_(root_frame_tree_node_id),
-      frame_size_(gfx::Size()),
       heavy_ad_network_threshold_noise_(heavy_ad_network_threshold_noise) {}
 
 FrameTreeData::~FrameTreeData() = default;
@@ -69,13 +65,8 @@ void FrameTreeData::MaybeUpdateFrameDepth(
     frame_depth_ = GetFullFrameDepth(render_frame_host) - root_frame_depth_;
 }
 
-void FrameTreeData::UpdateMemoryUsage(int64_t delta_bytes) {
-  memory_usage_.UpdateUsage(delta_bytes);
-}
-
 bool FrameTreeData::ShouldRecordFrameForMetrics() const {
-  return resource_data().bytes() != 0 || !GetTotalCpuUsage().is_zero() ||
-         memory_usage_.max_bytes_used() > 0;
+  return !resource_data().bytes().is_zero() || !GetTotalCpuUsage().is_zero();
 }
 
 void FrameTreeData::RecordAdFrameLoadUkmEvent(ukm::SourceId source_id) const {
@@ -85,17 +76,23 @@ void FrameTreeData::RecordAdFrameLoadUkmEvent(ukm::SourceId source_id) const {
   auto* ukm_recorder = ukm::UkmRecorder::Get();
   ukm::builders::AdFrameLoad builder(source_id);
   builder
-      .SetLoading_NetworkBytes(
-          ukm::GetExponentialBucketMinForBytes(resource_data().network_bytes()))
+      .SetLoading_NetworkBytes(ukm::GetExponentialBucketMinForBytes(
+          resource_data().network_bytes().InBytes()))
       .SetLoading_CacheBytes2(ukm::GetExponentialBucketMinForBytes(
-          (resource_data().bytes() - resource_data().network_bytes())))
+          (resource_data().bytes() - resource_data().network_bytes())
+              .InBytes()))
       .SetLoading_VideoBytes(ukm::GetExponentialBucketMinForBytes(
-          resource_data().GetAdNetworkBytesForMime(ResourceMimeType::kVideo)))
+          resource_data()
+              .GetAdNetworkBytesForMime(ResourceMimeType::kVideo)
+              .InBytes()))
       .SetLoading_JavascriptBytes(ukm::GetExponentialBucketMinForBytes(
-          resource_data().GetAdNetworkBytesForMime(
-              ResourceMimeType::kJavascript)))
+          resource_data()
+              .GetAdNetworkBytesForMime(ResourceMimeType::kJavascript)
+              .InBytes()))
       .SetLoading_ImageBytes(ukm::GetExponentialBucketMinForBytes(
-          resource_data().GetAdNetworkBytesForMime(ResourceMimeType::kImage)))
+          resource_data()
+              .GetAdNetworkBytesForMime(ResourceMimeType::kImage)
+              .InBytes()))
       .SetLoading_NumResources(num_resources_);
 
   builder.SetCpuTime_Total(GetTotalCpuUsage().InMilliseconds());
@@ -160,7 +157,7 @@ void FrameTreeData::SetFirstEligibleToPaint(
     // If a frame in this ad frame tree has already painted, there is no
     // further need to update paint eligibility. But if nothing has
     // painted and a null value is passed into the setter, that means the
-    // frame is now render-throttled and we should reset the paint-eligiblity
+    // frame is now render-throttled and we should reset the paint-eligibility
     // value.
     first_eligible_to_paint_.reset();
   }
@@ -214,9 +211,10 @@ HeavyAdStatus FrameTreeData::ComputeHeavyAdStatus(
 
   if (policy == HeavyAdUnloadPolicy::kNetworkOnly ||
       policy == HeavyAdUnloadPolicy::kAll) {
-    size_t network_threshold =
+    base::ByteCount network_threshold =
         heavy_ad_thresholds::kMaxNetworkBytes +
-        (use_network_threshold_noise ? heavy_ad_network_threshold_noise_ : 0);
+        (use_network_threshold_noise ? heavy_ad_network_threshold_noise_
+                                     : base::ByteCount(0));
 
     // Check if the frame meets the network threshold, possible including noise.
     if (resource_data().network_bytes() >= network_threshold)
@@ -268,13 +266,14 @@ void FrameTreeData::ProcessResourceLoadInFrame(
     const mojom::ResourceDataUpdatePtr& resource,
     int process_id,
     const ResourceTracker& resource_tracker) {
-  content::GlobalRequestID global_id(process_id, resource->request_id);
+  content::GlobalRequestID global_id(
+      content::ToOriginatingProcessIdUnsafe(process_id), resource->request_id);
   if (!resource_tracker.HasPreviousUpdateForResource(global_id))
     num_resources_++;
   resource_data_.ProcessResourceLoad(resource);
 }
 
-void FrameTreeData::AdjustAdBytes(int64_t unaccounted_ad_bytes,
+void FrameTreeData::AdjustAdBytes(base::ByteCount unaccounted_ad_bytes,
                                   ResourceMimeType mime_type) {
   resource_data_.AdjustAdBytes(unaccounted_ad_bytes, mime_type);
 }

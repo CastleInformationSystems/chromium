@@ -18,6 +18,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
+#include "base/memory/memory_pressure_listener.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/safe_ref.h"
@@ -49,6 +50,8 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/process_allocation_context.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/common/buildflags.h"
+#include "media/gpu/buildflags.h"
 #include "media/mojo/mojom/interface_factory.mojom-forward.h"
 #include "media/mojo/mojom/video_decode_perf_history.mojom-forward.h"
 #include "media/mojo/mojom/video_encoder_metrics_provider.mojom-forward.h"
@@ -64,8 +67,10 @@
 #include "mojo/public/cpp/bindings/unique_receiver_set.h"
 #include "mojo/public/cpp/system/invitation.h"
 #include "net/base/network_isolation_key.h"
-#include "ppapi/buildflags/buildflags.h"
+#include "services/network/public/cpp/network_service_buildflags.h"
+#if BUILDFLAG(IS_P2P_ENABLED)
 #include "services/network/public/mojom/p2p.mojom-forward.h"
+#endif  // BUILDFLAG(IS_P2P_ENABLED)
 #include "services/network/public/mojom/url_loader_factory.mojom-forward.h"
 #include "services/resource_coordinator/public/mojom/memory_instrumentation/memory_instrumentation.mojom.h"
 #include "services/service_manager/public/cpp/binder_registry.h"
@@ -79,23 +84,23 @@
 #include "third_party/blink/public/mojom/call_stack_generator/call_stack_generator.mojom.h"
 #include "third_party/blink/public/mojom/dom_storage/dom_storage.mojom.h"
 #include "third_party/blink/public/mojom/filesystem/file_system.mojom-forward.h"
+#include "third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom-forward.h"
 #include "third_party/blink/public/mojom/frame_sinks/embedded_frame_sink.mojom-forward.h"
 #include "third_party/blink/public/mojom/indexeddb/indexeddb.mojom-shared.h"
 #include "third_party/blink/public/mojom/loader/code_cache.mojom-forward.h"
 #include "third_party/blink/public/mojom/plugins/plugin_registry.mojom-forward.h"
 #include "third_party/blink/public/mojom/push_messaging/push_messaging.mojom-forward.h"
-#include "third_party/blink/public/mojom/webdatabase/web_database.mojom-forward.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_proto.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
-#include "ui/gfx/gpu_memory_buffer.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 #if BUILDFLAG(IS_ANDROID)
-#include "base/memory/memory_pressure_listener.h"
+#include "content/browser/renderer_host/android_spare_renderer_navigation_throttle.h"
 #include "content/public/browser/android/child_process_importance.h"
 #endif
 
 #if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
-#include "media/mojo/mojom/stable/stable_video_decoder.mojom.h"
+#include "media/mojo/mojom/interface_factory.mojom.h"
 #endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
 
 #if BUILDFLAG(IS_FUCHSIA)
@@ -151,8 +156,9 @@ class FramelessMediaInterfaceProxy;
 class InProcessChildThreadParams;
 class IsolationContext;
 class MediaStreamTrackMetricsHost;
+#if BUILDFLAG(IS_P2P_ENABLED)
 class P2PSocketDispatcherHost;
-class PepperRendererConnection;
+#endif  // BUILDFLAG(IS_P2P_ENABLED)
 class PermissionServiceContext;
 class PluginRegistryImpl;
 class ProcessLock;
@@ -198,12 +204,11 @@ class CONTENT_EXPORT RenderProcessHostImpl
       public mojom::RendererHost,
       public blink::mojom::DomStorageProvider,
       public memory_instrumentation::mojom::CoordinatorConnector,
-      public metrics::HistogramChildProcess
+      public metrics::HistogramChildProcess,
 #if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
-    ,
-      public media::stable::mojom::StableVideoDecoderTracker
+      public media::mojom::VideoDecoderTracker,
 #endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
-{
+      public base::MemoryPressureListener {
  public:
   // Special depth used when there are no RenderProcessHostPriorityClients.
   static const unsigned int kMaxFrameDepthForPriority;
@@ -218,6 +223,10 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // |site_instance|. The default storage partition is selected if
   // |site_instance| is null.
   static RenderProcessHost* CreateRenderProcessHost(
+      BrowserContext* browser_context,
+      SiteInstanceImpl* site_instance);
+
+  static RenderProcessHost* CreateSpareRenderProcessHost(
       BrowserContext* browser_context,
       SiteInstanceImpl* site_instance);
 
@@ -239,6 +248,7 @@ class CONTENT_EXPORT RenderProcessHostImpl
   int VisibleClientCount() override;
   unsigned int GetFrameDepth() override;
   bool GetIntersectsViewport() override;
+  bool IsForTopChromeWebUI() const override;
   bool IsForGuestsOnly() override;
   bool IsJitDisabled() override;
   bool AreV8OptimizationsDisabled() override;
@@ -247,10 +257,13 @@ class CONTENT_EXPORT RenderProcessHostImpl
   StoragePartitionImpl* GetStoragePartition() override;
   bool Shutdown(int exit_code) override;
   bool ShutdownRequested() override;
-  bool FastShutdownIfPossible(size_t page_count = 0,
-                              bool skip_unload_handlers = false,
-                              bool ignore_workers = false,
-                              bool ignore_keep_alive = false) override;
+  bool FastShutdownIfPossible(
+      size_t page_count = 0,
+      bool skip_unload_handlers = false,
+      bool ignore_workers = false,
+      bool ignore_keep_alive = false,
+      bool ignore_pending_reuse = false,
+      bool use_outermost_main_frame_check = false) override;
   const base::Process& GetProcess() override;
   bool IsReady() override;
   BrowserContext* GetBrowserContext() override;
@@ -279,16 +292,14 @@ class CONTENT_EXPORT RenderProcessHostImpl
   void ClearPriorityOverride() override;
 #endif
 #if BUILDFLAG(IS_ANDROID)
+  void GraduateSpareToNormalRendererPriority() override;
+  bool ShouldThrottleNavigationForSpareRendererGraduation() override;
   ChildProcessImportance GetEffectiveImportance() override;
   base::android::ChildBindingState GetEffectiveChildBindingState() override;
   void DumpProcessStack() override;
 #endif
   void SetSuddenTerminationAllowed(bool enabled) override;
-  bool SuddenTerminationAllowed() override;
   IPC::ChannelProxy* GetChannel() override;
-#if BUILDFLAG(CONTENT_ENABLE_LEGACY_IPC)
-  void AddFilter(BrowserMessageFilter* filter) override;
-#endif
   bool FastShutdownStarted() override;
   base::TimeDelta GetChildProcessIdleTime() override;
   viz::GpuClient* GetGpuClient();
@@ -304,6 +315,7 @@ class CONTENT_EXPORT RenderProcessHostImpl
       override;
   const base::TimeTicks& GetLastInitTime() override;
   base::Process::Priority GetPriority() const override;
+  base::TimeTicks GetProcessLaunchedTime() const override;
   std::string GetKeepAliveDurations() const override;
   size_t GetShutdownDelayRefCount() const override;
   int GetRenderFrameHostCount() const override;
@@ -364,27 +376,29 @@ class CONTENT_EXPORT RenderProcessHostImpl
 #endif
   void SetBatterySaverMode(bool battery_saver_mode_enabled) override;
   uint64_t GetPrivateMemoryFootprint() override;
+  bool IsOnlyHostingPrerenderedFramesOrEmpty() override;
 
   void PauseSocketManagerForRenderFrameHost(
       const GlobalRenderFrameHostId& render_frame_host_id) override;
   void ResumeSocketManagerForRenderFrameHost(
       const GlobalRenderFrameHostId& render_frame_host_id) override;
 
-  // IPC::Sender via RenderProcessHost.
-  bool Send(IPC::Message* msg) override;
-
   // IPC::Listener via RenderProcessHost.
-  bool OnMessageReceived(const IPC::Message& msg) override;
   void OnAssociatedInterfaceRequest(
       const std::string& interface_name,
       mojo::ScopedInterfaceEndpointHandle handle) override;
   void OnChannelConnected(int32_t peer_pid) override;
   void OnChannelError() override;
-  void OnBadMessageReceived(const IPC::Message& message) override;
+  void OnBadMessageReceived() override;
 
   // ChildProcessLauncher::Client implementation.
   void OnProcessLaunched() override;
   void OnProcessLaunchFailed(int error_code) override;
+#if BUILDFLAG(IS_ANDROID)
+  bool CanUseWarmUpConnection() override;
+  bool HasSpareRendererPriority() override;
+  void OnSpareRendererPriorityGraduated(bool is_alive) override;
+#endif
 
   const std::string& GetUnresponsiveDocumentJavascriptCallStack() const;
   const blink::LocalFrameToken& GetUnresponsiveDocumentToken() const;
@@ -395,10 +409,14 @@ class CONTENT_EXPORT RenderProcessHostImpl
 
   void InterruptJavaScriptIsolateAndCollectCallStack();
 
+  // Helper method to safely collect JavaScript call stack on a delay.
+  void CollectDelayedJavaScriptCallStack();
+
   // HistogramChildProcess implementation:
   void BindChildHistogramFetcherFactory(
       mojo::PendingReceiver<metrics::mojom::ChildHistogramFetcherFactory>
           factory) override;
+  bool IsWebiumRenderer() const override;
 
   // Call this function when it is evident that the child process is actively
   // performing some operation, for example if we just received an IPC message.
@@ -410,10 +428,12 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // The routing ID and frame tokens were stored on the IO thread via the
   // RenderMessageFilter::GenerateSingleFrameRoutingInfo mojo call. Returns
   // false if `frame_token` was not found in the token table.
-  bool TakeStoredDataForFrameToken(const blink::LocalFrameToken& frame_token,
-                                   int32_t& new_routing_id,
-                                   base::UnguessableToken& devtools_frame_token,
-                                   blink::DocumentToken& document_token);
+  bool TakeStoredDataForFrameToken(
+      const blink::LocalFrameToken& frame_token,
+      int32_t& new_routing_id,
+      base::UnguessableToken& devtools_frame_token,
+      blink::DocumentToken& document_token,
+      std::unique_ptr<base::UnguessableToken>& sandbox_origin_token);
 
   void AddInternalObserver(RenderProcessHostInternalObserver* observer);
   void RemoveInternalObserver(RenderProcessHostInternalObserver* observer);
@@ -469,9 +489,20 @@ class CONTENT_EXPORT RenderProcessHostImpl
                                    bool empty_allowed,
                                    GURL* url);
 
-  // Returns the current count of renderer processes. For the count used when
-  // comparing against the process limit, see `GetProcessCountForLimit`.
-  static size_t GetProcessCount();
+  // Returns the current count of RenderProcessHost instances. Note that this is
+  // *not* the count of renderer processes, as a (potentially large) fraction of
+  // those can be either not initialized, or dead. For instance, on Android
+  // processes are frequently killed by the OS, and after session restore, not
+  // all tabs (and thus RenderProcessHost instances) are loaded (and thus the
+  // instances are not initialized).  To get the count of renderer processes,
+  // use `GetLiveCount()`. For the count used when comparing against the process
+  // limit, see `GetProcessCountForLimit`.
+  static size_t GetCount();
+
+  // Returns the current count of RPHs that have an "initialized and not dead"
+  // process. See the function comment for `GetCount()` to understand the
+  // difference.
+  static size_t GetLiveCount();
 
   // Returns the current process count for comparisons against
   // GetMaxRendererProcessCount, taking into account any processes the embedder
@@ -564,23 +595,28 @@ class CONTENT_EXPORT RenderProcessHostImpl
     kSpareTaken = 4,
     kRefusedBySiteInstance = 5,
     kRefusedForPdfContent = 6,
-    kMaxValue = kRefusedForPdfContent
+    kRefusedForJitMismatch = 7,
+    kRefusedForV8OptimizationMismatch = 8,
+    kRefusedNonNavigation = 9,
+    kCannotAddThrottle = 10,
+    kMaxValue = kCannotAddThrottle
   };
-  // LINT.ThenChange(tools/metrics/histograms/metadata/browser/histograms.xml:SpareProcessMaybeTakeAction)
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/browser/histograms.xml:SpareProcessMaybeTakeAction)
 
-  // Please keep in sync with "RenderProcessHostDelayShutdownReason" in
-  // tools/metrics/histograms/metadata/browser/enums.xml. These values should
-  // not be renumbered.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  //
+  // LINT.IfChange(RenderProcessHostDelayShutdownReason)
   enum class DelayShutdownReason {
     kNoDelay = 0,
     // There are active or pending views other than the ones shutting down.
     kOtherActiveOrPendingViews = 1,
     // Single process mode never shuts down the renderer.
     kSingleProcess = 2,
+    // There is unload handler.
+    // kUnload = 4, // no longer used, replaced with values 12-16
     // Render process hasn't started or is probably crashed.
     kNoProcess = 3,
-    // There is unload handler.
-    kUnload = 4,
     // There is pending fetch keepalive request.
     kFetchKeepAlive = 5,
     // There is worker.
@@ -595,9 +631,21 @@ class CONTENT_EXPORT RenderProcessHostImpl
     kObserver = 10,
     // There are NavigationStateKeepAlive objects in this process.
     kNavigationStateKeepAlive = 11,
+    // Fast shutdown disallowed at the process level (as of Aug 2025, this was
+    // only done by blink::BlobBytesProvider).
+    kFastShutdownDisallowedProcessLevel = 12,
+    // Has a beforeunload handler
+    kBeforeUnloadHandler = 13,
+    // Has an unload handler
+    kUnloadHandler = 14,
+    // Has a pagehide handler
+    kPageHideHandler = 15,
+    // Has a visibilitychange handler
+    kVisibilityChangeHandler = 16,
 
-    kMaxValue = kNavigationStateKeepAlive,
+    kMaxValue = kVisibilityChangeHandler,
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/browser/histograms.xml:RenderProcessHostDelayShutdownReason)
 
   static scoped_refptr<base::SingleThreadTaskRunner>
   GetInProcessRendererThreadTaskRunnerForTesting();
@@ -605,6 +653,10 @@ class CONTENT_EXPORT RenderProcessHostImpl
 #if !BUILDFLAG(IS_ANDROID)
   // Gets the platform-specific limit. Used by GetMaxRendererProcessCount().
   static size_t GetPlatformMaxRendererProcessCount();
+
+  // Returns whether the current platform has no known process limit, in which
+  // case `GetPlatformMaxRendererProcessCount()` will use a fallback value.
+  static bool IsPlatformProcessLimitUnknownForTesting();
 #endif
 
   // This forces a renderer that is running "in process" to shut down.
@@ -696,9 +748,12 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // shutdown for potential reuse (see https://crbug.com/894253). The total
   // shutdown delay is the sum of the two timeouts. |site_info| should
   // correspond to the frame that triggered this shutdown delay.
-  void DelayProcessShutdown(const base::TimeDelta& subframe_shutdown_timeout,
-                            const base::TimeDelta& unload_handler_timeout,
-                            const SiteInfo& site_info) override;
+  //
+  // Returns a ScopedClosureRunner that when destroyed cancels the delay.
+  base::ScopedClosureRunner DelayProcessShutdown(
+      const base::TimeDelta& subframe_shutdown_timeout,
+      const base::TimeDelta& unload_handler_timeout,
+      const SiteInfo& site_info) override;
   bool IsProcessShutdownDelayedForTesting();
   // Remove the host from the delayed-shutdown tracker, if present. This does
   // not decrement |shutdown_delay_ref_count_|; if it was incremented by a
@@ -827,58 +882,30 @@ class CONTENT_EXPORT RenderProcessHostImpl
       mojo::PendingReceiver<blink::mojom::NotificationService> receiver)
       override;
 
-  // Used for shared workers and service workers to create a websocket.
-  // In other cases, RenderFrameHostImpl for documents or DedicatedWorkerHost
-  // for dedicated workers handles interface requests in order to associate
-  // websockets with a frame. Shared workers and service workers don't have to
-  // do it because they don't have a frame.
-  void CreateWebSocketConnector(
-      const blink::StorageKey& storage_key,
-      mojo::PendingReceiver<blink::mojom::WebSocketConnector> receiver)
-      override;
-
 #if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
-  void CreateStableVideoDecoder(
-      mojo::PendingReceiver<media::stable::mojom::StableVideoDecoder> receiver)
-      override;
+  void CreateOOPVideoDecoder(
+      mojo::PendingReceiver<media::mojom::VideoDecoder> receiver) override;
 #endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
 
+#if BUILDFLAG(IS_P2P_ENABLED)
   void BindP2PSocketManager(
       net::NetworkAnonymizationKey isolation_key,
       mojo::PendingReceiver<network::mojom::P2PSocketManager> receiver,
       GlobalRenderFrameHostId render_frame_host_id);
-
-  using IpcSendWatcher = base::RepeatingCallback<void(const IPC::Message& msg)>;
-  void SetIpcSendWatcherForTesting(IpcSendWatcher watcher) {
-    ipc_send_watcher_for_testing_ = std::move(watcher);
-  }
-
-#if BUILDFLAG(ENABLE_PPAPI)
-  PepperRendererConnection* pepper_renderer_connection() {
-    return pepper_renderer_connection_.get();
-  }
-#endif
-
-#if BUILDFLAG(IS_ANDROID)
-  // Notifies the renderer process of memory pressure level.
-  void NotifyMemoryPressureToRenderer(
-      base::MemoryPressureListener::MemoryPressureLevel level);
-#endif
+#endif  // BUILDFLAG(IS_P2P_ENABLED)
 
 #if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
-  using StableVideoDecoderFactoryCreationCB = base::RepeatingCallback<void(
-      mojo::PendingReceiver<media::stable::mojom::StableVideoDecoderFactory>)>;
-  static void SetStableVideoDecoderFactoryCreationCBForTesting(
-      StableVideoDecoderFactoryCreationCB cb);
+  using VideoDecoderFactoryCreationCB = base::RepeatingCallback<void(
+      mojo::PendingReceiver<media::mojom::InterfaceFactory>)>;
+  static void SetVideoDecoderFactoryCreationCBForTesting(
+      VideoDecoderFactoryCreationCB cb);
 
-  enum class StableVideoDecoderEvent {
+  enum class VideoDecoderEvent {
     kFactoryResetTimerStopped,
     kAllDecodersDisconnected,
   };
-  using StableVideoDecoderEventCB =
-      base::RepeatingCallback<void(StableVideoDecoderEvent)>;
-  static void SetStableVideoDecoderEventCBForTesting(
-      StableVideoDecoderEventCB cb);
+  using VideoDecoderEventCB = base::RepeatingCallback<void(VideoDecoderEvent)>;
+  static void SetVideoDecoderEventCBForTesting(VideoDecoderEventCB cb);
 #endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
 
   void GetBoundInterfacesForTesting(std::vector<std::string>& out);
@@ -890,6 +917,9 @@ class CONTENT_EXPORT RenderProcessHostImpl
   renderer_host_receiver_for_testing() {
     return renderer_host_receiver_;
   }
+
+  // Override the default subframe process reuse memory threshold, in bytes.
+  static void SetSubframeProcessReuseThresholdForTesting(uint64_t threshold);
 
  protected:
   // A proxy for our IPC::Channel that lives on the IO thread.
@@ -949,7 +979,19 @@ class CONTENT_EXPORT RenderProcessHostImpl
     // Indicates whether v8 feature flag overrides are disallowed in this
     // renderer process.
     kDisallowV8FeatureFlagOverrides = 1 << 4,
+
+    // Indicates that this RenderProcessHost is hosting a Top Chrome WebUI.
+    // Only used on desktop.
+    kForTopChromeWebUI = 1 << 5,
   };
+
+#if BUILDFLAG(IS_ANDROID)
+  enum class SpareRendererPriorityStatus {
+    kNormal = 0,
+    kSpare = 1,
+    kGraduating = 2,
+  };
+#endif  // BUILDFLAG(IS_ANDROID)
 
   // A RenderProcessHostImpl's IO thread implementation of the
   // |mojom::ChildProcessHost| interface. This exists to allow the process host
@@ -988,18 +1030,26 @@ class CONTENT_EXPORT RenderProcessHostImpl
     std::unique_ptr<service_manager::BinderRegistry> binders_;
     mojo::Receiver<mojom::ChildProcessHost> receiver_{this};
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
     mojo::Remote<media::mojom::VideoEncodeAcceleratorProviderFactory>
         video_encode_accelerator_factory_remote_;
+#endif
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
     ChildThreadTypeSwitcher child_thread_type_switcher_;
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#endif
   };
 
-  // Use CreateRenderProcessHost() instead of calling this constructor
-  // directly.
+  static RenderProcessHost* CreateRenderProcessHost(
+      BrowserContext* browser_context,
+      SiteInstanceImpl* site_instance,
+      bool is_spare_renderer);
+
+  // Use CreateRenderProcessHost() or CreateSpareRenderProcessHost() instead of
+  // calling this constructor directly.
   RenderProcessHostImpl(BrowserContext* browser_context,
                         StoragePartitionImpl* storage_partition_impl,
-                        int flags);
+                        int flags,
+                        bool is_spare_renderer);
 
   void MaybeNotifyVizOfRendererBlockStateChanged(bool blocked);
 
@@ -1024,12 +1074,17 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // render_process_host_impl_receiver_bindings.cc.
   void RegisterMojoInterfaces();
 
+  // Returns true if a frame in this process has a sudden termination disabler
+  // of type `disabler_type`.
+  bool HasSuddenTerminationDisabler(
+      blink::mojom::SuddenTerminationDisablerType disabler_type);
+
   // mojom::RendererHost
   using BrowserHistogramCallback =
       mojom::RendererHost::GetBrowserHistogramCallback;
   void GetBrowserHistogram(const std::string& name,
                            BrowserHistogramCallback callback) override;
-  void SuddenTerminationChanged(bool enabled) override;
+  void SuddenTerminationAllowedChanged(bool enabled) override;
   void RecordUserMetricsAction(const std::string& action) override;
 #if BUILDFLAG(IS_ANDROID)
   void SetPrivateMemoryFootprint(
@@ -1050,10 +1105,6 @@ class CONTENT_EXPORT RenderProcessHostImpl
   void BindVideoEncoderMetricsProvider(
       mojo::PendingReceiver<media::mojom::VideoEncoderMetricsProvider>
           receiver);
-#if BUILDFLAG(IS_ANDROID)
-  void BindWebDatabaseHostImpl(
-      mojo::PendingReceiver<blink::mojom::WebDatabaseHost> receiver);
-#endif  // BUILDFLAG(IS_ANDROID)
   void BindAecDumpManager(
       mojo::PendingReceiver<blink::mojom::AecDumpManager> receiver);
   void CreateMediaLogRecordHost(
@@ -1074,6 +1125,10 @@ class CONTENT_EXPORT RenderProcessHostImpl
           receiver,
       mojo::PendingRemote<memory_instrumentation::mojom::ClientProcess>
           client_process) override;
+
+  // base::MemoryPressureListener:
+  void OnMemoryPressure(
+      base::MemoryPressureLevel memory_pressure_level) override;
 
   // Generates a command line to be used to spawn a renderer and appends the
   // results to |*command_line|.
@@ -1154,12 +1209,6 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // the RenderProcessHost is needed but the renderer process is not.
   bool HasOnlyNonLiveRenderFrameHosts();
 
-  // Helper method for CreateLockManager() which facilitates use of |bucket|
-  // instead of |origin| for binding |receiver|
-  void CreateLockManagerWithBucketInfo(
-      mojo::PendingReceiver<blink::mojom::LockManager> receiver,
-      storage::QuotaErrorOr<storage::BucketInfo> bucket);
-
   // Get an existing RenderProcessHost associated with the given browser
   // context, if possible.  The renderer process is chosen randomly from
   // suitable renderers that share the same context and type (determined by the
@@ -1225,7 +1274,11 @@ class CONTENT_EXPORT RenderProcessHostImpl
 
   // Callback to unblock process shutdown after waiting for the delay timeout to
   // complete.
-  void CancelProcessShutdownDelay(const SiteInfo& site_info);
+  //
+  // |did_run_cancel_process_shutdown_delay| is a shared flag that ensures
+  // the cancellation logic runs exactly once.
+  void CancelProcessShutdownDelay(const SiteInfo& site_info,
+                                  bool& did_run_cancel_process_shutdown_delay);
 
   // Binds a TracedProcess interface in the renderer process. This is used to
   // communicate with the Tracing service.
@@ -1255,10 +1308,19 @@ class CONTENT_EXPORT RenderProcessHostImpl
   bool AreAllRefCountsZero();
 
 #if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
-  void OnStableVideoDecoderDisconnected();
+  void OnVideoDecoderDisconnected();
 
-  void ResetStableVideoDecoderFactory();
+  void ResetVideoDecoderFactory();
 #endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
+
+  // The callback for handling the prerender state change of each
+  // RFH in the process. The prerender state of all the RFHs in
+  // the process is tracked to determine IsOnlyHostingPrerenderedFramesOrEmpty.
+  void OnRenderFrameHostPrerenderStateChanged(
+      const GlobalRenderFrameHostId& render_frame_host_id,
+      bool is_prerendering);
+
+  bool ShouldPauseChannelUntilProcessLaunched();
 
   mojo::OutgoingInvitation mojo_invitation_;
 
@@ -1311,9 +1373,14 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // processes of same visibility. It indicates process has frames that
   // intersect with the viewport.
   bool intersects_viewport_ = false;
+  // |is_discarding_| is whether the renderer process is executing discard
+  // logic. This is effective only when WebContentsDiscard feature is enabled.
+  bool is_discarding_ = false;
 #if BUILDFLAG(IS_ANDROID)
   // Highest importance of all clients that contribute priority.
   ChildProcessImportance effective_importance_ = ChildProcessImportance::NORMAL;
+  // This is true if at least one of the priority clients is active.
+  bool has_active_clients_ = true;
 #endif
 
   // Clients that contribute priority to this process.
@@ -1346,6 +1413,11 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // Stores the time at which the last successful call to Init happened.
   base::TimeTicks last_init_time_;
 
+  // Stores the last time Pause() was called on the IPC channel when the channel
+  // was initialized / renderer process launch was requested, respectively.
+  base::TimeTicks pause_channel_on_init_time_;
+  base::TimeTicks pause_channel_on_process_launch_time_;
+
   // Used to launch and terminate the process without blocking the UI thread.
   std::unique_ptr<ChildProcessLauncher> child_process_launcher_;
 
@@ -1357,11 +1429,8 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // vibe with raw_ptr<T>.
   RAW_PTR_EXCLUSION BrowserContext* browser_context_ = nullptr;
 
-  // Owned by |browser_context_|.
-  //
-  // TODO(crbug.com/40061679): Change back to `raw_ptr` after the ad-hoc
-  // debugging is no longer needed to investigate the bug.
-  base::WeakPtr<StoragePartitionImpl> storage_partition_impl_;
+  // Owned by `browser_context_`.
+  raw_ptr<StoragePartitionImpl> storage_partition_impl_;
 
   // Owns the singular DomStorageProvider binding established by this renderer.
   mojo::Receiver<blink::mojom::DomStorageProvider>
@@ -1374,18 +1443,16 @@ class CONTENT_EXPORT RenderProcessHostImpl
 
   std::set<GlobalRenderFrameHostId> render_frame_host_id_set_;
 
+  std::set<GlobalRenderFrameHostId> prerendering_frame_host_id_set_;
+
   // The observers watching our lifetime.
   base::ObserverList<RenderProcessHostObserver> observers_;
 
   // The observers watching content-internal events.
   base::ObserverList<RenderProcessHostInternalObserver> internal_observers_;
 
-  // True if the process can be shut down suddenly.  If this is true, then we're
-  // sure that all the `blink::WebView`s in the process can be shutdown
-  // suddenly.  If it's false, then specific `blink::WebView`s might still be
-  // allowed to be shutdown suddenly by checking their
-  // SuddenTerminationAllowed() flag.  This can occur if one WebContents has an
-  // unload event listener but another WebContents in the same process doesn't.
+  // True if sudden termination is allowed at the process level.
+  // Note: There may be frame-level disablers not tracked here.
   bool sudden_termination_allowed_ = true;
 
   // Set to true if this process is blocked and shouldn't be sent input events.
@@ -1397,6 +1464,12 @@ class CONTENT_EXPORT RenderProcessHostImpl
 
   // Records the last time we regarded the child process active.
   base::TimeTicks child_process_activity_time_;
+
+  // The time that this process was launched.
+  base::TimeTicks process_launched_time_;
+
+  // The time that a shutdown of the renderer process was requested.
+  base::TimeTicks shutdown_start_time_;
 
   std::string unresponsive_document_javascript_call_stack_;
   blink::LocalFrameToken unresponsive_document_token_;
@@ -1417,7 +1490,13 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // and calling through RenderProcessHostObserver::RenderProcessExited.
   bool within_process_died_observer_ = false;
 
+  // Indicates whether OnRendererProcessLockedStateUpdated() has been called for
+  // the renderer process.
+  bool did_update_renderer_locked_state_ = false;
+
+#if BUILDFLAG(IS_P2P_ENABLED)
   std::unique_ptr<P2PSocketDispatcherHost> p2p_socket_dispatcher_host_;
+#endif  // BUILDFLAG(IS_P2P_ENABLED)
 
   // Must be accessed on UI thread.
   AecDumpManagerImpl aec_dump_manager_;
@@ -1432,24 +1511,22 @@ class CONTENT_EXPORT RenderProcessHostImpl
   std::unique_ptr<PermissionServiceContext> permission_service_context_;
 
 #if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
-  // Connection to the StableVideoDecoderFactory that lives in a utility
+  // Connection to the InterfaceFactory that lives in a utility
   // process. This is only used for out-of-process video decoding.
-  mojo::Remote<media::stable::mojom::StableVideoDecoderFactory>
-      stable_video_decoder_factory_remote_;
+  mojo::Remote<media::mojom::InterfaceFactory> video_decoder_factory_remote_;
 
-  // Using |stable_video_decoder_trackers_|, we track the StableVideoDecoders
-  // that have been created using |stable_video_decoder_factory_remote_|. That
-  // way, we know when the remote StableVideoDecoder dies.
-  mojo::ReceiverSet<media::stable::mojom::StableVideoDecoderTracker>
-      stable_video_decoder_trackers_;
+  // Using |video_decoder_trackers_|, we track the VideoDecoders
+  // that have been created using |video_decoder_factory_remote_|. That way, we
+  // know when the remote VideoDecoder dies.
+  mojo::ReceiverSet<media::mojom::VideoDecoderTracker> video_decoder_trackers_;
 
-  // |stable_video_decoder_factory_reset_timer_| allows us to delay the reset()
-  // of |stable_video_decoder_factory_remote_|: after all StableVideoDecoders
-  // have disconnected, we wait for the timer to trigger, and if no request
-  // comes in to create a StableVideoDecoder before that, we reset the
-  // |stable_video_decoder_factory_remote_| which should cause the destruction
-  // of the remote video decoder utility process.
-  base::OneShotTimer stable_video_decoder_factory_reset_timer_;
+  // |video_decoder_factory_reset_timer_| allows us to delay the reset() of
+  // |video_decoder_factory_remote_|: after all VideoDecoders have disconnected,
+  // we wait for the timer to trigger, and if no request comes in to create a
+  // VideoDecoder before that, we reset the |video_decoder_factory_remote_|
+  // which should cause the destruction of the remote video decoder utility
+  // process.
+  base::OneShotTimer video_decoder_factory_reset_timer_;
 #endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
 
 #if BUILDFLAG(IS_FUCHSIA)
@@ -1483,12 +1560,17 @@ class CONTENT_EXPORT RenderProcessHostImpl
 
   bool channel_connected_ = false;
   bool sent_render_process_ready_ = false;
-  bool sent_process_created_ = false;
+  bool sent_process_launched_ = false;
 
   std::unique_ptr<FileSystemManagerImpl, BrowserThread::DeleteOnIOThread>
       file_system_manager_impl_;
   std::unique_ptr<viz::GpuClient> gpu_client_;
   std::unique_ptr<PushMessagingManager> push_messaging_manager_;
+#if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
+  std::unique_ptr<viz::GpuClient, base::OnTaskRunnerDeleter>
+      oop_video_decoder_gpu_client_{nullptr,
+                                    base::OnTaskRunnerDeleter(nullptr)};
+#endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
 
   std::unique_ptr<EmbeddedFrameSinkProviderImpl> embedded_frame_sink_provider_;
 #if BUILDFLAG(ENABLE_PLUGINS)
@@ -1542,8 +1624,6 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // exit code.
   int shutdown_exit_code_ = -1;
 
-  IpcSendWatcher ipc_send_watcher_for_testing_;
-
   // Keeps this process registered with the tracing subsystem.
   std::unique_ptr<TracingServiceController::ClientRegistration>
       tracing_registration_;
@@ -1551,10 +1631,6 @@ class CONTENT_EXPORT RenderProcessHostImpl
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
   // For the render process to connect to the system tracing service.
   std::unique_ptr<tracing::SystemTracingService> system_tracing_service_;
-#endif
-
-#if BUILDFLAG(ENABLE_PPAPI)
-  scoped_refptr<PepperRendererConnection> pepper_renderer_connection_;
 #endif
 
   // The memory size that the renderer has allocated. On Android
@@ -1585,6 +1661,23 @@ class CONTENT_EXPORT RenderProcessHostImpl
   size_t outermost_main_frame_count_ = 0;
   // Maximum number of outermost main frames this process hosted concurrently.
   size_t max_outermost_main_frames_ = 0;
+
+#if BUILDFLAG(IS_ANDROID)
+  // The spare renderer priority status of the process.
+  // The attribute starts out as kNormal and is set to kSpare if this renderer
+  // process is launched as a spare process. When the process is taken for
+  // navigation, the value be set to kGraduating when
+  // GraduateSpareToNormalRendererPriority is called. The value will be further
+  // updated to kNormal when we receive the OnSpareRendererPriorityGraduated
+  // callback.
+  SpareRendererPriorityStatus spare_renderer_priority_status_;
+#endif  // BUILDFLAG(IS_ANDROID)
+
+  // Tracing track used to emit async event related to lifecycle.
+  perfetto::NamedTrack tracing_track_;
+
+  std::optional<base::MemoryPressureListenerRegistration>
+      memory_pressure_listener_registration_;
 
   // A WeakPtrFactory which is reset every time ResetIPC() or Cleanup() is run.
   // Used to vend WeakPtrs which are invalidated any time the RenderProcessHost

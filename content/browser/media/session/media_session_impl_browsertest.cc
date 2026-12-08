@@ -16,12 +16,14 @@
 #include "base/metrics/histogram_samples.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "components/ukm/test_ukm_recorder.h"
 #include "content/browser/media/session/audio_focus_delegate.h"
 #include "content/browser/media/session/mock_media_session_player_observer.h"
 #include "content/browser/media/session/mock_media_session_service_impl.h"
@@ -46,6 +48,7 @@
 #include "services/media_session/public/cpp/test/mock_media_session.h"
 #include "services/media_session/public/mojom/audio_focus.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
 
 using media_session::mojom::AudioFocusType;
@@ -68,6 +71,9 @@ const std::u16string kExpectedSourceTitlePrefix = u"http://example.com:";
 constexpr gfx::Size kDefaultFaviconSize = gfx::Size(16, 16);
 
 const std::string kExampleSinkId = "example_device_id";
+
+using BrowserInitiatedAutoPipUkmEntry = ukm::builders::
+    Media_AutoPictureInPicture_EnterPictureInPicture_AutomaticReason_BrowserInitiated;
 
 class MockAudioFocusDelegate : public content::AudioFocusDelegate {
  public:
@@ -198,10 +204,7 @@ class MediaSessionImplBrowserTest : public ContentBrowserTest {
       delete;
 
  protected:
-  MediaSessionImplBrowserTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        blink::features::kMediaSessionEnterPictureInPicture);
-  }
+  MediaSessionImplBrowserTest() = default;
 
   void SetUpOnMainThread() override {
     ContentBrowserTest::SetUpOnMainThread();
@@ -390,7 +393,6 @@ class MediaSessionImplBrowserTest : public ContentBrowserTest {
   std::unique_ptr<MockMediaSessionServiceImpl> mock_media_session_service_;
   net::EmbeddedTestServer favicon_server_;
   base::AtomicSequenceNumber favicon_calls_;
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 class MediaSessionImplParamBrowserTest
@@ -422,6 +424,40 @@ class MediaSessionImplSyncBrowserTest : public MediaSessionImplBrowserTest {
 INSTANTIATE_TEST_SUITE_P(All,
                          MediaSessionImplParamBrowserTest,
                          testing::Bool());
+
+class MediaSessionImplUkmBrowserTest
+    : public MediaSessionImplBrowserTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  MediaSessionImplUkmBrowserTest() {
+    if (ShouldEnterPip()) {
+      feature_list_.InitWithFeatures(
+          /*enabled_features=*/{blink::features::
+                                    kBrowserInitiatedAutomaticPictureInPicture},
+          /*disabled_features=*/{
+              media::kBrowserInitiatedAutomaticPictureInPictureDryRun});
+    } else {
+      feature_list_.InitWithFeatures(
+          /*enabled_features=*/
+          {media::kBrowserInitiatedAutomaticPictureInPictureDryRun},
+          /*disabled_features=*/{
+              blink::features::kBrowserInitiatedAutomaticPictureInPicture});
+    }
+  }
+
+  void SetUpOnMainThread() override {
+    MediaSessionImplBrowserTest::SetUpOnMainThread();
+    ukm_recorder_ = std::make_unique<ukm::TestAutoSetUkmRecorder>();
+  }
+
+  bool ShouldEnterPip() const { return GetParam(); }
+
+ protected:
+  std::unique_ptr<ukm::TestAutoSetUkmRecorder> ukm_recorder_;
+  base::test::ScopedFeatureList feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(All, MediaSessionImplUkmBrowserTest, testing::Bool());
 
 IN_PROC_BROWSER_TEST_P(MediaSessionImplParamBrowserTest,
                        PlayersFromSameObserverDoNotStopEachOtherInSameSession) {
@@ -2364,19 +2400,6 @@ IN_PROC_BROWSER_TEST_P(MediaSessionImplParamBrowserTest,
   }
 }
 
-IN_PROC_BROWSER_TEST_F(MediaSessionImplSyncBrowserTest,
-                       PepperPlayerNotAddedIfFocusFailed) {
-  SetSyncAudioFocusResult(AudioFocusDelegate::AudioFocusResult::kFailed);
-
-  auto player_observer = std::make_unique<MockMediaSessionPlayerObserver>(
-      media::MediaContentType::kPepper);
-  int player_id = player_observer->StartNewPlayer();
-
-  EXPECT_FALSE(AddPlayer(player_observer.get(), player_id));
-
-  EXPECT_FALSE(media_session_->HasPepper());
-}
-
 IN_PROC_BROWSER_TEST_F(MediaSessionImplBrowserTest, Async_RequestFailure_Gain) {
   auto player_observer = std::make_unique<MockMediaSessionPlayerObserver>(
       media::MediaContentType::kPersistent);
@@ -2901,23 +2924,6 @@ IN_PROC_BROWSER_TEST_F(MediaSessionImplBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(MediaSessionImplBrowserTest,
-                       PositionStateWithPepperPlayer) {
-  media_session::MediaPosition expected_position(
-      /*playback_rate=*/0.0, /*duration=*/base::Seconds(10),
-      /*position=*/base::TimeDelta(), /*end_of_media=*/false);
-
-  auto player_observer = std::make_unique<MockMediaSessionPlayerObserver>(
-      media::MediaContentType::kPepper);
-  int player_id = player_observer->StartNewPlayer();
-  SetPosition(player_observer.get(), player_id, expected_position);
-  AddPlayer(player_observer.get(), player_id);
-
-  // Pepper players should be ignored for position data.
-  media_session::test::MockMediaSessionMojoObserver observer(*media_session_);
-  observer.WaitForEmptyPosition();
-}
-
-IN_PROC_BROWSER_TEST_F(MediaSessionImplBrowserTest,
                        PositionStateRouteWithTwoPlayers_OneShot) {
   media_session::MediaPosition expected_position(
       /*playback_rate=*/0.0, /*duration=*/base::Seconds(10),
@@ -2939,33 +2945,6 @@ IN_PROC_BROWSER_TEST_F(MediaSessionImplBrowserTest,
     // If we add an OneShot player then we should become empty again.
     media_session::test::MockMediaSessionMojoObserver observer(*media_session_);
     player_observer->SetMediaContentType(media::MediaContentType::kOneShot);
-    StartNewPlayer(player_observer.get());
-    observer.WaitForEmptyPosition();
-  }
-}
-
-IN_PROC_BROWSER_TEST_F(MediaSessionImplBrowserTest,
-                       PositionStateRouteWithTwoPlayers_Pepper) {
-  media_session::MediaPosition expected_position(
-      /*playback_rate=*/0.0, /*duration=*/base::Seconds(10),
-      /*position=*/base::TimeDelta(), /*end_of_media=*/false);
-
-  auto player_observer = std::make_unique<MockMediaSessionPlayerObserver>(
-      media::MediaContentType::kPersistent);
-  int player_id = player_observer->StartNewPlayer();
-  SetPosition(player_observer.get(), player_id, expected_position);
-
-  {
-    // With one normal player we should use the position that one provides.
-    media_session::test::MockMediaSessionMojoObserver observer(*media_session_);
-    AddPlayer(player_observer.get(), player_id);
-    observer.WaitForExpectedPosition(expected_position);
-  }
-
-  {
-    // If we add a Papper player then we should become empty again.
-    media_session::test::MockMediaSessionMojoObserver observer(*media_session_);
-    player_observer->SetMediaContentType(media::MediaContentType::kPepper);
     StartNewPlayer(player_observer.get());
     observer.WaitForEmptyPosition();
   }
@@ -3457,7 +3436,7 @@ IN_PROC_BROWSER_TEST_F(MediaSessionImplPrerenderingBrowserTest,
   // Prerender the next page.
   auto prerender_url =
       embedded_test_server()->GetURL("example.com", "/title2.html");
-  FrameTreeNodeId host_id = prerender_helper_.AddPrerender(prerender_url);
+  PrerenderHostId host_id = prerender_helper_.AddPrerender(prerender_url);
   content::RenderFrameHost* prerender_rfh =
       prerender_helper_.GetPrerenderedMainFrameHost(host_id);
   EXPECT_NE(prerender_rfh, nullptr);
@@ -3593,6 +3572,33 @@ IN_PROC_BROWSER_TEST_F(MediaSessionImplWithBackForwardCacheBrowserTest,
   // The page being removed from the back-forward cache should not affect the
   // play state of the current page.
   EXPECT_TRUE(player_observer->IsPlaying(1));
+}
+
+IN_PROC_BROWSER_TEST_P(MediaSessionImplUkmBrowserTest,
+                       RecordsUkm_BrowserInitiated_AutoPip_IsDryRun) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("example.com",
+                                              "/media/session/position.html")));
+
+  {
+    media_session::test::MockMediaSessionMojoObserver observer(*media_session_);
+
+    // Start playing the video.
+    ASSERT_TRUE(ExecJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                       "document.getElementById('video').play()"));
+
+    observer.WaitForState(MediaSessionInfo::SessionState::kActive);
+    observer.WaitForControllable(true);
+  }
+
+  media_session_->EnterAutoPictureInPicture();
+
+  auto entries = ukm_recorder_->GetEntriesByName(
+      BrowserInitiatedAutoPipUkmEntry::kEntryName);
+  EXPECT_EQ(1u, entries.size());
+  ukm_recorder_->ExpectEntryMetric(
+      entries[0], BrowserInitiatedAutoPipUkmEntry::kIsDryRunName,
+      !ShouldEnterPip());
 }
 
 }  // namespace content

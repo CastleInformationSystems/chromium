@@ -9,7 +9,16 @@
       "script": "//tools/perf/process_perf_results.py"
     }
   },
-  "linux-processor-perf": {
+  "linux-r350-processor-perf": {
+    "merge": {
+      "args": [
+        "--lightweight",
+        "--upload-skia-json"
+      ],
+      "script": "//tools/perf/process_perf_results.py"
+    }
+  },
+  "mac-m4-mini-processor-perf": {
     "merge": {
       "args": [
         "--lightweight",

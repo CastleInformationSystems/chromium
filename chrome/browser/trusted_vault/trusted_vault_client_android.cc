@@ -5,11 +5,11 @@
 #include "chrome/browser/trusted_vault/trusted_vault_client_android.h"
 
 #include <utility>
+#include <variant>
 
 #include "base/android/jni_android.h"
 #include "base/check_op.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "components/sync/service/sync_service_utils.h"
 #include "content/public/browser/browser_thread.h"
@@ -75,14 +75,14 @@ TrustedVaultClientAndroid::~TrustedVaultClientAndroid() {
 
 void TrustedVaultClientAndroid::FetchKeysCompleted(
     JNIEnv* env,
-    jint request_id,
-    std::string& gaia_id,
-    const base::android::JavaParamRef<jobjectArray>& keys) {
+    int32_t request_id,
+    const std::string& gaia_id,
+    const base::android::JavaRef<jobjectArray>& keys) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
   OngoingRequest ongoing_request = GetAndUnregisterOngoingRequest(request_id);
   OngoingFetchKeys& ongoing_fetch_keys =
-      absl::get<OngoingFetchKeys>(ongoing_request);
+      std::get<OngoingFetchKeys>(ongoing_request);
 
   DCHECK_EQ(ongoing_fetch_keys.account_info.gaia, GaiaId(gaia_id))
       << "User mismatch in FetchKeys() response";
@@ -94,44 +94,50 @@ void TrustedVaultClientAndroid::FetchKeysCompleted(
 
 void TrustedVaultClientAndroid::MarkLocalKeysAsStaleCompleted(
     JNIEnv* env,
-    jint request_id,
-    jboolean succeeded) {
+    int32_t request_id,
+    bool succeeded) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
   OngoingRequest ongoing_request = GetAndUnregisterOngoingRequest(request_id);
 
-  std::move(absl::get<OngoingMarkLocalKeysAsStale>(ongoing_request).callback)
+  std::move(std::get<OngoingMarkLocalKeysAsStale>(ongoing_request).callback)
       .Run(!!succeeded);
 }
 
 void TrustedVaultClientAndroid::GetIsRecoverabilityDegradedCompleted(
     JNIEnv* env,
-    jint request_id,
-    jboolean is_degraded) {
+    int32_t request_id,
+    bool is_degraded) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
   OngoingRequest ongoing_request = GetAndUnregisterOngoingRequest(request_id);
 
   std::move(
-      absl::get<OngoingGetIsRecoverabilityDegraded>(ongoing_request).callback)
+      std::get<OngoingGetIsRecoverabilityDegraded>(ongoing_request).callback)
       .Run(!!is_degraded);
 }
 
 void TrustedVaultClientAndroid::AddTrustedRecoveryMethodCompleted(
     JNIEnv* env,
-    jint request_id) {
+    int32_t request_id) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
   OngoingRequest ongoing_request = GetAndUnregisterOngoingRequest(request_id);
 
-  std::move(
-      absl::get<OngoingAddTrustedRecoveryMethod>(ongoing_request).callback)
+  std::move(std::get<OngoingAddTrustedRecoveryMethod>(ongoing_request).callback)
       .Run();
 }
 
-void TrustedVaultClientAndroid::NotifyKeysChanged(JNIEnv* env) {
+void TrustedVaultClientAndroid::NotifyKeysChanged(
+    JNIEnv* env,
+    std::optional<int32_t> trigger) {
   for (Observer& observer : observer_list_) {
-    observer.OnTrustedVaultKeysChanged();
+    observer.OnTrustedVaultKeysChanged(
+        trigger
+            ? std::optional(static_cast<
+                            trusted_vault::TrustedVaultUserActionTriggerForUMA>(
+                  *trigger))
+            : std::nullopt);
   }
 }
 
@@ -168,7 +174,8 @@ void TrustedVaultClientAndroid::FetchKeys(
 void TrustedVaultClientAndroid::StoreKeys(
     const GaiaId& gaia_id,
     const std::vector<std::vector<uint8_t>>& keys,
-    int last_key_version) {
+    int last_key_version,
+    std::optional<trusted_vault::TrustedVaultUserActionTriggerForUMA> trigger) {
   // Not supported on Android, where keys are fetched outside the browser.
   NOTREACHED();
 }
@@ -261,7 +268,7 @@ TrustedVaultClientAndroid::GetAndUnregisterOngoingRequest(RequestId id) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
   auto it = ongoing_requests_.find(id);
-  CHECK(it != ongoing_requests_.end(), base::NotFatalUntil::M130);
+  CHECK(it != ongoing_requests_.end());
 
   OngoingRequest request = std::move(it->second);
   ongoing_requests_.erase(it);
@@ -271,12 +278,14 @@ TrustedVaultClientAndroid::GetAndUnregisterOngoingRequest(RequestId id) {
 static void JNI_TrustedVaultClient_RecordKeyRetrievalTrigger(JNIEnv* env,
                                                              int trigger) {
   syncer::RecordKeyRetrievalTrigger(
-      static_cast<syncer::TrustedVaultUserActionTriggerForUMA>(trigger));
+      static_cast<trusted_vault::TrustedVaultUserActionTriggerForUMA>(trigger));
 }
 
 static void JNI_TrustedVaultClient_RecordRecoverabilityDegradedFixTrigger(
     JNIEnv* env,
     int trigger) {
   syncer::RecordRecoverabilityDegradedFixTrigger(
-      static_cast<syncer::TrustedVaultUserActionTriggerForUMA>(trigger));
+      static_cast<trusted_vault::TrustedVaultUserActionTriggerForUMA>(trigger));
 }
+
+DEFINE_JNI(TrustedVaultClient)

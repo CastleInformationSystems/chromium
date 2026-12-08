@@ -1,0 +1,181 @@
+import("//build/config/jatter_args.gni")
+import("//build/config/ios/rules.gni")
+import("//testing/test.gni")
+import("//ios/web/public/js_messaging/optimize_ts.gni")
+
+config("jatter_env_config") {
+  if (jatter_build_environment == "development") {
+    defines = [ "JATTER_DEVELOPMENT_MODE" ]
+  } else if (jatter_build_environment == "staging") {
+    defines = [ "JATTER_STAGING_MODE=1" ]
+  } else { # Production
+    defines = [ "JATTER_PRODUCTION_MODE" ]
+  }
+}
+
+# Lightweight target containing zero heavy browser dependencies.
+# Safe for analytics, url_rewriter, and other low-level utilities to import.
+source_set("jatter_core") {
+  sources = [
+    "jatter_environment.h",
+    "jatter_encryptor.h",
+    "jatter_encryptor.mm",
+    "jatter_firebase_client.h",
+    "jatter_firebase_client.mm",
+    "jatter_firebase_client_factory.h",
+    "jatter_firebase_client_factory.mm",
+    "jatter_firebase_tab_helper.h",
+    "jatter_firebase_tab_helper.mm",
+    "jatter_token_storage.h",
+    "jatter_token_storage.mm",
+  ]
+
+  public_deps = [
+    "//ios/chrome/browser/shared/model/profile:profile_keyed_service_factory",
+  ]
+
+  deps = [
+    "//base",
+    "//components/prefs",
+    "//components/history/core/browser",
+    "//components/keyed_service/ios",
+    "//components/os_crypt/sync",
+    "//ios/chrome/browser/history/model",
+    "//ios/web/public",
+    "//ios/web/public/navigation",
+    "//ios/chrome/browser/shared/model/profile",
+    "//net",
+    "//services/network/public/cpp",
+  ]
+
+  public_configs = [ ":jatter_env_config" ]
+}
+
+bundle_data_xcassets("resources") {
+  catalog = "resources/Assets.xcassets"
+  sources = [
+    "resources/Assets.xcassets/Contents.json",
+    "resources/Assets.xcassets/jatter_brand_icon.imageset/Contents.json",
+    "resources/Assets.xcassets/jatter_brand_icon.imageset/jatter.svg",
+    "resources/Assets.xcassets/jatter_fre_background.imageset/Contents.json",
+    "resources/Assets.xcassets/jatter_fre_background.imageset/background.png",
+    "resources/Assets.xcassets/jatter_mascot.imageset/Contents.json",
+    "resources/Assets.xcassets/jatter_mascot.imageset/jatter_mascot.svg",
+    "resources/Assets.xcassets/jatter_mascot_plus.imageset/Contents.json",
+    "resources/Assets.xcassets/jatter_mascot_plus.imageset/jatter_mascot_plus.svg",
+    "resources/Assets.xcassets/jatter_mascot_settings_24dp.imageset/Contents.json",
+    "resources/Assets.xcassets/jatter_mascot_settings_24dp.imageset/jatter_mascot_settings_24dp.svg",
+  ]
+}
+
+# Compiles jatter_bridge.ts into jatter_bridge.js and bundles it into app resources
+optimize_ts("jatter_bridge_js") {
+  sources = [ "jatter_bridge.ts" ]
+}
+
+# The anonymous copy for login-gated page detection: WebKit and the shared
+# classifier only, so that its test needs no browser.
+source_set("rag_ingestion_anon_loader") {
+  sources = [
+    "rag_ingestion_anon_loader.h",
+    "rag_ingestion_anon_loader.mm",
+  ]
+
+  public_deps = [
+    "//base",
+    "//components/rag_ingestion/core",
+    "//url",
+  ]
+
+  deps = [
+    "//ios/web/js_messaging:web_view_js_utils",
+    "//ios/web/public/js_messaging:web_view_js_utils",
+    "//net",
+  ]
+
+  frameworks = [
+    "Foundation.framework",
+    "WebKit.framework",
+  ]
+}
+
+# Loads pages in a real web view from a local test server.
+test("ios_rag_ingestion_unittests") {
+  sources = [ "rag_ingestion_anon_loader_unittest.mm" ]
+
+  deps = [
+    ":rag_ingestion_anon_loader",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//net",
+    "//net:test_support",
+    "//testing/gtest",
+    "//url",
+  ]
+}
+
+source_set("jatter") {
+  sources = [
+    "jatter_authorization_handler.h",
+    "jatter_authorization_handler.mm",
+    "jatter_java_script_feature.h",
+    "jatter_java_script_feature.mm",
+    "rag_commands.h",
+    "rag_ingestion_java_script_feature.h",
+    "rag_ingestion_java_script_feature.mm",
+    "rag_ingestion_network_client.h",
+    "rag_ingestion_network_client.mm",
+    "rag_ingestion_page_extractor.h",
+    "rag_ingestion_page_extractor.mm",
+    "rag_ingestion_service.h",
+    "rag_ingestion_service.mm",
+    "rag_ingestion_service_factory.h",
+    "rag_ingestion_service_factory.mm",
+    "rag_ingestion_tab_helper.h",
+    "rag_ingestion_tab_helper.mm",
+  ]
+
+  deps = [
+    ":jatter_bridge_js",
+    ":jatter_core",
+    ":rag_ingestion_anon_loader",
+    ":resources",
+    "//base",
+    "//components/content_settings/core/browser",
+    "//components/content_settings/core/common",
+    "//components/favicon/core",
+    "//components/keyed_service/core",
+    "//components/keyed_service/ios",
+    "//components/pref_registry",
+    "//components/prefs",
+    "//components/rag_ingestion/core",
+    "//crypto",
+    "//ios/chrome/browser/content_settings/model",
+    "//ios/chrome/browser/favicon/model",
+    "//ios/chrome/browser/shared/model/browser:browser",
+    "//ios/chrome/browser/shared/model/prefs:pref_names",
+    "//ios/chrome/browser/shared/model/profile",
+    "//ios/chrome/browser/shared/model/profile:profile_keyed_service_factory",
+    "//ios/chrome/browser/shared/model/web_state_list:web_state_list",
+    "//ios/chrome/browser/shared/public/commands:commands",
+    "//ios/web/common:user_agent",
+    "//ios/web/public",
+    "//ios/web/public/js_messaging",
+    "//ios/web/public/js_messaging:web_view_js_utils",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//third_party/boringssl",
+    "//third_party/re2",
+    "//ui/gfx",
+    "//url",
+  ]
+
+  public_deps = [ ":jatter_core" ]
+
+  frameworks = [
+    "UIKit.framework",
+    "WebKit.framework",
+  ]
+}

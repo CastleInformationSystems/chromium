@@ -11,9 +11,16 @@
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
+#include "build/build_config.h"
+#include "chrome/browser/actor/actor_keyed_service.h"
+#include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/background/glic/glic_launcher_configuration.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/glic/common/local_hotkey_manager.h"
 #include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_keyed_service.h"
+#include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/user_education/user_education_service.h"
 #include "chrome/common/chrome_features.h"
 #include "components/prefs/pref_service.h"
@@ -41,22 +48,62 @@ void GlicHandler::RegisterMessages() {
       base::BindRepeating(&GlicHandler::HandleSetGlicShortcut,
                           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
+      "getGlicFocusToggleShortcut",
+      base::BindRepeating(&GlicHandler::HandleGetGlicFocusToggleShortcut,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "setGlicFocusToggleShortcut",
+      base::BindRepeating(&GlicHandler::HandleSetGlicFocusToggleShortcut,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
       "setShortcutSuspensionState",
       base::BindRepeating(&GlicHandler::HandleSetShortcutSuspensionState,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "getGlicDisallowedByAdmin",
+      base::BindRepeating(&GlicHandler::HandleGetGlicDisallowedByAdmin,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "getGlicSelectionShortcut",
+      base::BindRepeating(&GlicHandler::HandleGetGlicSelectionShortcut,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "setGlicSelectionShortcut",
+      base::BindRepeating(&GlicHandler::HandleSetGlicSelectionShortcut,
+                          base::Unretained(this)));
+}
+
+void GlicHandler::OnJavascriptAllowed() {
+  Profile* profile = Profile::FromWebUI(web_ui());
+  if (auto* service =
+          glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile)) {
+    // Unretained is safe here since our subscription will expire upon our
+    // destruction.
+    glic_enabling_subscription_ = service->enabling().RegisterAllowedChanged(
+        base::BindRepeating(&GlicHandler::FireOnGlicDisallowedByAdminChanged,
+                            base::Unretained(this)));
+
+    web_actuation_subscription_ = service->AddActOnWebCapabilityChangedCallback(
+        base::BindRepeating(&GlicHandler::OnWebActuationCapabilityChanged,
+                            base::Unretained(this)));
+  }
+}
+
+void GlicHandler::OnJavascriptDisallowed() {
+  glic_enabling_subscription_ = {};
+  web_actuation_subscription_ = {};
 }
 
 void GlicHandler::SetWebUIForTesting(content::WebUI* web_ui) {
   set_web_ui(web_ui);
 }
 
-void GlicHandler::HandleSetGlicOsLauncherEnabled(
-    const base::Value::List& args) {
+void GlicHandler::HandleSetGlicOsLauncherEnabled(const base::ListValue& args) {
   UserEducationService::MaybeNotifyNewBadgeFeatureUsed(
       web_ui()->GetWebContents()->GetBrowserContext(), features::kGlic);
 }
 
-void GlicHandler::HandleGetGlicShortcut(const base::Value::List& args) {
+void GlicHandler::HandleGetGlicShortcut(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const base::Value& callback_id = args[0];
 
@@ -67,7 +114,7 @@ void GlicHandler::HandleGetGlicShortcut(const base::Value::List& args) {
                             .GetShortcutText()));
 }
 
-void GlicHandler::HandleSetGlicShortcut(const base::Value::List& args) {
+void GlicHandler::HandleSetGlicShortcut(const base::ListValue& args) {
   CHECK_EQ(2U, args.size());
   const base::Value& callback_id = args[0];
   const std::string accelerator_string = args[1].GetString();
@@ -82,8 +129,33 @@ void GlicHandler::HandleSetGlicShortcut(const base::Value::List& args) {
   ResolveJavascriptCallback(callback_id, base::Value());
 }
 
+void GlicHandler::HandleGetGlicFocusToggleShortcut(
+    const base::ListValue& args) {
+  CHECK_EQ(1U, args.size());
+  const base::Value& callback_id = args[0];
+
+  AllowJavascript();
+  ResolveJavascriptCallback(
+      callback_id,
+      base::UTF16ToUTF8(glic::LocalHotkeyManager::GetConfigurableAccelerator(
+                            glic::LocalHotkeyManager::Hotkey::kFocusToggle)
+                            .GetShortcutText()));
+}
+
+void GlicHandler::HandleSetGlicFocusToggleShortcut(
+    const base::ListValue& args) {
+  CHECK_EQ(2U, args.size());
+  const base::Value& callback_id = args[0];
+  const std::string accelerator_string = args[1].GetString();
+  g_browser_process->local_state()->SetString(
+      glic::prefs::kGlicFocusToggleHotkey, accelerator_string);
+
+  AllowJavascript();
+  ResolveJavascriptCallback(callback_id, base::Value());
+}
+
 void GlicHandler::HandleSetShortcutSuspensionState(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const bool should_suspend = args[0].GetBool();
   auto* const global_accelerator_listener =
@@ -93,4 +165,53 @@ void GlicHandler::HandleSetShortcutSuspensionState(
     global_accelerator_listener->SetShortcutHandlingSuspended(should_suspend);
   }
 }
+
+void GlicHandler::HandleGetGlicDisallowedByAdmin(const base::ListValue& args) {
+  CHECK_EQ(1U, args.size());
+  const base::Value& callback_id = args[0];
+  AllowJavascript();
+
+  Profile* profile = Profile::FromWebUI(web_ui());
+  const bool disallowed =
+      glic::GlicEnabling::EnablementForProfile(profile).DisallowedByAdmin();
+
+  ResolveJavascriptCallback(callback_id, base::Value(disallowed));
+}
+
+void GlicHandler::HandleGetGlicSelectionShortcut(const base::ListValue& args) {
+  CHECK_EQ(1U, args.size());
+  const base::Value& callback_id = args[0];
+
+  AllowJavascript();
+  ResolveJavascriptCallback(
+      callback_id,
+      base::UTF16ToUTF8(
+          glic::GlicLauncherConfiguration::GetSelectionGlobalHotkey()
+              .GetShortcutText()));
+}
+
+void GlicHandler::HandleSetGlicSelectionShortcut(const base::ListValue& args) {
+  CHECK_EQ(2U, args.size());
+  const base::Value& callback_id = args[0];
+  const std::string accelerator_string = args[1].GetString();
+  g_browser_process->local_state()->SetString(glic::prefs::kGlicSelectionHotkey,
+                                              accelerator_string);
+
+  AllowJavascript();
+  ResolveJavascriptCallback(callback_id, base::Value());
+}
+
+void GlicHandler::FireOnGlicDisallowedByAdminChanged() {
+  Profile* profile = Profile::FromWebUI(web_ui());
+  const bool disallowed =
+      glic::GlicEnabling::EnablementForProfile(profile).DisallowedByAdmin();
+  FireWebUIListener("glic-disallowed-by-admin-changed",
+                    base::Value(disallowed));
+}
+
+void GlicHandler::OnWebActuationCapabilityChanged(bool can_act_on_web) {
+  FireWebUIListener("glic-web-actuation-capability-changed",
+                    base::Value(can_act_on_web));
+}
+
 }  // namespace settings

@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "base/containers/fixed_flat_set.h"
+#include "base/containers/flat_map.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
@@ -16,8 +18,8 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/time/time.h"
-#include "base/trace_event/base_tracing.h"
 #include "base/trace_event/named_trigger.h"
+#include "base/trace_event/trace_event.h"
 #include "components/crash/core/common/crash_key.h"
 #include "components/page_load_metrics/browser/navigation_handle_user_data.h"
 #include "components/page_load_metrics/browser/observers/core/largest_contentful_paint_handler.h"
@@ -26,35 +28,60 @@
 #include "components/page_load_metrics/common/page_load_timing.h"
 #include "components/page_load_metrics/google/browser/google_url_util.h"
 #include "components/page_load_metrics/google/browser/gws_abandoned_page_load_metrics_observer.h"
+#include "components/page_load_metrics/google/browser/gws_session_state.h"
 #include "components/page_load_metrics/google/browser/histogram_suffixes.h"
-#include "components/policy/content/policy_blocklist_metrics.h"
+#include "components/page_load_metrics/google/browser/prerender_prewarm_navigation_data.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/web_contents.h"
+#include "net/http/http_connection_info.h"
+#include "net/http/http_response_headers.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
+#include "third_party/blink/public/common/loader/loading_behavior_flag.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 using page_load_metrics::PageAbortReason;
 
 namespace internal {
 
 #define HISTOGRAM_PREFIX "PageLoad.Clients.GoogleSearch."
-#define FINEGRAINED_HISTOGRAM_PREFIX \
-  "PageLoad.Clients.GoogleSearch.FineGrained."
 
 const char kHistogramGWSNavigationStartToFinalRequestStart[] =
     HISTOGRAM_PREFIX "NavigationTiming.NavigationStartToFinalRequestStart";
 const char kHistogramGWSNavigationStartToFinalResponseStart[] =
     HISTOGRAM_PREFIX "NavigationTiming.NavigationStartToFinalResponseStart";
+const char kHistogramGWSFinalRequestStartToFinalResponseStart[] =
+    HISTOGRAM_PREFIX "NavigationTiming.FinalRequestStartToFinalResponseStart";
 const char kHistogramGWSNavigationStartToFinalLoaderCallback[] =
     HISTOGRAM_PREFIX "NavigationTiming.NavigationStartToFinalLoaderCallback";
 const char kHistogramGWSNavigationStartToFirstRequestStart[] =
     HISTOGRAM_PREFIX "NavigationTiming.NavigationStartToFirstRequestStart";
 const char kHistogramGWSNavigationStartToFirstResponseStart[] =
     HISTOGRAM_PREFIX "NavigationTiming.NavigationStartToFirstResponseStart";
+const char kHistogramGWSFirstRequestStartToFirstResponseStart[] =
+    HISTOGRAM_PREFIX "NavigationTiming.FirstRequestStartToFirstResponseStart";
+const char kHistogramGWSFirstRequestStartToFinalResponseStart[] =
+    HISTOGRAM_PREFIX "NavigationTiming.FirstRequestStartToFinalResponseStart";
 const char kHistogramGWSNavigationStartToFirstLoaderCallback[] =
     HISTOGRAM_PREFIX "NavigationTiming.NavigationStartToFirstLoaderCallback";
 const char kHistogramGWSNavigationStartToOnComplete[] =
     HISTOGRAM_PREFIX "NavigationTiming.NavigationStartToOnComplete";
+const char kHistogramGWSNavigationStartToFirstFetchStart[] =
+    HISTOGRAM_PREFIX "NavigationTiming.NavigationStartToFirstFetchStart";
+const char kHistogramGWSFirstFetchStartToFirstRequestStart[] =
+    HISTOGRAM_PREFIX "NavigationTiming.FirstFetchStartToFirstRequestStart";
+const char kHistogramGWSCreateStreamDelay[] =
+    HISTOGRAM_PREFIX "NavigationTiming.CreateStreamDelay2";
+const char kHistogramGWSConnectedCallbackDelay[] =
+    HISTOGRAM_PREFIX "NavigationTiming.ConnectedCallbackDelay2";
+const char kHistogramGWSInitializeStreamDelay[] =
+    HISTOGRAM_PREFIX "NavigationTiming.InitializeStreamDelay";
+const char kHistogramGWSAcceptCHFrameReceived[] =
+    HISTOGRAM_PREFIX "AcceptCHFrameReceived";
+const char kHistogramGWSOnConnectedCalled[] =
+    HISTOGRAM_PREFIX "OnConnectedCalled";
 
 const char kHistogramGWSConnectTimingFirstRequestDomainLookupDelay[] =
     HISTOGRAM_PREFIX "ConnectTiming.FirstRequestDomainLookupDelay";
@@ -69,23 +96,22 @@ const char kHistogramGWSConnectTimingFinalRequestConnectDelay[] =
 const char kHistogramGWSConnectTimingFinalRequestSslDelay[] =
     HISTOGRAM_PREFIX "ConnectTiming.FinalRequestSslDelay";
 
-const char kHistogramGWSAFTEnd[] = HISTOGRAM_PREFIX "PaintTiming.AFTEnd";
-const char kHistogramGWSAFTStart[] = HISTOGRAM_PREFIX "PaintTiming.AFTStart";
-const char kHistogramGWSHeaderChunkStart[] =
-    HISTOGRAM_PREFIX "PaintTiming.HeaderChunkStart";
-const char kHistogramGWSHeaderChunkEnd[] =
-    HISTOGRAM_PREFIX "PaintTiming.HeaderChunkEnd";
+const char kHistogramGWSAFTEnd[] = HISTOGRAM_PREFIX "PaintTiming.AFTEnd2";
+const char kHistogramGWSAFTEndWithPreNavigationLatency[] =
+    HISTOGRAM_PREFIX "PaintTiming.AFTEndWithPreNavigationLatency";
+const char kHistogramGWSAFTStart[] = HISTOGRAM_PREFIX "PaintTiming.AFTStart2";
+const char kHistogramGWSHeadChunkStart[] =
+    HISTOGRAM_PREFIX "PaintTiming.HeadChunkStart";
+const char kHistogramGWSHeadChunkEnd[] =
+    HISTOGRAM_PREFIX "PaintTiming.HeadChunkEnd";
 const char kHistogramGWSBodyChunkStart[] =
-    HISTOGRAM_PREFIX "PaintTiming.BodyChunkStart";
+    HISTOGRAM_PREFIX "PaintTiming.BodyChunkStart2";
 const char kHistogramGWSBodyChunkEnd[] =
-    HISTOGRAM_PREFIX "PaintTiming.BodyChunkEnd";
+    HISTOGRAM_PREFIX "PaintTiming.BodyChunkEnd2";
 const char kHistogramGWSFirstContentfulPaint[] =
     HISTOGRAM_PREFIX "PaintTiming.NavigationToFirstContentfulPaint";
 const char kHistogramGWSLargestContentfulPaint[] =
     HISTOGRAM_PREFIX "PaintTiming.NavigationToLargestContentfulPaint";
-const char kFineGrainedHistogramGWSLargestContentfulPaint[] =
-    FINEGRAINED_HISTOGRAM_PREFIX
-    "PaintTiming.NavigationToLargestContentfulPaint";
 const char kHistogramGWSParseStart[] =
     HISTOGRAM_PREFIX "ParseTiming.NavigationToParseStart";
 const char kHistogramGWSConnectStart[] =
@@ -95,10 +121,11 @@ const char kHistogramGWSDomainLookupStart[] =
 const char kHistogramGWSDomainLookupEnd[] =
     HISTOGRAM_PREFIX "DomainLookupTiming.NavigationToDomainLookupEnd2";
 
-const char kHistogramGWSHST[] = HISTOGRAM_PREFIX "CSI.HeadChunkStartTime";
-const char kHistogramGWSHCT[] = HISTOGRAM_PREFIX "CSI.HeadChunkContentTime";
-const char kHistogramGWSSCT[] = HISTOGRAM_PREFIX "CSI.SearchContentTime";
-const char kHistogramGWSSRT[] = HISTOGRAM_PREFIX "CSI.ServerResponseTime";
+const char kHistogramGWSHST[] = HISTOGRAM_PREFIX "CSI.HST";
+const char kHistogramGWSHCT[] = HISTOGRAM_PREFIX "CSI.HCT";
+const char kHistogramGWSSCT[] = HISTOGRAM_PREFIX "CSI.SCT";
+const char kHistogramGWSSRT[] = HISTOGRAM_PREFIX "CSI.SRT";
+const char kHistogramGWSSGL[] = HISTOGRAM_PREFIX "CSI.SGL";
 const char kHistogramGWSTimeBetweenHCTAndSCT[] =
     HISTOGRAM_PREFIX "CSI.TimeBetweenHCTAndSCT";
 
@@ -117,24 +144,154 @@ const char kHistogramGWSIsFirstNavigationForGWS[] =
 const char kHistogramGWSConnectionReuseStatus[] =
     HISTOGRAM_PREFIX "ConnectionReuseStatus";
 const char kHistogramIncognitoSuffix[] = ".Incognito";
+const char kHistogramSyntheticResponseSuffix[] = ".SyntheticResponse";
 
-const char kHistogramGWSAllHeadersExpected[] =
-    HISTOGRAM_PREFIX "SyntheticResponse.AllHeadersExpected";
-const char kHistogramGWSHeaderMismatchType[] =
-    HISTOGRAM_PREFIX "SyntheticResponse.HeaderMismatchType";
+const char kHistogramGWSSessionSource[] = HISTOGRAM_PREFIX "SessionSource";
+const char kHistogramGWSAdvertisedAltSvcState[] =
+    HISTOGRAM_PREFIX "AdvertisedAltSvcState";
+const char kHistogramGWSHttpNetworkSessionQuicEnabled[] =
+    HISTOGRAM_PREFIX "HttpNetworkSessionQuicEnabled";
+
+// Suffix for navigation.activationType variants.
+const char kTraverseNavigation[] = ".TraverseNavigation";
+const char kRestoreNavigation[] = ".Restored";
+const char kNonRestoreNavigation[] = ".NotRestored";
+
+// Suffix for context menu navigation
+const char kStartedFromContextMenu[] = ".ContextMenu";
+
+// Prerender related histograms.
+const char kHistogramPrerenderHostReused[] =
+    HISTOGRAM_PREFIX "Prerender.HostReused";
+const char kHistogramPrerenderPrewarmNavigationStatus[] =
+    HISTOGRAM_PREFIX "Prerender.PrewarmNavigationStatus";
+const char kHistogramGWSPrerenderNavigationToActivation[] =
+    HISTOGRAM_PREFIX "Prerender.NavigationToActivation";
+const char kHistogramGWSActivationToFirstContentfulPaint[] =
+    HISTOGRAM_PREFIX "Prerender.ActivationToFirstContentfulPaint";
+const char kHistogramGWSActivationToLargestContentfulPaint[] =
+    HISTOGRAM_PREFIX "Prerender.ActivationToLargestContentfulPaint";
+
+const char kHistogramGWSHadPriorPrewarmCommitStatus[] =
+    HISTOGRAM_PREFIX "HadPriorPrewarmCommitStatus";
+const char kHistogramSiteInstanceProcessAssignment[] =
+    HISTOGRAM_PREFIX "SiteInstanceProcessAssignment";
+
+const char kHistogramBrowserInitiatedSuffix[] = ".BrowserInitiated";
+const char kHistogramRendererInitiatedSuffix[] = ".RendererInitiated";
+
+const char kHistogramGWSWarmUpType[] = HISTOGRAM_PREFIX "WarmUpType";
+
+const char kHistogramPrerenderSuffix[] = ".Prerender";
+const char kHistogramNonPrerenderSuffix[] = ".NonPrerender";
+
+const char kHistogramGWSHttpStatusCode[] = HISTOGRAM_PREFIX "HttpStatusCode";
+
+const char kHistogramGWSHttpStatusCodePrewarm[] = ".Prewarm";
+const char kHistogramGWSHttpStatusCodeNonPrewarm[] = ".NonPrewarm";
+
+// ServiceWorker related histograms.
+const char kHistogramServiceWorkerParseStartSearch[] =
+    "PageLoad.Clients.ServiceWorker2.ParseTiming.NavigationToParseStart.search";
+const char kHistogramServiceWorkerFirstContentfulPaintSearch[] =
+    "PageLoad.Clients.ServiceWorker2.PaintTiming."
+    "NavigationToFirstContentfulPaint.search";
+const char kHistogramServiceWorkerParseStartToFirstContentfulPaintSearch[] =
+    "PageLoad.Clients.ServiceWorker2.PaintTiming."
+    "ParseStartToFirstContentfulPaint.search";
+const char kHistogramServiceWorkerDomContentLoadedSearch[] =
+    "PageLoad.Clients.ServiceWorker2.DocumentTiming."
+    "NavigationToDOMContentLoadedEventFired.search";
+const char kHistogramServiceWorkerLoadSearch[] =
+    "PageLoad.Clients.ServiceWorker2.DocumentTiming.NavigationToLoadEventFired."
+    "search";
+const char kHistogramNoServiceWorkerFirstContentfulPaintSearch[] =
+    "PageLoad.Clients.NoServiceWorker2.PaintTiming."
+    "NavigationToFirstContentfulPaint.search";
+const char kHistogramNoServiceWorkerParseStartToFirstContentfulPaintSearch[] =
+    "PageLoad.Clients.NoServiceWorker2.PaintTiming."
+    "ParseStartToFirstContentfulPaint.search";
+const char kHistogramNoServiceWorkerDomContentLoadedSearch[] =
+    "PageLoad.Clients.NoServiceWorker2.DocumentTiming."
+    "NavigationToDOMContentLoadedEventFired.search";
+const char kHistogramNoServiceWorkerLoadSearch[] =
+    "PageLoad.Clients.NoServiceWorker2.DocumentTiming."
+    "NavigationToLoadEventFired.search";
+
+// AIO related histograms.
+const char kHistogramAIOAsyncStart[] =
+    HISTOGRAM_PREFIX "PaintTiming.AIOAsyncStart";
+const char kHistogramAIOInitialContentTime[] =
+    HISTOGRAM_PREFIX "PaintTiming.AIOInitialContentTime";
+const char kHistogramAIOViewportEndTime[] =
+    HISTOGRAM_PREFIX "PaintTiming.AIOViewportEndTime";
+
+const char kHistogramAIOAsyncStartToInitialContentTime[] =
+    HISTOGRAM_PREFIX "AIO.AsyncStartToInitialContentTime";
+const char kHistogramAIOAsyncStartToViewportEndTime[] =
+    HISTOGRAM_PREFIX "AIO.AsyncStartToViewportEndTime";
+const char kHistogramAIOHasInitialContentTime[] =
+    HISTOGRAM_PREFIX "AIO.HasInitialContentTime";
+const char kHistogramAIOHasViewportEndTime[] =
+    HISTOGRAM_PREFIX "AIO.HasViewportEndTime";
+
+const char kHistogramAIOCompleteSuffix[] = ".Complete";
+const char kHistogramAIOInCompleteSuffix[] = ".Incomplete";
 
 }  // namespace internal
 
 namespace {
 
-constexpr char kSafeSitesFilterEnabledSuffix[] = ".SafeSitesFilterEnabled";
-constexpr char kSafeSitesFilterDisabledSuffix[] = ".SafeSitesFilterDisabled";
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(WarmUpType)
+enum class WarmUpType {
+  kRegularSignedIn = 0,
+  kRegularPrewarmed = 1,
+  kReegularCold = 2,
+  kOffTheRecordSignedIn = 3,
+  kOffTheRecordPrewarmed = 4,
+  kOffTheRecordColdButRegularSignedIn = 5,
+  kOffTheRecordColdButRegularPrewarmed = 6,
+  kOffTheRecordAndRegularCold = 7,
+  kMaxValue = kOffTheRecordAndRegularCold,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/page/enums.xml:GwsWarmUpType)
 
-// TODO(crbug.com/352578800): When this is enabled, the browser will log
-// response headers if those're unexpected to be in the navigation response.
-BASE_FEATURE(kSyntheticResponseReportUnexpectedHeader,
-             "SyntheticResponseReportUnexpectedHeader",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+WarmUpType ClassifyIntoWarmUpType(content::BrowserContext* current_context,
+                                  content::BrowserContext* original_context) {
+  CHECK(current_context);
+  page_load_metrics::GWSSessionState* current_session_state =
+      page_load_metrics::GWSSessionState::GetOrCreateForBrowserContext(
+          current_context);
+  if (!original_context) {
+    if (current_session_state->IsSignedIn()) {
+      return WarmUpType::kRegularSignedIn;
+    } else if (current_session_state->IsPrewarmed()) {
+      return WarmUpType::kRegularPrewarmed;
+    } else {
+      return WarmUpType::kReegularCold;
+    }
+  } else {
+    if (current_session_state->IsSignedIn()) {
+      return WarmUpType::kOffTheRecordSignedIn;
+    } else if (current_session_state->IsPrewarmed()) {
+      return WarmUpType::kOffTheRecordPrewarmed;
+    } else {
+      page_load_metrics::GWSSessionState* original_session_state =
+          page_load_metrics::GWSSessionState::GetOrCreateForBrowserContext(
+              original_context);
+      if (original_session_state->IsSignedIn()) {
+        return WarmUpType::kOffTheRecordColdButRegularSignedIn;
+      } else if (original_session_state->IsPrewarmed()) {
+        return WarmUpType::kOffTheRecordColdButRegularPrewarmed;
+      } else {
+        return WarmUpType::kOffTheRecordAndRegularCold;
+      }
+    }
+  }
+}
 
 bool IsNavigationFromNewTabPage(
     GWSPageLoadMetricsObserver::NavigationSourceType type) {
@@ -167,227 +324,49 @@ GWSPageLoadMetricsObserver::NavigationSourceType GetBackgroundedState(
   }
 }
 
-void RecordPageLoadHistogramWithVariants(bool is_safesites_filter_enabled,
-                                         std::string_view name,
-                                         base::TimeDelta sample) {
-  PAGE_LOAD_HISTOGRAM(name, sample);
-  PAGE_LOAD_HISTOGRAM(
-      base::StrCat({name, is_safesites_filter_enabled
-                              ? kSafeSitesFilterEnabledSuffix
-                              : kSafeSitesFilterDisabledSuffix}),
-      sample);
+std::string GetProtocolSuffix(
+    const net::HttpConnectionInfoCoarse http_connection_info) {
+  return base::StrCat(
+      {".", net::HttpConnectionInfoCoarseToString(http_connection_info)});
 }
 
-void RecordFineGrainedPageLoadHistogramWithVariants(
-    bool is_safesites_filter_enabled,
-    std::string_view name,
-    base::TimeDelta sample) {
-  // Record variant metrics in a range from 10ms to 10s with 100 buckets.
-  // Current PAGE_LOAD_HISTOGRAM macro does it from 10ms to 10 minutes with 100
-  // buckets, but it would not be suitable to monitor much faster pages living
-  // in the real world today, as the bucket size for median value is about 50ms
-  // in the current config.
-  base::UmaHistogramCustomTimes(name, sample, base::Milliseconds(10),
-                                base::Seconds(10), 100);
-  base::UmaHistogramCustomTimes(
-      base::StrCat({name, is_safesites_filter_enabled
-                              ? kSafeSitesFilterEnabledSuffix
-                              : kSafeSitesFilterDisabledSuffix}),
-      sample, base::Milliseconds(10), base::Seconds(10), 100);
+void ReportMetricForTraverseNavigation(bool is_restore_navigation,
+                                       std::string_view histogram_base_name,
+                                       base::TimeDelta latency) {
+  auto traverse_histogram_name =
+      base::StrCat({histogram_base_name, internal::kTraverseNavigation});
+  PAGE_LOAD_HISTOGRAM(traverse_histogram_name, latency);
+  auto restore_histogram_name =
+      base::StrCat({traverse_histogram_name,
+                    is_restore_navigation ? internal::kRestoreNavigation
+                                          : internal::kNonRestoreNavigation});
+  PAGE_LOAD_HISTOGRAM(restore_histogram_name, latency);
 }
 
-struct ExpectedHeaderInfo {
-  std::unordered_set<std::string> values;
-  bool allow_value_mismatch = false;
-  bool found_in_actual_headers = false;
-};
-
-std::unordered_map<std::string, ExpectedHeaderInfo> GetExpectedHeaderInfo() {
-  std::unordered_map<std::string, ExpectedHeaderInfo> expected_headers;
-  expected_headers.emplace(
-      "accept-ch",
-      ExpectedHeaderInfo(
-          {"Sec-CH-Prefers-Color-Scheme", "Sec-CH-UA-Form-Factors",
-           "Sec-CH-UA-Platform", "Sec-CH-UA-Platform-Version", "Sec-CH-UA-Arch",
-           "Sec-CH-UA-Model", "Sec-CH-UA-Bitness",
-           "Sec-CH-UA-Full-Version-List", "Sec-CH-UA-WoW64"},
-          true));
-  expected_headers.emplace(
-      "alt-svc",
-      ExpectedHeaderInfo({"h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"},
-                         false));
-  expected_headers.emplace("cache-control",
-                           ExpectedHeaderInfo({"private, max-age=0"}, false));
-  expected_headers.emplace("content-encoding",
-                           ExpectedHeaderInfo({"br"}, false));
-  // CSP value will be checked via
-  // `CheckContentSecurityPolicyHeaderConsistency()`.
-  expected_headers.emplace("content-security-policy",
-                           ExpectedHeaderInfo({}, true));
-  expected_headers.emplace(
-      "content-type", ExpectedHeaderInfo({"text/html; charset=UTF-8"}, false));
-  expected_headers.emplace("expires", ExpectedHeaderInfo({"-1"}, false));
-  expected_headers.emplace("permissions-policy",
-                           ExpectedHeaderInfo({"unload=()"}, false));
-  expected_headers.emplace("server", ExpectedHeaderInfo({"gws"}, false));
-  // We apply `max-age=31536000` for all cases when the navigation commit is
-  // started with the synthetic response.
-  expected_headers.emplace("strict-transport-security",
-                           ExpectedHeaderInfo({"max-age=31536000"}, true));
-  expected_headers.emplace("x-frame-options",
-                           ExpectedHeaderInfo({"SAMEORIGIN"}, false));
-  expected_headers.emplace("x-xss-protection",
-                           ExpectedHeaderInfo({"0"}, false));
-// At the OnCommit() phase, headers in `navigation_handle->GetResponseHeaders()`
-// don't have "set-cookie" headers, so it's excluded from the expected header
-// list.
-
-// TODO(crbug.com/376572257): Better platform detection aligning with GWS
-// response.
-#if BUILDFLAG(IS_ANDROID)
-#else
-  expected_headers.emplace(
-      "cross-origin-opener-policy",
-      ExpectedHeaderInfo({"same-origin-allow-popups; report-to=\"gws\""},
-                         false));
-  expected_headers.emplace(
-      "report-to",
-      ExpectedHeaderInfo(
-          {"{\"group\":\"gws\",\"max_age\":2592000,\"endpoints\":[{\"url\":"
-           "\"https://csp.withgoogle.com/csp/report-to/gws/cdt1\"}]}"},
-          false));
-#endif  // BUDILDFLAG(IS_ANDROID)
-
-  return expected_headers;
-}
-
-// Headers that are not handled by the browser, or not used at all for the
-// navigation commit.
-std::unordered_set<std::string> GetIgnorableHeaderInfo() {
-  std::unordered_set<std::string> ignorable_headers;
-  ignorable_headers.emplace("date");
-  ignorable_headers.emplace("p3p");
-  // TODO(crbug.com/379764811): Consider moving this header to <meta> HTML tag.
-  // Even though the impact is very limited, the existence of this header will
-  // change the behavior.
-  ignorable_headers.emplace("X-DNS-Prefetch-Control");
-
-  return ignorable_headers;
-}
-
-// Check the Content-Security-Policy header is expected, except for the `nonce`.
-bool CheckContentSecurityPolicyHeaderConsistency(
-    const std::string header_value) {
-  const std::string first_half =
-      "object-src 'none';base-uri 'self';script-src 'nonce-";
-  const std::string second_half =
-      "' 'strict-dynamic' 'report-sample' 'unsafe-eval' 'unsafe-inline' https: "
-      "http:;report-uri https://csp.withgoogle.com/csp/gws/";
-  if (header_value.find(first_half) == std::string::npos) {
-    return false;
+void RecordHttpStatusCode(int http_status_code,
+                          const GURL& url,
+                          bool is_incognito) {
+  std::string suffix;
+  if (page_load_metrics::IsGoogleSearchPrewarmUrl(url)) {
+    suffix = internal::kHistogramGWSHttpStatusCodePrewarm;
+  } else if (page_load_metrics::IsGoogleSearchResultUrl(url)) {
+    suffix = internal::kHistogramGWSHttpStatusCodeNonPrewarm;
   }
-  if (header_value.find(second_half) == std::string::npos) {
-    return false;
+  if (suffix.empty()) {
+    return;
   }
-  return true;
+  base::UmaHistogramSparse(
+      base::StrCat({internal::kHistogramGWSHttpStatusCode, suffix}),
+      http_status_code);
+
+  if (is_incognito) {
+    base::UmaHistogramBoolean(
+        base::StrCat({internal::kHistogramGWSHttpStatusCode, suffix,
+                      internal::kHistogramIncognitoSuffix}),
+        http_status_code);
+  }
 }
 
-using ArrayItemKey = crash_reporter::CrashKeyString<256>;
-ArrayItemKey g_header_not_expected_keys_for_header_name[] = {
-    {"GWSHeaderNotExpected-Header-1", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotExpected-Header-2", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotExpected-Header-3", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotExpected-Header-4", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotExpected-Header-5", ArrayItemKey::Tag::kArray},
-};
-ArrayItemKey g_header_not_expected_keys_for_value[] = {
-    {"GWSHeaderNotExpected-Value-1", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotExpected-Value-2", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotExpected-Value-3", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotExpected-Value-4", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotExpected-Value-5", ArrayItemKey::Tag::kArray},
-};
-ArrayItemKey g_header_value_mismatched_keys_for_header_name[] = {
-    {"GWSHeaderValueMismatched-Header-1", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderValueMismatched-Header-2", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderValueMismatched-Header-3", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderValueMismatched-Header-4", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderValueMismatched-Header-5", ArrayItemKey::Tag::kArray},
-};
-ArrayItemKey g_header_value_mismatched_keys_for_value[] = {
-    {"GWSHeaderValueMismatched-Value-1", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderValueMismatched-Value-2", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderValueMismatched-Value-3", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderValueMismatched-Value-4", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderValueMismatched-Value-5", ArrayItemKey::Tag::kArray},
-};
-ArrayItemKey g_header_not_exist_keys_for_header_name[] = {
-    {"GWSHeaderNotActuallyExist-Header-1", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotActuallyExist-Header-2", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotActuallyExist-Header-3", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotActuallyExist-Header-4", ArrayItemKey::Tag::kArray},
-    {"GWSHeaderNotActuallyExist-Header-5", ArrayItemKey::Tag::kArray},
-};
-
-struct HeaderInfo {
-  std::string header_name;
-  std::string value;
-};
-
-using ReportedHeaders = std::vector<HeaderInfo>;
-
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-//
-// LINT.IfChange(HeaderMismatchType)
-enum class HeaderMismatchType {
-  kHeaderNotExpected = 1 << 0,
-  kValueMismatched = 1 << 1,
-  kHeaderNotActuallyExist = 1 << 2,
-  kMaxValue = kHeaderNotActuallyExist,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/page/enums.xml:HeaderMismatchType)
-
-void SetHeaderCrashKeys(const ReportedHeaders& reported_headers,
-                        HeaderMismatchType mismatch_type) {
-  auto it = reported_headers.begin();
-
-#define SetCrashKeyForUnexpectedHeader(headers, keys, is_header_name) \
-  it = headers.begin();                                               \
-  for (ArrayItemKey & key : keys) {                                   \
-    if (it == headers.end()) {                                        \
-      key.Clear();                                                    \
-    } else {                                                          \
-      key.Set(is_header_name ? it->header_name : it->value);          \
-      ++it;                                                           \
-    }                                                                 \
-  }
-
-  switch (mismatch_type) {
-    case HeaderMismatchType::kHeaderNotExpected:
-      SetCrashKeyForUnexpectedHeader(reported_headers,
-                                     g_header_not_expected_keys_for_header_name,
-                                     /*is_header_name=*/true);
-      SetCrashKeyForUnexpectedHeader(reported_headers,
-                                     g_header_not_expected_keys_for_value,
-                                     /*is_header_name=*/false);
-      break;
-    case HeaderMismatchType::kValueMismatched:
-      SetCrashKeyForUnexpectedHeader(
-          reported_headers, g_header_value_mismatched_keys_for_header_name,
-          /*is_header_name=*/true);
-      SetCrashKeyForUnexpectedHeader(reported_headers,
-                                     g_header_value_mismatched_keys_for_value,
-                                     /*is_header_name=*/false);
-      break;
-    case HeaderMismatchType::kHeaderNotActuallyExist:
-      SetCrashKeyForUnexpectedHeader(reported_headers,
-                                     g_header_not_exist_keys_for_header_name,
-                                     /*is_header_name=*/true);
-      break;
-  }
-#undef SetCrashKeyForUnexpectedHeader
-}
 }  // namespace
 
 GWSPageLoadMetricsObserver::GWSPageLoadMetricsObserver() {
@@ -395,6 +374,8 @@ GWSPageLoadMetricsObserver::GWSPageLoadMetricsObserver() {
   is_first_navigation_ = is_first_navigation;
   is_first_navigation = false;
 }
+
+GWSPageLoadMetricsObserver::~GWSPageLoadMetricsObserver() = default;
 
 page_load_metrics::PageLoadMetricsObserver::ObservePolicy
 GWSPageLoadMetricsObserver::OnStart(
@@ -423,6 +404,24 @@ GWSPageLoadMetricsObserver::OnStart(
     source_type_ = GetBackgroundedState(source_type_);
   }
 
+  is_traverse_navigation_ = navigation_handle->IsHistory();
+  is_restore_navigation_ =
+      navigation_handle->GetRestoreType() == content::RestoreType::kRestored;
+
+  was_started_from_context_menu_ =
+      navigation_handle->WasStartedFromContextMenu();
+
+  return CONTINUE_OBSERVING;
+}
+
+page_load_metrics::PageLoadMetricsObserver::ObservePolicy
+GWSPageLoadMetricsObserver::OnRedirect(
+    content::NavigationHandle* navigation_handle) {
+  if (auto* response_headers = navigation_handle->GetResponseHeaders()) {
+    RecordHttpStatusCode(response_headers->response_code(),
+                         navigation_handle->GetURL(), IsIncognitoProfile());
+  }
+
   return CONTINUE_OBSERVING;
 }
 
@@ -431,52 +430,71 @@ GWSPageLoadMetricsObserver::OnCommit(
     content::NavigationHandle* navigation_handle) {
   const bool is_gws_url =
       page_load_metrics::IsGoogleSearchResultUrl(navigation_handle->GetURL());
-  if (is_first_navigation_) {
+  if (!is_prerendered_ && is_first_navigation_) {
     base::UmaHistogramBoolean(internal::kHistogramGWSIsFirstNavigationForGWS,
                               is_gws_url);
   }
-  if (const PolicyBlocklistMetrics* const metrics =
-          PolicyBlocklistMetrics::Get(*navigation_handle)) {
-    is_safesites_filter_enabled_ = true;
-    base::UmaHistogramCounts100(
-        "Navigation.Throttles.PolicyBlocklist.RedirectCount."
-        "SafeSitesFilterEnabled",
-        metrics->redirect_count);
-    base::UmaHistogramTimes(
-        "Navigation.Throttles.PolicyBlocklist.RequestToResponseTime2."
-        "SafeSitesFilterEnabled",
-        metrics->request_to_response_time);
-    if (metrics->cache_hit.has_value()) {
-      base::UmaHistogramBoolean(
-          "Navigation.Throttles.PolicyBlocklist.CacheHit."
-          "SafeSitesFilterEnabled",
-          *metrics->cache_hit);
-    }
-    if (is_gws_url) {
-      base::UmaHistogramCounts100(
-          "Navigation.Throttles.PolicyBlocklist.RedirectCount.GoogleSearch."
-          "SafeSitesFilterEnabled",
-          metrics->redirect_count);
-      base::UmaHistogramTimes(
-          "Navigation.Throttles.PolicyBlocklist.RequestToResponseTime2."
-          "GoogleSearch.SafeSitesFilterEnabled",
-          metrics->request_to_response_time);
-      if (metrics->cache_hit.has_value()) {
-        base::UmaHistogramBoolean(
-            "Navigation.Throttles.PolicyBlocklist.CacheHit.GoogleSearch."
-            "SafeSitesFilterEnabled",
-            *metrics->cache_hit);
-      }
-    }
+
+  // If the navigation has a prewarm user data, we add it to the
+  // RenderProcessHost so that we can track whether the prewarm existed
+  // in the process on subsequent navigations.
+  auto* prewarm_data =
+      page_load_metrics::PrerenderPrewarmNavigationData::Get(navigation_handle);
+  if (prewarm_data && prewarm_data->prewarm_committed()) {
+    page_load_metrics::PrerenderPrewarmNavigationData::GetOrCreate(
+        GetDelegate().GetWebContents()->GetPrimaryMainFrame()->GetProcess(),
+        prewarm_data->prewarm_committed());
+  }
+  if (auto* response_headers = navigation_handle->GetResponseHeaders()) {
+    RecordHttpStatusCode(response_headers->response_code(),
+                         navigation_handle->GetURL(), IsIncognitoProfile());
   }
   if (!is_gws_url) {
     return STOP_OBSERVING;
   }
-
   navigation_handle_timing_ = navigation_handle->GetNavigationHandleTiming();
   was_cached_ = navigation_handle->WasResponseCached();
-  RecordPreCommitHistograms();
-  MaybeRecordUnexpectedHeaders(navigation_handle->GetResponseHeaders());
+  network_accessed_ = navigation_handle->NetworkAccessed();
+  http_connection_info_ =
+      net::HttpConnectionInfoToCoarse(navigation_handle->GetConnectionInfo());
+  if (!is_prerendered_) {
+    RecordPreCommitHistograms();
+  }
+
+  auto render_process_assignment = GetDelegate()
+                                       .GetWebContents()
+                                       ->GetPrimaryMainFrame()
+                                       ->GetSiteInstance()
+                                       ->GetLastProcessAssignmentOutcome();
+  const auto* suffix = navigation_handle->IsRendererInitiated()
+                           ? internal::kHistogramRendererInitiatedSuffix
+                           : internal::kHistogramBrowserInitiatedSuffix;
+  // We determine the impact of the Prewarm-Prerender optimization.
+  if (auto* navigation_data =
+          page_load_metrics::PrerenderPrewarmNavigationData::Get(
+              GetDelegate()
+                  .GetWebContents()
+                  ->GetPrimaryMainFrame()
+                  ->GetProcess())) {
+    base::UmaHistogramEnumeration(
+        base::StrCat(
+            {internal::kHistogramPrerenderPrewarmNavigationStatus, suffix}),
+        navigation_data->GetNavigationStatus(
+            render_process_assignment ==
+            content::SiteInstanceProcessAssignment::REUSED_EXISTING_PROCESS));
+  }
+
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {internal::kHistogramGWSHadPriorPrewarmCommitStatus, suffix}),
+      page_load_metrics::PrerenderPrewarmNavigationData::
+          GetPriorPrewarmCommitStatus(GetDelegate()
+                                          .GetWebContents()
+                                          ->GetPrimaryMainFrame()
+                                          ->GetProcess()));
+  base::UmaHistogramEnumeration(
+      base::StrCat({internal::kHistogramSiteInstanceProcessAssignment, suffix}),
+      render_process_assignment);
 
   return CONTINUE_OBSERVING;
 }
@@ -485,8 +503,42 @@ page_load_metrics::PageLoadMetricsObserver::ObservePolicy
 GWSPageLoadMetricsObserver::OnPrerenderStart(
     content::NavigationHandle* navigation_handle,
     const GURL& currently_committed_url) {
-  // TODO(crbug.com/40222513): Handle Prerendering cases.
-  return STOP_OBSERVING;
+  is_prerendered_ = true;
+  // TODO(crbug.com/40222513): Currently, we do not record most metrics for
+  // prerendered pages. Consider and enable metrics for prerender as well.
+  return CONTINUE_OBSERVING;
+}
+
+void GWSPageLoadMetricsObserver::DidActivatePrerenderedPage(
+    content::NavigationHandle* navigation_handle) {
+  CHECK(is_prerendered_);
+  // We record the prerender host reuse status.
+  base::UmaHistogramBoolean(internal::kHistogramPrerenderHostReused,
+                            navigation_handle->IsPrerenderHostReused());
+  if (IsIncognitoProfile()) {
+    auto histogram_name = base::StrCat({internal::kHistogramPrerenderHostReused,
+                                        internal::kHistogramIncognitoSuffix});
+    base::UmaHistogramBoolean(histogram_name,
+                              navigation_handle->IsPrerenderHostReused());
+  }
+
+  // |navigation_handle| here is for the activation navigation, while
+  // |GetDelegate().GetNavigationStart()| is the start time of initial prerender
+  // navigation.
+  auto navigation_to_activation_time =
+      navigation_handle->NavigationStart() - GetDelegate().GetNavigationStart();
+  base::UmaHistogramCustomTimes(
+      internal::kHistogramGWSPrerenderNavigationToActivation,
+      navigation_to_activation_time, base::Milliseconds(10), base::Minutes(10),
+      100);
+  if (IsIncognitoProfile()) {
+    auto histogram_name =
+        base::StrCat({internal::kHistogramGWSPrerenderNavigationToActivation,
+                      internal::kHistogramIncognitoSuffix});
+    base::UmaHistogramCustomTimes(histogram_name, navigation_to_activation_time,
+                                  base::Milliseconds(10), base::Minutes(10),
+                                  100);
+  }
 }
 
 page_load_metrics::PageLoadMetricsObserver::ObservePolicy
@@ -501,14 +553,89 @@ GWSPageLoadMetricsObserver::OnFencedFramesStart(
 
 void GWSPageLoadMetricsObserver::OnFirstContentfulPaintInPage(
     const page_load_metrics::mojom::PageLoadTiming& timing) {
+  if (WasActivatedInForegroundOptionalEventInForeground(
+          timing.paint_timing->first_paint, GetDelegate())) {
+    CHECK(is_prerendered_);
+    base::TimeDelta activation_to_fcp =
+        page_load_metrics::CorrectEventAsNavigationOrActivationOrigined(
+            GetDelegate(), timing.paint_timing->first_contentful_paint.value());
+    PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSActivationToFirstContentfulPaint,
+                        activation_to_fcp);
+    if (IsIncognitoProfile()) {
+      auto histogram_name =
+          base::StrCat({internal::kHistogramGWSActivationToFirstContentfulPaint,
+                        internal::kHistogramIncognitoSuffix});
+      PAGE_LOAD_HISTOGRAM(histogram_name, activation_to_fcp);
+    }
+    return;
+  }
+
   if (!page_load_metrics::WasStartedInForegroundOptionalEventInForeground(
           timing.paint_timing->first_contentful_paint, GetDelegate())) {
     return;
   }
+  CHECK(!is_prerendered_);
+  if (page_load_metrics::IsServiceWorkerControlled(GetDelegate())) {
+    PAGE_LOAD_HISTOGRAM(
+        internal::kHistogramServiceWorkerFirstContentfulPaintSearch,
+        timing.paint_timing->first_contentful_paint.value());
+    PAGE_LOAD_HISTOGRAM(
+        internal::kHistogramServiceWorkerParseStartToFirstContentfulPaintSearch,
+        timing.paint_timing->first_contentful_paint.value() -
+            timing.parse_timing->parse_start.value());
+  } else {
+    PAGE_LOAD_HISTOGRAM(
+        internal::kHistogramNoServiceWorkerFirstContentfulPaintSearch,
+        timing.paint_timing->first_contentful_paint.value());
+    PAGE_LOAD_HISTOGRAM(
+        internal::
+            kHistogramNoServiceWorkerParseStartToFirstContentfulPaintSearch,
+        timing.paint_timing->first_contentful_paint.value() -
+            timing.parse_timing->parse_start.value());
+  }
+  PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSFirstContentfulPaint,
+                      timing.paint_timing->first_contentful_paint.value());
+  if (is_header_from_synthetic_response_) {
+    PAGE_LOAD_HISTOGRAM(
+        base::StrCat({internal::kHistogramGWSFirstContentfulPaint,
+                      internal::kHistogramSyntheticResponseSuffix}),
+        timing.paint_timing->first_contentful_paint.value());
+  }
+}
 
-  RecordPageLoadHistogramWithVariants(
-      is_safesites_filter_enabled_, internal::kHistogramGWSFirstContentfulPaint,
-      timing.paint_timing->first_contentful_paint.value());
+void GWSPageLoadMetricsObserver::OnDomContentLoadedEventStart(
+    const page_load_metrics::mojom::PageLoadTiming& timing) {
+  if (!page_load_metrics::WasStartedInForegroundOptionalEventInForeground(
+          timing.document_timing->dom_content_loaded_event_start,
+          GetDelegate())) {
+    return;
+  }
+
+  if (page_load_metrics::IsServiceWorkerControlled(GetDelegate())) {
+    PAGE_LOAD_HISTOGRAM(
+        internal::kHistogramServiceWorkerDomContentLoadedSearch,
+        timing.document_timing->dom_content_loaded_event_start.value());
+  } else {
+    PAGE_LOAD_HISTOGRAM(
+        internal::kHistogramNoServiceWorkerDomContentLoadedSearch,
+        timing.document_timing->dom_content_loaded_event_start.value());
+  }
+}
+
+void GWSPageLoadMetricsObserver::OnLoadEventStart(
+    const page_load_metrics::mojom::PageLoadTiming& timing) {
+  if (!page_load_metrics::WasStartedInForegroundOptionalEventInForeground(
+          timing.document_timing->load_event_start, GetDelegate())) {
+    return;
+  }
+
+  if (page_load_metrics::IsServiceWorkerControlled(GetDelegate())) {
+    PAGE_LOAD_HISTOGRAM(internal::kHistogramServiceWorkerLoadSearch,
+                        timing.document_timing->load_event_start.value());
+  } else {
+    PAGE_LOAD_HISTOGRAM(internal::kHistogramNoServiceWorkerLoadSearch,
+                        timing.document_timing->load_event_start.value());
+  }
 }
 
 void GWSPageLoadMetricsObserver::OnParseStart(
@@ -517,8 +644,21 @@ void GWSPageLoadMetricsObserver::OnParseStart(
           timing.parse_timing->parse_start, GetDelegate())) {
     return;
   }
+  CHECK(!is_prerendered_);
   PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSParseStart,
                       timing.parse_timing->parse_start.value());
+  if (page_load_metrics::IsServiceWorkerControlled(GetDelegate())) {
+    PAGE_LOAD_HISTOGRAM(internal::kHistogramServiceWorkerParseStartSearch,
+                        timing.parse_timing->parse_start.value());
+  }
+  if (page_load_metrics::IsServiceWorkerSyntheticResponseEnabled(
+          GetDelegate())) {
+    is_header_from_synthetic_response_ = true;
+    PAGE_LOAD_HISTOGRAM(
+        base::StrCat({internal::kHistogramGWSParseStart,
+                      internal::kHistogramSyntheticResponseSuffix}),
+        timing.parse_timing->parse_start.value());
+  }
 }
 
 void GWSPageLoadMetricsObserver::OnConnectStart(
@@ -527,6 +667,7 @@ void GWSPageLoadMetricsObserver::OnConnectStart(
           timing.connect_start, GetDelegate())) {
     return;
   }
+  CHECK(!is_prerendered_);
   PAGE_LOAD_HISTOGRAM(AddHistogramSuffix(internal::kHistogramGWSConnectStart),
                       timing.connect_start.value());
 }
@@ -537,6 +678,7 @@ void GWSPageLoadMetricsObserver::OnDomainLookupStart(
           timing.domain_lookup_timing->domain_lookup_start, GetDelegate())) {
     return;
   }
+  CHECK(!is_prerendered_);
   PAGE_LOAD_HISTOGRAM(
       AddHistogramSuffix(internal::kHistogramGWSDomainLookupStart),
       timing.domain_lookup_timing->domain_lookup_start.value());
@@ -548,6 +690,7 @@ void GWSPageLoadMetricsObserver::OnDomainLookupEnd(
           timing.domain_lookup_timing->domain_lookup_end, GetDelegate())) {
     return;
   }
+  CHECK(!is_prerendered_);
   PAGE_LOAD_HISTOGRAM(
       AddHistogramSuffix(internal::kHistogramGWSDomainLookupEnd),
       timing.domain_lookup_timing->domain_lookup_end.value());
@@ -555,10 +698,12 @@ void GWSPageLoadMetricsObserver::OnDomainLookupEnd(
 
 void GWSPageLoadMetricsObserver::OnComplete(
     const page_load_metrics::mojom::PageLoadTiming& timing) {
-  const base::TimeTicks navigation_start = GetDelegate().GetNavigationStart();
-  if (!navigation_start.is_null()) {
-    PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSNavigationStartToOnComplete,
-                        base::TimeTicks::Now() - navigation_start);
+  if (!is_prerendered_) {
+    const base::TimeTicks navigation_start = GetDelegate().GetNavigationStart();
+    if (!navigation_start.is_null()) {
+      PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSNavigationStartToOnComplete,
+                          base::TimeTicks::Now() - navigation_start);
+    }
   }
   LogMetricsOnComplete();
 }
@@ -566,38 +711,92 @@ void GWSPageLoadMetricsObserver::OnComplete(
 void GWSPageLoadMetricsObserver::OnCustomUserTimingMarkObserved(
     const std::vector<page_load_metrics::mojom::CustomUserTimingMarkPtr>&
         timings) {
+  auto record_histogram = [this](const std::string& histogram_name,
+                                 const base::TimeDelta& timing) {
+    auto histogram_with_suffix = base::StrCat(
+        {histogram_name,
+         is_prerendered_ ? internal::kHistogramPrerenderSuffix
+                         : internal::kHistogramNonPrerenderSuffix,
+         IsIncognitoProfile() ? internal::kHistogramIncognitoSuffix : "",
+         is_header_from_synthetic_response_
+             ? internal::kHistogramSyntheticResponseSuffix
+             : ""});
+    PAGE_LOAD_HISTOGRAM(histogram_name, timing);
+    PAGE_LOAD_HISTOGRAM(histogram_with_suffix, timing);
+  };
+
   for (const auto& mark : timings) {
-    if (mark->mark_name == internal::kGwsAFTStartMarkName) {
-      RecordPageLoadHistogramWithVariants(is_safesites_filter_enabled_,
-                                          internal::kHistogramGWSAFTStart,
-                                          mark->start_time);
-      aft_start_time_ = mark->start_time;
-    } else if (mark->mark_name == internal::kGwsAFTEndMarkName) {
-      RecordPageLoadHistogramWithVariants(is_safesites_filter_enabled_,
-                                          internal::kHistogramGWSAFTEnd,
-                                          mark->start_time);
-      aft_end_time_ = mark->start_time;
-    } else if (mark->mark_name == internal::kGwsHeaderChunkStartMarkName) {
-      RecordPageLoadHistogramWithVariants(
-          is_safesites_filter_enabled_, internal::kHistogramGWSHeaderChunkStart,
-          mark->start_time);
-      header_chunk_start_time_ = mark->start_time;
-    } else if (mark->mark_name == internal::kGwsHeaderChunkEndMarkName) {
-      RecordPageLoadHistogramWithVariants(is_safesites_filter_enabled_,
-                                          internal::kHistogramGWSHeaderChunkEnd,
-                                          mark->start_time);
-      header_chunk_end_time_ = mark->start_time;
-    } else if (mark->mark_name == internal::kGwsBodyChunkStartMarkName) {
-      RecordPageLoadHistogramWithVariants(is_safesites_filter_enabled_,
-                                          internal::kHistogramGWSBodyChunkStart,
-                                          mark->start_time);
-      body_chunk_start_time_ = mark->start_time;
-    } else if (mark->mark_name == internal::kGwsBodyChunkEndMarkName) {
-      RecordPageLoadHistogramWithVariants(is_safesites_filter_enabled_,
-                                          internal::kHistogramGWSBodyChunkEnd,
-                                          mark->start_time);
+    // TODO(crbug.com/436345871): Update the logic to align with the server
+    // behavior.
+    const auto mark_timing_info = GetMarkNameToTimingInfo(mark->mark_name);
+    if (mark_timing_info.has_value()) {
+      record_histogram(mark_timing_info->histogram_name,
+                       AdjustPerformanceMarkTiming(mark));
+      if (mark_timing_info->timing_member) {
+        this->*(*mark_timing_info->timing_member) = mark->start_time;
+      }
     }
   }
+}
+
+std::optional<GWSPageLoadMetricsObserver::PerformanceMarkTimingHistogramInfo>
+GWSPageLoadMetricsObserver::GetMarkNameToTimingInfo(
+    std::string_view mark_name) const {
+  static const base::NoDestructor<
+      base::flat_map<std::string_view, PerformanceMarkTimingHistogramInfo>>
+      mark_timing_info({
+          {internal::kGwsAFTStartMarkName,
+           {internal::kHistogramGWSAFTStart,
+            &GWSPageLoadMetricsObserver::aft_start_time_}},
+          {internal::kGwsAFTEndMarkName,
+           {internal::kHistogramGWSAFTEnd,
+            &GWSPageLoadMetricsObserver::aft_end_time_}},
+          {internal::kGwsHeadChunkStartMarkName,
+           {internal::kHistogramGWSHeadChunkStart,
+            &GWSPageLoadMetricsObserver::head_chunk_start_time_}},
+          {internal::kGwsHeadChunkEndMarkName,
+           {internal::kHistogramGWSHeadChunkEnd,
+            &GWSPageLoadMetricsObserver::head_chunk_end_time_}},
+          {internal::kGwsBodyChunkStartMarkName,
+           {internal::kHistogramGWSBodyChunkStart,
+            &GWSPageLoadMetricsObserver::body_chunk_start_time_}},
+          {internal::kGwsBodyChunkEndMarkName,
+           {internal::kHistogramGWSBodyChunkEnd, std::nullopt}},
+          {internal::kGwsSGLMarkName,
+           {internal::kHistogramGWSSGL,
+            &GWSPageLoadMetricsObserver::sgl_time_}},
+          {internal::kGwsAIOAsyncStartMarkName,
+           {internal::kHistogramAIOAsyncStart,
+            &GWSPageLoadMetricsObserver::aio_async_start_time_}},
+          {internal::kGwsAIOInitialContentTimeMarkName,
+           {internal::kHistogramAIOInitialContentTime,
+            &GWSPageLoadMetricsObserver::aio_initial_content_time_}},
+          {internal::kGwsAIOViewportEndTimeMarkName,
+           {internal::kHistogramAIOViewportEndTime,
+            &GWSPageLoadMetricsObserver::aio_viewport_end_time_}},
+      });
+  auto it = mark_timing_info->find(mark_name);
+  if (it != mark_timing_info->end()) {
+    return it->second;
+  }
+  return std::nullopt;
+}
+
+base::TimeDelta GWSPageLoadMetricsObserver::AdjustPerformanceMarkTiming(
+    const page_load_metrics::mojom::CustomUserTimingMarkPtr& mark) {
+  if (mark->mark_name == internal::kGwsSGLMarkName) {
+    // Because this is a performance mark for previous navigation, we should
+    // not correct the timing for prerender activation, or else we would get
+    // inconsistent timing.
+    // So, we use `mark->start_time` directly here.
+    return mark->start_time;
+  }
+  // TODO(crbug.com/436345871): Update the logic to align with the server
+  // behavior.
+  return is_prerendered_
+             ? page_load_metrics::CorrectEventAsNavigationOrActivationOrigined(
+                   GetDelegate(), mark->start_time)
+             : mark->start_time;
 }
 
 page_load_metrics::PageLoadMetricsObserver::ObservePolicy
@@ -608,28 +807,102 @@ GWSPageLoadMetricsObserver::FlushMetricsOnAppEnterBackground(
 }
 
 void GWSPageLoadMetricsObserver::LogMetricsOnComplete() {
+  RecordGWSSessionStateHistograms();
+  RecordAIOHistograms();
+
   const page_load_metrics::ContentfulPaintTimingInfo&
       all_frames_largest_contentful_paint =
           GetDelegate()
               .GetLargestContentfulPaintHandler()
               .MergeMainFrameAndSubframes();
-  if (!all_frames_largest_contentful_paint.ContainsValidTime() ||
-      !WasStartedInForegroundOptionalEventInForeground(
+  if (!all_frames_largest_contentful_paint.ContainsValidTime()) {
+    return;
+  }
+
+  if (WasActivatedInForegroundOptionalEventInForeground(
+          all_frames_largest_contentful_paint.Time(), GetDelegate())) {
+    CHECK(is_prerendered_);
+    base::TimeDelta activation_to_lcp =
+        page_load_metrics::CorrectEventAsNavigationOrActivationOrigined(
+            GetDelegate(), all_frames_largest_contentful_paint.Time().value());
+    PAGE_LOAD_HISTOGRAM(
+        internal::kHistogramGWSActivationToLargestContentfulPaint,
+        activation_to_lcp);
+
+    if (IsIncognitoProfile()) {
+      PAGE_LOAD_HISTOGRAM(
+          base::StrCat(
+              {internal::kHistogramGWSActivationToLargestContentfulPaint,
+               internal::kHistogramIncognitoSuffix}),
+          activation_to_lcp);
+    }
+    return;
+  }
+
+  if (aft_end_time_.has_value()) {
+    // There are multiple patterns to record the prenavigation latency events:
+    // - For non prerendering cases: If we have prenavigation latency, we should
+    // add them to the AFT performance mark to get the total latency.
+    // - For prerendering cases:
+    //   - If the activation happens during this navigation, we should update
+    //     the base time to start from the activation time. This means that any
+    //     prenavigation event that happens before activation should be ignored
+    //     and be set to 0.
+    //   - If the activation happens before this navigation, the
+    //     current navigation would start as a normal (non-prerendered
+    //     navigation), since it should not start from `OnPrerenderStart`, and
+    //     start from `OnStart`. Hence, we would not need to correct the base
+    //     time, and the prenavigation latency should be recorded as it is to
+    //     be consistent with what is recorded in the server side.
+    auto base_time = aft_end_time_.value();
+    std::optional<base::TimeDelta> prenavigation_time = sgl_time_;
+    if (is_prerendered_) {
+      // If we are in prerendering, we need to correct the AFTEnd to start from
+      // the activation timing.
+      base_time =
+          page_load_metrics::CorrectEventAsNavigationOrActivationOrigined(
+              GetDelegate(), aft_end_time_.value());
+      prenavigation_time = std::nullopt;
+    }
+
+    // We record pre navigation time here as well.
+    const auto aft_end_with_prenavigation_latency =
+        base_time + prenavigation_time.value_or(base::TimeDelta());
+    PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSAFTEndWithPreNavigationLatency,
+                        aft_end_with_prenavigation_latency);
+    if (is_traverse_navigation_) {
+      ReportMetricForTraverseNavigation(
+          is_restore_navigation_,
+          internal::kHistogramGWSAFTEndWithPreNavigationLatency,
+          aft_end_with_prenavigation_latency);
+    }
+  }
+
+  if (!WasStartedInForegroundOptionalEventInForeground(
           all_frames_largest_contentful_paint.Time(), GetDelegate())) {
     return;
   }
+
+  CHECK(!is_prerendered_);
   RecordNavigationTimingHistograms();
-  RecordPageLoadHistogramWithVariants(
-      is_safesites_filter_enabled_,
-      internal::kHistogramGWSLargestContentfulPaint,
-      all_frames_largest_contentful_paint.Time().value());
-  RecordFineGrainedPageLoadHistogramWithVariants(
-      is_safesites_filter_enabled_,
-      internal::kFineGrainedHistogramGWSLargestContentfulPaint,
-      all_frames_largest_contentful_paint.Time().value());
+  PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSLargestContentfulPaint,
+                      all_frames_largest_contentful_paint.Time().value());
+  if (is_traverse_navigation_) {
+    ReportMetricForTraverseNavigation(
+        is_restore_navigation_, internal::kHistogramGWSLargestContentfulPaint,
+        all_frames_largest_contentful_paint.Time().value());
+  }
+  if (was_started_from_context_menu_) {
+    auto context_menu_histogram_name =
+        base::StrCat({internal::kHistogramGWSLargestContentfulPaint,
+                      internal::kStartedFromContextMenu});
+    PAGE_LOAD_HISTOGRAM(context_menu_histogram_name,
+                        all_frames_largest_contentful_paint.Time().value());
+  }
 }
 
 void GWSPageLoadMetricsObserver::RecordNavigationTimingHistograms() {
+  CHECK(!is_prerendered_);
   const base::TimeTicks navigation_start_time =
       GetDelegate().GetNavigationStart();
   const content::NavigationHandleTiming& timing = navigation_handle_timing_;
@@ -655,6 +928,12 @@ void GWSPageLoadMetricsObserver::RecordNavigationTimingHistograms() {
       internal::kHistogramGWSNavigationStartToFirstResponseStart,
       timing.first_response_start_time - navigation_start_time);
   PAGE_LOAD_HISTOGRAM(
+      internal::kHistogramGWSFirstRequestStartToFirstResponseStart,
+      timing.first_response_start_time - timing.first_request_start_time);
+  PAGE_LOAD_HISTOGRAM(
+      internal::kHistogramGWSFirstRequestStartToFinalResponseStart,
+      timing.final_response_start_time - timing.first_request_start_time);
+  PAGE_LOAD_HISTOGRAM(
       internal::kHistogramGWSNavigationStartToFirstLoaderCallback,
       timing.first_loader_callback_time - navigation_start_time);
   PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSNavigationStartToFinalRequestStart,
@@ -663,78 +942,138 @@ void GWSPageLoadMetricsObserver::RecordNavigationTimingHistograms() {
       internal::kHistogramGWSNavigationStartToFinalResponseStart,
       timing.final_response_start_time - navigation_start_time);
   PAGE_LOAD_HISTOGRAM(
+      internal::kHistogramGWSFinalRequestStartToFinalResponseStart,
+      timing.final_response_start_time - timing.final_request_start_time);
+  PAGE_LOAD_HISTOGRAM(
       internal::kHistogramGWSNavigationStartToFinalLoaderCallback,
       timing.final_loader_callback_time - navigation_start_time);
 
-  PAGE_LOAD_SHORT_HISTOGRAM(
+  // To avoid affecting other metrics, check `first_fetch_start_time`
+  // separately.
+  if (timing.first_fetch_start_time.has_value()) {
+    PAGE_LOAD_SHORT_HISTOGRAM(
+        internal::kHistogramGWSFirstFetchStartToFirstRequestStart,
+        timing.first_request_start_time - *timing.first_fetch_start_time);
+    PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSNavigationStartToFirstFetchStart,
+                        *timing.first_fetch_start_time - navigation_start_time);
+  }
+
+  auto protocol = GetProtocolSuffix(http_connection_info_);
+  auto record_histogram_with_suffix =
+      [&protocol](const std::string& histogram_name, base::TimeDelta timing) {
+        auto histogram_with_suffix = base::StrCat({histogram_name, protocol});
+        PAGE_LOAD_SHORT_HISTOGRAM(histogram_name, timing);
+        PAGE_LOAD_SHORT_HISTOGRAM(histogram_with_suffix, timing);
+      };
+
+  record_histogram_with_suffix(
       internal::kHistogramGWSConnectTimingFirstRequestDomainLookupDelay,
       timing.first_request_domain_lookup_delay);
-  PAGE_LOAD_SHORT_HISTOGRAM(
+  record_histogram_with_suffix(
       internal::kHistogramGWSConnectTimingFirstRequestConnectDelay,
       timing.first_request_connect_delay);
-  PAGE_LOAD_SHORT_HISTOGRAM(
+  record_histogram_with_suffix(
       internal::kHistogramGWSConnectTimingFirstRequestSslDelay,
       timing.first_request_ssl_delay);
-  PAGE_LOAD_SHORT_HISTOGRAM(
+  record_histogram_with_suffix(
       internal::kHistogramGWSConnectTimingFinalRequestDomainLookupDelay,
       timing.final_request_domain_lookup_delay);
-  PAGE_LOAD_SHORT_HISTOGRAM(
+  record_histogram_with_suffix(
       internal::kHistogramGWSConnectTimingFinalRequestConnectDelay,
       timing.final_request_connect_delay);
-  PAGE_LOAD_SHORT_HISTOGRAM(
+  record_histogram_with_suffix(
       internal::kHistogramGWSConnectTimingFinalRequestSslDelay,
       timing.final_request_ssl_delay);
 
+  PAGE_LOAD_SHORT_HISTOGRAM(internal::kHistogramGWSCreateStreamDelay,
+                            timing.create_stream_delay);
+  PAGE_LOAD_SHORT_HISTOGRAM(internal::kHistogramGWSConnectedCallbackDelay,
+                            timing.connected_callback_delay);
+  PAGE_LOAD_SHORT_HISTOGRAM(internal::kHistogramGWSInitializeStreamDelay,
+                            timing.initialize_stream_delay);
+
   // Record latency trace events.
-  RecordLatencyHitograms(timing.non_redirect_response_start_time);
+  RecordLatencyHistograms(timing.non_redirect_response_start_time);
+
+  if (network_accessed_) {
+    if (timing.session_details.has_value()) {
+      RecordSessionDetails(*timing.session_details, protocol);
+    } else {
+      // `session_details` is expected to be present. Collect a
+      // DumpWithoutCrashing report.
+      base::debug::DumpWithoutCrashing();
+    }
+  }
 
   // Record trace events according to the navigation milestone.
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "loading", "GWSNavigationStartToFirstRequestStart", TRACE_ID_LOCAL(this),
-      navigation_start_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "loading", "GWSNavigationStartToFirstRequestStart", TRACE_ID_LOCAL(this),
-      timing.first_request_start_time);
+  TRACE_EVENT_BEGIN("loading", "GWSNavigationStartToFirstRequestStart",
+                    perfetto::Track::FromPointer(this), navigation_start_time);
+  TRACE_EVENT_END("loading", /* GWSNavigationStartToFirstRequestStart */
+                  perfetto::Track::FromPointer(this),
+                  timing.first_request_start_time);
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "loading", "GWSFirstRequestStartToFirstResponseStart",
-      TRACE_ID_LOCAL(this), timing.first_request_start_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "loading", "GWSFirstRequestStartToFirstResponseStart",
-      TRACE_ID_LOCAL(this), timing.first_response_start_time);
+  TRACE_EVENT_BEGIN("loading", "GWSFirstRequestStartToFirstResponseStart",
+                    perfetto::Track::FromPointer(this),
+                    timing.first_request_start_time);
+  TRACE_EVENT_END("loading", /* GWSFirstRequestStartToFirstResponseStart */
+                  perfetto::Track::FromPointer(this),
+                  timing.first_response_start_time);
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "loading", "GWSFirstResponseStartToFirstLoaderCallback",
-      TRACE_ID_LOCAL(this), timing.first_response_start_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "loading", "GWSFirstResponseStartToFirstLoaderCallback",
-      TRACE_ID_LOCAL(this), timing.first_loader_callback_time);
+  TRACE_EVENT_BEGIN("loading", "GWSFirstResponseStartToFirstLoaderCallback",
+                    perfetto::Track::FromPointer(this),
+                    timing.first_response_start_time);
+  TRACE_EVENT_END("loading", /* GWSFirstResponseStartToFirstLoaderCallback */
+                  perfetto::Track::FromPointer(this),
+                  timing.first_loader_callback_time);
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "loading", "GWSFirstLoadCallbackToFinalResponseStart",
-      TRACE_ID_LOCAL(this), timing.first_loader_callback_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "loading", "GWSFirstLoadCallbackToFinalResponseStart",
-      TRACE_ID_LOCAL(this), timing.final_response_start_time);
+  TRACE_EVENT_BEGIN("loading", "GWSFirstLoadCallbackToFinalResponseStart",
+                    perfetto::Track::FromPointer(this),
+                    timing.first_loader_callback_time);
+  TRACE_EVENT_END("loading", /* GWSFirstLoadCallbackToFinalResponseStart */
+                  perfetto::Track::FromPointer(this),
+                  timing.final_response_start_time);
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "loading", "GWSFinalResponseStartToFinalLoaderCallback",
-      TRACE_ID_LOCAL(this), timing.final_response_start_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "loading", "GWSFinalResponseStartToFinalLoaderCallback",
-      TRACE_ID_LOCAL(this), timing.final_loader_callback_time);
+  TRACE_EVENT_BEGIN("loading", "GWSFinalResponseStartToFinalLoaderCallback",
+                    perfetto::Track::FromPointer(this),
+                    timing.final_response_start_time);
+  TRACE_EVENT_END("loading", /* GWSFinalResponseStartToFinalLoaderCallback */
+                  perfetto::Track::FromPointer(this),
+                  timing.final_loader_callback_time);
 }
 
 void GWSPageLoadMetricsObserver::RecordPreCommitHistograms() {
+  CHECK(!is_prerendered_);
   base::UmaHistogramEnumeration(internal::kHistogramGWSNavigationSourceType,
                                 source_type_);
-  if (!was_cached_) {
-    RecordConnectionReuseHistograms();
+  if (was_cached_) {
+    return;
   }
+
+  RecordConnectionReuseHistograms();
+
+  const bool is_incognito = IsIncognitoProfile();
+  auto record_boolean_with_incognito = [](const std::string& histogram_name,
+                                          bool value, bool is_incognito) {
+    base::UmaHistogramBoolean(histogram_name, value);
+    if (is_incognito) {
+      base::UmaHistogramBoolean(
+          base::StrCat({histogram_name, internal::kHistogramIncognitoSuffix}),
+          value);
+    }
+  };
+
+  record_boolean_with_incognito(
+      internal::kHistogramGWSAcceptCHFrameReceived,
+      navigation_handle_timing_.accept_ch_frame_received, is_incognito);
+  record_boolean_with_incognito(
+      internal::kHistogramGWSOnConnectedCalled,
+      !navigation_handle_timing_.connected_callback_delay.is_zero(),
+      is_incognito);
 }
 
 void GWSPageLoadMetricsObserver::RecordConnectionReuseHistograms() {
   DCHECK(!was_cached_);
+  CHECK(!is_prerendered_);
 
   const content::NavigationHandleTiming& timing = navigation_handle_timing_;
   ConnectionReuseStatus status = ConnectionReuseStatus::kNonReuse;
@@ -748,11 +1087,21 @@ void GWSPageLoadMetricsObserver::RecordConnectionReuseHistograms() {
   }
   base::UmaHistogramEnumeration(internal::kHistogramGWSConnectionReuseStatus,
                                 status);
+
+  auto protocol = GetProtocolSuffix(http_connection_info_);
+  auto total_histogram_name =
+      base::StrCat({internal::kHistogramGWSConnectionReuseStatus, protocol});
+  base::UmaHistogramEnumeration(total_histogram_name, status);
+
   if (IsIncognitoProfile()) {
-    auto histogram_name =
+    auto histogram_name_with_incognito_suffix =
         base::StrCat({internal::kHistogramGWSConnectionReuseStatus,
                       internal::kHistogramIncognitoSuffix});
-    base::UmaHistogramEnumeration(histogram_name, status);
+    base::UmaHistogramEnumeration(histogram_name_with_incognito_suffix, status);
+
+    // Record the total histogram with protocol suffix as well.
+    total_histogram_name = base::StrCat({total_histogram_name, protocol});
+    base::UmaHistogramEnumeration(total_histogram_name, status);
   }
 
   switch (status) {
@@ -787,156 +1136,177 @@ std::string GWSPageLoadMetricsObserver::AddHistogramSuffix(
   return histogram_name + suffix;
 }
 
-void GWSPageLoadMetricsObserver::RecordLatencyHitograms(
+void GWSPageLoadMetricsObserver::RecordLatencyHistograms(
     base::TimeTicks response_start_time) {
-  const auto trace_id =
-      TRACE_ID_WITH_SCOPE("GWSLatencyEvent", TRACE_ID_LOCAL(navigation_id_));
+  CHECK(!is_prerendered_);
+  const auto track = perfetto::NamedTrack("GWSLatencyEvent", navigation_id_);
   // TODO(crbug.com/364278026): SRT starts from the time when the user submits
   // a query. Using the navigation start time may not perfect to measure SRT.
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "navigation", "GWSLatency:SRT", trace_id,
-      GetDelegate().GetNavigationStart());
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0("navigation", "GWSLatency:SRT",
-                                                 trace_id, response_start_time);
-  PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSSRT,
-                      response_start_time - GetDelegate().GetNavigationStart());
+  base::TimeDelta srt =
+      response_start_time - GetDelegate().GetNavigationStart();
+  TRACE_EVENT_BEGIN("navigation", "GWSLatency:SRT", track,
+                    GetDelegate().GetNavigationStart());
+  TRACE_EVENT_END("navigation", /* GWSLatency:SRT */
+                  track, response_start_time);
+  PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSSRT, srt);
 
   // Log some important CSI metrics only when related submetrics are recorded.
-  std::optional<base::TimeDelta> hct_time;
-  std::optional<base::TimeDelta> sct_time;
+  std::optional<base::TimeDelta> hct;
+  std::optional<base::TimeDelta> sct;
 
   if (aft_end_time_.has_value()) {
     // Currently `aft_start_time_` has the value of the server response time,
     // but in theory AFT starts at the end of SRT, the time when the client
     // receives the first byte of the header chunk.
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-        "navigation", "GWSLatency:AFT", trace_id, response_start_time);
-    TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-        "navigation", "GWSLatency:AFT", trace_id,
-        GetDelegate().GetNavigationStart() + aft_end_time_.value());
+    TRACE_EVENT_BEGIN("navigation", "GWSLatency:AFT", track,
+                      response_start_time);
+    TRACE_EVENT_END("navigation", /* GWSLatency:AFT */
+                    track,
+                    GetDelegate().GetNavigationStart() + aft_end_time_.value());
   }
   if (body_chunk_start_time_.has_value()) {
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-        "navigation", "GWSLatency:SCT", trace_id, response_start_time);
-    TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-        "navigation", "GWSLatency:SCT", trace_id,
+    TRACE_EVENT_BEGIN("navigation", "GWSLatency:SCT", track,
+                      response_start_time);
+    TRACE_EVENT_END(
+        "navigation", /* GWSLatency:SCT */
+        track,
         GetDelegate().GetNavigationStart() + body_chunk_start_time_.value());
-    sct_time = GetDelegate().GetNavigationStart() +
-               body_chunk_start_time_.value() - response_start_time;
-    PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSSCT, sct_time.value());
+    // `body_chunk_start_time_` is `base::TimeDelta` from the navigation start
+    // time. On the other hand, `response_start_time` is `base::TimeTicks`.
+    // SCT is the delta from 1) received the response header to 2) started
+    // executing body chunk, this calculates the new delta between them for SCT.
+    sct = body_chunk_start_time_.value() - srt;
+    PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSSCT, sct.value());
   }
-  if (header_chunk_end_time_.has_value()) {
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-        "navigation", "GWSLatency:HCT", trace_id, response_start_time);
-    TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-        "navigation", "GWSLatency:HCT", trace_id,
-        GetDelegate().GetNavigationStart() + header_chunk_end_time_.value());
-    hct_time = GetDelegate().GetNavigationStart() +
-               header_chunk_end_time_.value() - response_start_time;
-    PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSHCT, hct_time.value());
+  if (head_chunk_end_time_.has_value()) {
+    TRACE_EVENT_BEGIN("navigation", "GWSLatency:HCT", track,
+                      response_start_time);
+    TRACE_EVENT_END(
+        "navigation", /* GWSLatency:HCT */
+        track,
+        GetDelegate().GetNavigationStart() + head_chunk_end_time_.value());
+    // HCT is the delta from 1) received the response header to 2) the end of
+    // the head chunk. This calculates the new delta between them for HCT.
+    hct = head_chunk_end_time_.value() - srt;
+    PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSHCT, hct.value());
   }
-  if (header_chunk_start_time_.has_value()) {
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-        "navigation", "GWSLatency:HST", trace_id, response_start_time);
-    TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-        "navigation", "GWSLatency:HST", trace_id,
-        GetDelegate().GetNavigationStart() + header_chunk_start_time_.value());
+  if (head_chunk_start_time_.has_value()) {
+    TRACE_EVENT_BEGIN("navigation", "GWSLatency:HST", track,
+                      response_start_time);
+    TRACE_EVENT_END(
+        "navigation", /* GWSLatency:HST */
+        track,
+        GetDelegate().GetNavigationStart() + head_chunk_start_time_.value());
+    // HST is the delta from 1) received the response header to 2) the start
+    // time of processing head chunk. This calculates the new delta between
+    // them for HST.
     PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSHST,
-                        GetDelegate().GetNavigationStart() +
-                            header_chunk_start_time_.value() -
-                            response_start_time);
+                        head_chunk_start_time_.value() - srt);
   }
-  if (sct_time.has_value() && hct_time.has_value()) {
+  if (sct.has_value() && hct.has_value()) {
     PAGE_LOAD_HISTOGRAM(internal::kHistogramGWSTimeBetweenHCTAndSCT,
-                        sct_time.value() - hct_time.value());
+                        sct.value() - hct.value());
   }
 }
 
-void GWSPageLoadMetricsObserver::MaybeRecordUnexpectedHeaders(
-    const net::HttpResponseHeaders* response_headers) {
-  ReportedHeaders not_expected_headers;
-  ReportedHeaders value_mismatched_headers;
-  ReportedHeaders not_exist_headers;
-
-  std::unordered_map<std::string, ExpectedHeaderInfo> expected_headers =
-      GetExpectedHeaderInfo();
-  const static std::unordered_set<std::string> ignorable_headers =
-      GetIgnorableHeaderInfo();
-
-  size_t iter = 0;
-  std::string name, value;
-  while (response_headers->EnumerateHeaderLines(&iter, &name, &value)) {
-    if (ignorable_headers.contains(name)) {
-      continue;
-    }
-    if (!expected_headers.contains(name)) {
-      // GWSHeaderNotExpected: The header is not in the expected header list.
-      not_expected_headers.emplace_back(name, value);
-      continue;
-    }
-    if (name == "content-security-policy") {
-      // Check content-security-policy separately. The CSP value should be
-      // consistent except for the `nonce` value.
-      if (!CheckContentSecurityPolicyHeaderConsistency(value)) {
-        value_mismatched_headers.emplace_back(name, value);
-      }
-    }
-    auto* expected = &expected_headers[name];
-    expected->found_in_actual_headers = true;
-    if (!expected->allow_value_mismatch && !expected->values.contains(value)) {
-      // GWSHeaderValueMismatched: The header is in the expected header list,
-      // but the value is different or an inconsistent value is not allowed.
-      value_mismatched_headers.emplace_back(name, value);
+void GWSPageLoadMetricsObserver::RecordSessionDetails(
+    const content::NavigationHandleTiming::SessionDetails& session_details,
+    std::string_view protocol) {
+  if (http_connection_info_ == net::HttpConnectionInfoCoarse::kHTTP2 ||
+      http_connection_info_ == net::HttpConnectionInfoCoarse::kQUIC) {
+    if (session_details.session_source.has_value()) {
+      base::UmaHistogramEnumeration(
+          base::StrCat({internal::kHistogramGWSSessionSource, protocol}),
+          *session_details.session_source);
+    } else {
+      // `session_source` is expected to be present. Collect a
+      // DumpWithoutCrashing report.
+      base::debug::DumpWithoutCrashing();
     }
   }
 
-  for (auto header : expected_headers) {
-    if (header.second.found_in_actual_headers) {
-      continue;
-    }
-    // GWSHeaderNotActuallyExist: The expected header does not exist in the
-    // actual headers.
-    not_exist_headers.emplace_back(header.first, "");
+  std::string advertized_alt_svc_state_histgram_name = base::StrCat(
+      {internal::kHistogramGWSAdvertisedAltSvcState,
+       session_details.http_network_session_quic_enabled ? ".QuicEnabled"
+                                                         : ".QuicDisabled"});
+  base::UmaHistogramEnumeration(advertized_alt_svc_state_histgram_name,
+                                session_details.advertised_alt_svc_state);
+  if (IsIncognitoProfile()) {
+    auto histogram_name = base::StrCat({advertized_alt_svc_state_histgram_name,
+                                        internal::kHistogramIncognitoSuffix});
+    base::UmaHistogramEnumeration(histogram_name,
+                                  session_details.advertised_alt_svc_state);
   }
 
-  bool all_headers_expected = not_expected_headers.empty() &&
-                              value_mismatched_headers.empty() &&
-                              not_exist_headers.empty();
-  bool set_crash_key =
-      !all_headers_expected &&
-      base::FeatureList::IsEnabled(kSyntheticResponseReportUnexpectedHeader);
+  base::UmaHistogramBoolean(
+      internal::kHistogramGWSHttpNetworkSessionQuicEnabled,
+      session_details.http_network_session_quic_enabled);
+}
 
-  // Potential hit rate of the synthetic response.
-  base::UmaHistogramBoolean(internal::kHistogramGWSAllHeadersExpected,
-                            all_headers_expected);
+void GWSPageLoadMetricsObserver::RecordGWSSessionStateHistograms() {
+  auto* browser_context = GetDelegate().GetWebContents()->GetBrowserContext();
+  CHECK(browser_context);
 
-  size_t mismatch_type = 0;
-  if (!not_expected_headers.empty()) {
-    mismatch_type |= static_cast<int>(HeaderMismatchType::kHeaderNotExpected);
-  }
-  if (!value_mismatched_headers.empty()) {
-    mismatch_type |= static_cast<int>(HeaderMismatchType::kValueMismatched);
-  }
-  if (!not_exist_headers.empty()) {
-    mismatch_type |=
-        static_cast<int>(HeaderMismatchType::kHeaderNotActuallyExist);
-  }
-  UMA_HISTOGRAM_COUNTS_100(internal::kHistogramGWSHeaderMismatchType,
-                           mismatch_type);
+  auto* gws_session_state =
+      page_load_metrics::GWSSessionState::GetOrCreateForBrowserContext(
+          browser_context);
+  gws_session_state->IncreasePageLoadCount();
 
-  if (set_crash_key) {
-    if (!not_expected_headers.empty()) {
-      SetHeaderCrashKeys(not_expected_headers,
-                         HeaderMismatchType::kHeaderNotExpected);
-    }
-    if (!value_mismatched_headers.empty()) {
-      SetHeaderCrashKeys(value_mismatched_headers,
-                         HeaderMismatchType::kValueMismatched);
-    }
-    if (!not_exist_headers.empty()) {
-      SetHeaderCrashKeys(not_exist_headers,
-                         HeaderMismatchType::kHeaderNotActuallyExist);
-    }
-    base::debug::DumpWithoutCrashing();
+  if (!gws_session_state->IsSignedIn() && IsSignedIn(browser_context)) {
+    gws_session_state->SetSignedIn();
   }
+
+  content::BrowserContext* original_browser_context =
+      browser_context->IsOffTheRecord() ? GetOriginalBrowserContext() : nullptr;
+  if (original_browser_context) {
+    auto* original_gws_session_state =
+        page_load_metrics::GWSSessionState::GetOrCreateForBrowserContext(
+            original_browser_context);
+    if (!original_gws_session_state->IsSignedIn() &&
+        IsSignedIn(original_browser_context)) {
+      original_gws_session_state->SetSignedIn();
+    }
+  }
+  WarmUpType type =
+      ClassifyIntoWarmUpType(browser_context, original_browser_context);
+  base::UmaHistogramEnumeration(internal::kHistogramGWSWarmUpType, type);
+
+  if (!gws_session_state->IsSignedIn() && aft_end_time_.has_value()) {
+    gws_session_state->SetPrewarmed();
+  }
+}
+
+void GWSPageLoadMetricsObserver::RecordAIOHistograms() {
+  if (!aio_async_start_time_.has_value()) {
+    return;
+  }
+
+  auto navigation_start_to_now =
+      base::TimeTicks::Now() - GetDelegate().GetNavigationStart();
+
+  auto record_latency_histogram =
+      [&navigation_start_to_now,
+       async_start_time = aio_async_start_time_.value()](
+          const char* histogram_name, std::optional<base::TimeDelta> timing) {
+        base::TimeDelta end_time =
+            timing.has_value() ? *timing : navigation_start_to_now;
+
+        PAGE_LOAD_HISTOGRAM(
+            base::StrCat({histogram_name,
+                          timing.has_value()
+                              ? internal::kHistogramAIOCompleteSuffix
+                              : internal::kHistogramAIOInCompleteSuffix}),
+            end_time - async_start_time);
+      };
+
+  base::UmaHistogramBoolean(internal::kHistogramAIOHasInitialContentTime,
+                            aio_initial_content_time_.has_value());
+  record_latency_histogram(
+      internal::kHistogramAIOAsyncStartToInitialContentTime,
+      aio_initial_content_time_);
+
+  base::UmaHistogramBoolean(internal::kHistogramAIOHasViewportEndTime,
+                            aio_viewport_end_time_.has_value());
+  record_latency_histogram(internal::kHistogramAIOAsyncStartToViewportEndTime,
+                           aio_viewport_end_time_);
 }

@@ -7,6 +7,7 @@
 
 #import <Foundation/Foundation.h>
 
+#import "base/ios/block_types.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_grid_paging.h"
 
 class TabGroup;
@@ -24,15 +25,26 @@ class TabGroup;
 // Shows a non-incognito web page searching for `text`.
 - (void)showWebSearchForText:(NSString*)text;
 
-// Shows the recent tabs panel searching for `text`.
-- (void)showRecentTabsForText:(NSString*)text;
-
 // Shows the tab grid according to `page`.
 - (void)showPage:(TabGridPage)page animated:(BOOL)animated;
+
+// Prepares the TabGrid to exit.
+- (void)prepareToExitTabGrid;
 
 // Exits the tab grid, opening the selected tab of the current page (if
 // relevant).
 - (void)exitTabGrid;
+
+// Displays the Guided Tour step that highlights the active tab. `completion`
+// will be executed after the step dismisses.
+- (void)showGuidedTourLongPressStepWithDismissalCompletion:
+    (ProceduralBlock)completion;
+
+// Hides the Guided Tour on the tab grid.
+- (void)hideTabGridGuidedTour;
+
+// Presents the page action menu from the tab grid, registering the source.
+- (void)showPageActionMenuFromTabGrid;
 
 @end
 

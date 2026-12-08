@@ -10,7 +10,6 @@
 #include "ui/compositor/layer.h"
 #include "ui/views/background.h"
 #include "ui/views/highlight_border.h"
-#include "ui/views/metadata/view_factory_internal.h"
 
 namespace ash {
 
@@ -40,7 +39,7 @@ void BirchChipButtonBase::UpdateRoundedCorners(bool selection_widget_visible) {
           : gfx::RoundedCornersF(kRoundedCornerRadius);
   SetBorder(std::make_unique<views::HighlightBorder>(
       rounded_corners, views::HighlightBorder::Type::kHighlightBorderNoShadow));
-  SetBackground(views::CreateThemedRoundedRectBackground(
+  SetBackground(views::CreateRoundedRectBackground(
       selection_widget_visible ? kCoralSelectionShownBackgroundColorId
                                : kBackgroundColorId,
       rounded_corners));

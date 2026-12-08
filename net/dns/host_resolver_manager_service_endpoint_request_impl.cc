@@ -4,6 +4,9 @@
 
 #include "net/dns/host_resolver_manager_service_endpoint_request_impl.h"
 
+#include <sstream>
+
+#include "base/containers/to_vector.h"
 #include "base/memory/safe_ref.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
@@ -37,14 +40,14 @@ HostResolverManager::ServiceEndpointRequestImpl::FinalizedResult::operator=(
     FinalizedResult&&) = default;
 
 HostResolverManager::ServiceEndpointRequestImpl::ServiceEndpointRequestImpl(
-    url::SchemeHostPort scheme_host_port,
+    HostResolver::Host host,
     NetworkAnonymizationKey network_anonymization_key,
     NetLogWithSource net_log,
     ResolveHostParameters parameters,
     base::WeakPtr<ResolveContext> resolve_context,
     base::WeakPtr<HostResolverManager> manager,
     const base::TickClock* tick_clock)
-    : host_(std::move(scheme_host_port)),
+    : host_(std::move(host)),
       network_anonymization_key_(
           NetworkAnonymizationKey::IsPartitioningEnabled()
               ? std::move(network_anonymization_key)
@@ -106,7 +109,7 @@ bool HostResolverManager::ServiceEndpointRequestImpl::IsStaleWhileRefresing()
          stale_info_.has_value() && stale_info_.value().is_stale();
 }
 
-const std::vector<ServiceEndpoint>&
+base::span<const ServiceEndpoint>
 HostResolverManager::ServiceEndpointRequestImpl::GetEndpointResults() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -127,8 +130,7 @@ HostResolverManager::ServiceEndpointRequestImpl::GetEndpointResults() {
     return job_.value()->dns_task_results_manager()->GetCurrentEndpoints();
   }
 
-  static const base::NoDestructor<std::vector<ServiceEndpoint>> kEmptyEndpoints;
-  return *kEmptyEndpoints.get();
+  return {};
 }
 
 const std::set<std::string>&
@@ -151,14 +153,18 @@ bool HostResolverManager::ServiceEndpointRequestImpl::EndpointsCryptoReady() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (finalized_result_.has_value()) {
-    return true;
+    // If there are no endpoints in the finalized result, `this` is not ready
+    // for cryptographic handshakes.
+    return !finalized_result_->endpoints.empty();
   }
 
   if (job_ && job_.value()->dns_task_results_manager()) {
     return job_.value()->dns_task_results_manager()->IsMetadataReady();
   }
 
-  return true;
+  // If there is no running DnsTask, `this` is not ready for cryptographic
+  // handshakes until receiving the final results.
+  return false;
 }
 
 ResolveErrorInfo
@@ -174,6 +180,20 @@ void HostResolverManager::ServiceEndpointRequestImpl::ChangeRequestPriority(
     return;
   }
   job_.value()->ChangeServiceEndpointRequestPriority(this, priority);
+}
+
+std::string HostResolverManager::ServiceEndpointRequestImpl::DebugString()
+    const {
+  std::stringstream ss;
+  ss << "it=[";
+  for (const auto& task : initial_tasks_) {
+    ss << base::strict_cast<int>(task) << ",";
+  }
+  ss << "],j=" << job_.has_value();
+  if (job_) {
+    ss << ",rm=" << (!!job_.value()->dns_task_results_manager());
+  }
+  return ss.str();
 }
 
 void HostResolverManager::ServiceEndpointRequestImpl::AssignJob(
@@ -357,15 +377,21 @@ int HostResolverManager::ServiceEndpointRequestImpl::DoResolveLocally() {
   }
 
   if (is_stale && stale_allowed_while_refreshing) {
-    stale_endpoints_ = results.ConvertToServiceEndpoints(host_.GetPort());
+    // Allow using stale results only when there is no network change.
+    // TODO(crbug.com/383174960): This also exclude results that are obtained
+    // from the same network but the device got disconnected/connected events.
+    // Ideally we should be able to use such results.
+    if (results.network_changes() == host_cache()->network_changes()) {
+      stale_endpoints_ = results.ConvertToServiceEndpoints(host_.GetPort());
+    }
     if (!stale_endpoints_.empty()) {
       net_log_.AddEvent(
           NetLogEventType::HOST_RESOLVER_SERVICE_ENDPOINTS_STALE_RESULTS, [&] {
-            base::Value::List endpoints;
+            base::ListValue endpoints;
             for (const auto& endpoint : stale_endpoints_) {
               endpoints.Append(endpoint.ToValue());
             }
-            return base::Value::Dict().Set("endpoints", std::move(endpoints));
+            return base::DictValue().Set("endpoints", std::move(endpoints));
           });
 
       // Notify delegate of stale results asynchronously because notifying
@@ -389,6 +415,7 @@ int HostResolverManager::ServiceEndpointRequestImpl::DoResolveLocally() {
 }
 
 int HostResolverManager::ServiceEndpointRequestImpl::DoStartJob() {
+  initial_tasks_ = base::ToVector(tasks_);
   manager_->CreateAndStartJobForServiceEndpointRequest(std::move(*job_key_),
                                                        std::move(tasks_), this);
   return ERR_IO_PENDING;

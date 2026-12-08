@@ -11,6 +11,7 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
@@ -626,7 +627,7 @@ class CampaignsManagerTest : public testing::Test {
     local_state_->registry()->RegisterStringPref(ash::prefs::kDemoModeStoreId,
                                                  std::string());
     pref_->registry()->RegisterListPref(
-        kTestPref1, base::Value::List().Append("v0").Append("v1"));
+        kTestPref1, base::ListValue().Append("v0").Append("v1"));
     pref_->registry()->RegisterStringPref(kTestPref2, "v2");
     pref_->registry()->RegisterBooleanPref(kTestPref3, true);
   }

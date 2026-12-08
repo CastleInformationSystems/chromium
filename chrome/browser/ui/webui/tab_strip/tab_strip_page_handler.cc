@@ -13,6 +13,8 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/trace_event/trace_event.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -24,18 +26,18 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
-#include "chrome/browser/ui/tabs/tab_group.h"
+#include "chrome/browser/ui/tabs/tab_data.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_group_theme.h"
 #include "chrome/browser/ui/tabs/tab_menu_model.h"
-#include "chrome/browser/ui/tabs/tab_renderer_data.h"
 #include "chrome/browser/ui/tabs/tab_utils.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/tab_strip/tab_strip_ui.h"
 #include "chrome/browser/ui/webui/tab_strip/tab_strip_ui_embedder.h"
-#include "chrome/browser/ui/webui/tab_strip/tab_strip_ui_metrics.h"
 #include "chrome/browser/ui/webui/tab_strip/tab_strip_ui_util.h"
 #include "chrome/browser/ui/webui/theme_source.h"
 #include "chrome/browser/ui/webui/util/image_util.h"
@@ -45,6 +47,8 @@
 #include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
+#include "components/tabs/public/tab_group.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/common/drop_data.h"
 #include "third_party/blink/public/common/input/web_gesture_event.h"
 #include "ui/aura/window_delegate.h"
@@ -62,6 +66,7 @@
 #include "ui/menus/simple_menu_model.h"
 #include "url/gurl.h"
 
+// Must be last.
 #include "base/win/windows_h_disallowed.h"
 
 namespace {
@@ -93,6 +98,10 @@ class WebUIBackgroundContextMenu : public ui::SimpleMenuModel::Delegate,
         accelerator_provider_(accelerator_provider) {}
   ~WebUIBackgroundContextMenu() override = default;
 
+  bool IsCommandIdEnabled(int command_id) const override {
+    return chrome::IsCommandEnabled(browser_, command_id);
+  }
+
   void ExecuteCommand(int command_id, int event_flags) override {
     chrome::ExecuteCommand(browser_, command_id);
   }
@@ -115,7 +124,7 @@ class WebUITabContextMenu : public ui::SimpleMenuModel::Delegate,
                       const ui::AcceleratorProvider* accelerator_provider,
                       int tab_index)
       : TabMenuModel(this,
-                     browser->tab_menu_model_delegate(),
+                     browser->GetFeatures().tab_menu_model_delegate(),
                      browser->tab_strip_model(),
                      tab_index),
         browser_(browser),
@@ -171,7 +180,7 @@ TabStripPageHandler::TabStripPageHandler(
           base::BindRepeating(&TabStripPageHandler::HandleThumbnailUpdate,
                               base::Unretained(this))),
       tab_before_unload_tracker_(
-          base::BindRepeating(&TabStripPageHandler::OnTabCloseCancelled,
+          base::BindRepeating(&TabStripPageHandler::HandleTabCloseCancelled,
                               base::Unretained(this))),
       context_menu_after_tap_(base::FeatureList::IsEnabled(
           features::kWebUITabStripContextMenuAfterTap)),
@@ -209,23 +218,46 @@ void TabStripPageHandler::NotifyContextMenuClosed() {
 // TabStripModelObserver:
 void TabStripPageHandler::OnTabGroupChanged(const TabGroupChange& change) {
   TRACE_EVENT0("browser", "TabStripPageHandler:OnTabGroupChanged");
+  DCHECK(browser_->tab_strip_model()->SupportsTabGroups());
+  TabGroupModel* group_model = browser_->tab_strip_model()->group_model();
+
+  if (!group_model) {
+    return;
+  }
+
   switch (change.type) {
-    case TabGroupChange::kCreated:
-    case TabGroupChange::kEditorOpened:
-      break;
-    case TabGroupChange::kVisualsChanged: {
-      TabGroupModel* group_model = browser_->tab_strip_model()->group_model();
-      if (group_model) {
+    case TabGroupChange::kCreated: {
+      if (change.GetCreateChange()->reason() ==
+          TabGroupChange::TabGroupCreationReason::
+              kInsertedFromAnotherTabstrip) {
+        // Set the group information of all the tabs and create group webUI
+        // object.
+        for (tabs::TabInterface* tab :
+             change.GetCreateChange()->GetDetachedTabs()) {
+          const SessionID::id_type tab_id =
+              extensions::ExtensionTabUtil::GetTabId(tab->GetContents());
+          page_->TabGroupStateChanged(tab_id, change.model->GetIndexOfTab(tab),
+                                      change.group.ToString());
+        }
+
+        // Notify webUI of initial visual information.
         page_->TabGroupVisualsChanged(
             change.group.ToString(),
             GetTabGroupData(group_model->GetTabGroup(change.group)));
       }
       break;
     }
+    case TabGroupChange::kEditorOpened:
+      break;
+    case TabGroupChange::kVisualsChanged: {
+        page_->TabGroupVisualsChanged(
+            change.group.ToString(),
+            GetTabGroupData(group_model->GetTabGroup(change.group)));
+      break;
+    }
 
     case TabGroupChange::kMoved: {
       DCHECK(browser_->tab_strip_model()->SupportsTabGroups());
-      TabGroupModel* group_model = browser_->tab_strip_model()->group_model();
       const int start_tab =
           group_model->GetTabGroup(change.group)->ListTabs().start();
       page_->TabGroupMoved(change.group.ToString(), start_tab);
@@ -276,7 +308,8 @@ void TabStripPageHandler::OnTabStripModelChanged(
   switch (change.type()) {
     case TabStripModelChange::kInserted: {
       for (const auto& contents : change.GetInsert()->contents) {
-        page_->TabCreated(GetTabData(contents.contents, contents.index));
+        page_->TabCreated(
+            GetTabData(contents.contents, contents.tab, contents.index));
       }
       break;
     }
@@ -315,22 +348,16 @@ void TabStripPageHandler::OnTabStripModelChanged(
   }
 }
 
-void TabStripPageHandler::TabChangedAt(content::WebContents* contents,
-                                       int index,
-                                       TabChangeType change_type) {
+void TabStripPageHandler::OnTabChangedAt(tabs::TabInterface* tab,
+                                         int index,
+                                         TabChangeType change_type) {
   TRACE_EVENT0("browser", "TabStripPageHandler:TabChangedAt");
-  page_->TabUpdated(GetTabData(contents, index));
+  page_->TabUpdated(GetTabData(tab->GetContents(), tab, index));
 }
 
-void TabStripPageHandler::TabPinnedStateChanged(TabStripModel* tab_strip_model,
-                                                content::WebContents* contents,
-                                                int index) {
-  page_->TabUpdated(GetTabData(contents, index));
-}
-
-void TabStripPageHandler::TabBlockedStateChanged(content::WebContents* contents,
-                                                 int index) {
-  page_->TabUpdated(GetTabData(contents, index));
+void TabStripPageHandler::OnTabPinnedStateChanged(tabs::TabInterface* tab,
+                                                  int index) {
+  page_->TabUpdated(GetTabData(tab->GetContents(), tab, index));
 }
 
 bool TabStripPageHandler::PreHandleGestureEvent(
@@ -441,8 +468,9 @@ bool TabStripPageHandler::CanDragEnter(
   if (auto it = data.custom_data.find(kWebUITabGroupIdDataType);
       it != data.custom_data.end()) {
     std::string group_id = base::UTF16ToUTF8(it->second);
-    Browser* found_browser = tab_strip_ui::GetBrowserWithGroupId(
-        Profile::FromBrowserContext(browser_->profile()), group_id);
+    BrowserWindowInterface* const found_browser =
+        tab_strip_ui::GetBrowserWithGroupId(
+            Profile::FromBrowserContext(browser_->profile()), group_id);
     return found_browser != nullptr;
   }
 
@@ -459,65 +487,64 @@ void TabStripPageHandler::OnLongPressTimer() {
 
 tab_strip::mojom::TabPtr TabStripPageHandler::GetTabData(
     content::WebContents* contents,
+    const tabs::TabInterface* tab,
     int index) {
   DCHECK(index >= 0);
-  auto tab_data = tab_strip::mojom::Tab::New();
+  auto tab_mojom_data = tab_strip::mojom::Tab::New();
 
-  tab_data->active = browser_->tab_strip_model()->active_index() == index;
-  tab_data->id = extensions::ExtensionTabUtil::GetTabId(contents);
-  DCHECK(tab_data->id > 0);
-  tab_data->index = index;
+  tab_mojom_data->active = browser_->tab_strip_model()->active_index() == index;
+  tab_mojom_data->id = extensions::ExtensionTabUtil::GetTabId(contents);
+  DCHECK(tab_mojom_data->id > 0);
+  tab_mojom_data->index = index;
 
   const std::optional<tab_groups::TabGroupId> group_id =
       browser_->tab_strip_model()->GetTabGroupForTab(index);
   if (group_id.has_value()) {
-    tab_data->group_id = group_id.value().ToString();
+    tab_mojom_data->group_id = group_id.value().ToString();
   }
 
-  TabRendererData tab_renderer_data =
-      TabRendererData::FromTabInModel(browser_->tab_strip_model(), index);
-  tab_data->pinned = tab_renderer_data.pinned;
-  tab_data->title = base::UTF16ToUTF8(tab_renderer_data.title);
-  tab_data->url = tab_renderer_data.visible_url;
+  tabs::TabData tab_data =
+      tabs::TabData::FromTabInterface(const_cast<tabs::TabInterface*>(tab));
+  tab_mojom_data->pinned = tab_data.pinned;
+  tab_mojom_data->title = base::UTF16ToUTF8(tab_data.title);
+  tab_mojom_data->url = tab_data.visible_url;
 
   const ui::ColorProvider& provider =
       web_ui_->GetWebContents()->GetColorProvider();
   const gfx::ImageSkia default_favicon =
       favicon::GetDefaultFaviconModel().Rasterize(&provider);
-  const gfx::ImageSkia raster_favicon =
-      tab_renderer_data.favicon.Rasterize(&provider);
+  const gfx::ImageSkia raster_favicon = tab_data.favicon.Rasterize(&provider);
 
-  if (!tab_renderer_data.favicon.IsEmpty()) {
+  if (!tab_data.favicon.IsEmpty()) {
     // Themified icons only apply to a few select chrome URLs.
-    if (tab_renderer_data.should_themify_favicon) {
-      tab_data->favicon_url = GURL(
+    if (tab_data.should_themify_favicon) {
+      tab_mojom_data->favicon_url = GURL(
           webui::EncodePNGAndMakeDataURI(ThemeFavicon(raster_favicon, false),
                                          web_ui_->GetDeviceScaleFactor()));
-      tab_data->active_favicon_url = GURL(webui::EncodePNGAndMakeDataURI(
+      tab_mojom_data->active_favicon_url = GURL(webui::EncodePNGAndMakeDataURI(
           ThemeFavicon(raster_favicon, true), web_ui_->GetDeviceScaleFactor()));
     } else {
-      tab_data->favicon_url = GURL(webui::EncodePNGAndMakeDataURI(
-          tab_renderer_data.favicon.Rasterize(&provider),
-          web_ui_->GetDeviceScaleFactor()));
+      tab_mojom_data->favicon_url = GURL(
+          webui::EncodePNGAndMakeDataURI(tab_data.favicon.Rasterize(&provider),
+                                         web_ui_->GetDeviceScaleFactor()));
     }
 
-    tab_data->is_default_favicon =
+    tab_mojom_data->is_default_favicon =
         raster_favicon.BackedBySameObjectAs(default_favicon);
   } else {
-    tab_data->is_default_favicon = true;
+    tab_mojom_data->is_default_favicon = true;
   }
-  tab_data->show_icon = tab_renderer_data.show_icon;
-  tab_data->network_state = tab_renderer_data.network_state;
-  tab_data->should_hide_throbber = tab_renderer_data.should_hide_throbber;
-  tab_data->blocked = tab_renderer_data.blocked;
-  tab_data->crashed = tab_renderer_data.IsCrashed();
-  // TODO(johntlee): Add the rest of TabRendererData
+  tab_mojom_data->show_icon = tab_data.should_display_favicon;
+  tab_mojom_data->network_state = tab_data.network_state;
+  tab_mojom_data->should_hide_throbber = tab_data.should_hide_throbber;
+  tab_mojom_data->blocked = tab_data.blocked;
+  tab_mojom_data->crashed = tab_data.is_crashed;
+  // TODO(johntlee): Add the rest of tabs::TabData
 
-  for (const auto alert_state : GetTabAlertStatesForContents(contents)) {
-    tab_data->alert_states.push_back(alert_state);
-  }
+  tab_mojom_data->alert_states =
+      tabs::TabAlertController::From(tab)->GetAllActiveAlerts();
 
-  return tab_data;
+  return tab_mojom_data;
 }
 
 tab_strip::mojom::TabGroupVisualDataPtr TabStripPageHandler::GetTabGroupData(
@@ -545,7 +572,8 @@ void TabStripPageHandler::GetTabs(GetTabsCallback callback) {
   std::vector<tab_strip::mojom::TabPtr> tabs;
   TabStripModel* tab_strip_model = browser_->tab_strip_model();
   for (int i = 0; i < tab_strip_model->count(); ++i) {
-    tabs.push_back(GetTabData(tab_strip_model->GetWebContentsAt(i), i));
+    tabs.push_back(GetTabData(tab_strip_model->GetWebContentsAt(i),
+                              tab_strip_model->GetTabAtIndex(i), i));
   }
   std::move(callback).Run(std::move(tabs));
 }
@@ -604,22 +632,23 @@ void TabStripPageHandler::MoveGroup(const std::string& group_id_string,
   }
 
   auto* target_browser = browser_.get();
-  Browser* source_browser =
+  BrowserWindowInterface* const source_browser =
       tab_strip_ui::GetBrowserWithGroupId(browser_->profile(), group_id_string);
   if (!source_browser) {
     return;
   }
 
+  TabStripModel* const source_tab_strip_model =
+      source_browser->GetTabStripModel();
   std::optional<tab_groups::TabGroupId> group_id =
       tab_strip_ui::GetTabGroupIdFromString(
-          source_browser->tab_strip_model()->group_model(), group_id_string);
-  TabGroup* group =
-      source_browser->tab_strip_model()->group_model()->GetTabGroup(
-          group_id.value());
-  const gfx::Range tabs_in_group = group->ListTabs();
+          source_tab_strip_model->group_model(), group_id_string);
+  TabGroup* const group =
+      source_tab_strip_model->group_model()->GetTabGroup(group_id.value());
+  const gfx::Range tabs_in_group_indices = group->ListTabs();
 
   if (source_browser == target_browser) {
-    if (static_cast<int>(tabs_in_group.start()) == to_index) {
+    if (static_cast<int>(tabs_in_group_indices.start()) == to_index) {
       // If the group is already in place, don't move it. This may happen
       // if multiple drag events happen while the tab group is still
       // being moved.
@@ -629,49 +658,23 @@ void TabStripPageHandler::MoveGroup(const std::string& group_id_string,
     // When a group is moved, all the tabs in it need to be selected at the same
     // time. This mimics the way the native tab strip works and also allows
     // this handler to ignore the events for each individual tab moving.
-    ui::ListSelectionModel group_selection;
-    group_selection.SetSelectedIndex(tabs_in_group.start());
-    group_selection.SetSelectionFromAnchorTo(tabs_in_group.end() - 1);
-    group_selection.set_active(
-        target_browser->tab_strip_model()->selection_model().active());
+    std::vector<tabs::TabInterface*> tabs_in_group =
+        target_browser->tab_strip_model()->GetTabsAtIndices(
+            tabs_in_group_indices.ToIntVector());
+    tabs::TabStripModelSelectionState group_selection(
+        target_browser->tab_strip_model());
+    group_selection.SetSelectedTabs(
+        {tabs_in_group.begin(), tabs_in_group.end()},
+        target_browser->tab_strip_model()->selection_model().active_tab(),
+        target_browser->tab_strip_model()->selection_model().anchor_tab());
     target_browser->tab_strip_model()->SetSelectionFromModel(group_selection);
 
     target_browser->tab_strip_model()->MoveGroupTo(group_id.value(), to_index);
     return;
   }
 
-  MaybePauseTrackingSavedTabGroup(source_browser, group_id.value());
   tab_strip_ui::MoveGroupAcrossWindows(source_browser, target_browser, to_index,
                                        group_id.value());
-  MaybeResumeTrackingSavedTabGroup(target_browser);
-}
-
-void TabStripPageHandler::MaybePauseTrackingSavedTabGroup(
-    Browser* browser,
-    const tab_groups::TabGroupId& group_id) {
-  tab_groups::TabGroupSyncService* tab_group_service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(browser->profile());
-
-  if (!tab_group_service || !tab_group_service->GetGroup(group_id)) {
-    return;
-  }
-
-  observation_pauser_ = tab_group_service->CreateScopedLocalObserverPauser();
-}
-
-void TabStripPageHandler::MaybeResumeTrackingSavedTabGroup(Browser* browser) {
-  if (!observation_pauser_) {
-    return;
-  }
-
-  tab_groups::TabGroupSyncService* tab_group_service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(browser->profile());
-
-  if (!tab_group_service) {
-    return;
-  }
-
-  observation_pauser_.reset();
 }
 
 void TabStripPageHandler::MoveTab(int32_t tab_id, int32_t to_index) {
@@ -721,7 +724,6 @@ void TabStripPageHandler::MoveTab(int32_t tab_id, int32_t to_index) {
 
 void TabStripPageHandler::CloseContainer() {
   // We only autoclose for tab selection.
-  RecordTabStripUICloseHistogram(TabStripUICloseAction::kTabSelected);
   DCHECK(embedder_);
   embedder_->CloseContainer();
 }
@@ -830,25 +832,6 @@ void TabStripPageHandler::SetThumbnailTracked(int32_t tab_id,
   }
 }
 
-void TabStripPageHandler::ReportTabActivationDuration(uint32_t duration_ms) {
-  UMA_HISTOGRAM_TIMES("WebUITabStrip.TabActivation",
-                      base::Milliseconds(duration_ms));
-  base::UmaHistogramEnumeration("TabStrip.Tab.WebUI.ActivationAction",
-                                TabActivationTypes::kTab);
-}
-
-void TabStripPageHandler::ReportTabDataReceivedDuration(uint32_t tab_count,
-                                                        uint32_t duration_ms) {
-  ReportTabDurationHistogram("TabDataReceived", tab_count,
-                             base::Milliseconds(duration_ms));
-}
-
-void TabStripPageHandler::ReportTabCreationDuration(uint32_t tab_count,
-                                                    uint32_t duration_ms) {
-  ReportTabDurationHistogram("TabCreation", tab_count,
-                             base::Milliseconds(duration_ms));
-}
-
 // Callback passed to |thumbnail_tracker_|. Called when a tab's thumbnail
 // changes, or when we start watching the tab.
 void TabStripPageHandler::HandleThumbnailUpdate(
@@ -866,35 +849,10 @@ void TabStripPageHandler::HandleThumbnailUpdate(
   page_->TabThumbnailUpdated(tab_id, data_uri);
 }
 
-void TabStripPageHandler::OnTabCloseCancelled(content::WebContents* tab) {
+void TabStripPageHandler::HandleTabCloseCancelled(content::WebContents* tab) {
   tab_before_unload_tracker_.Unobserve(tab);
   const SessionID::id_type tab_id = extensions::ExtensionTabUtil::GetTabId(tab);
   page_->TabCloseCancelled(tab_id);
-}
-
-// Reports a histogram using the format
-// WebUITabStrip.|histogram_fragment|.[tab count bucket].
-void TabStripPageHandler::ReportTabDurationHistogram(
-    const char* histogram_fragment,
-    int tab_count,
-    base::TimeDelta duration) {
-  if (tab_count <= 0) {
-    return;
-  }
-
-  // It isn't possible to report both a number of tabs and duration datapoint
-  // together in a histogram or to correlate two histograms together. As a
-  // result the histogram is manually bucketed.
-  const char* tab_count_bucket = "01_05";
-  if (6 <= tab_count && tab_count <= 20) {
-    tab_count_bucket = "06_20";
-  } else if (20 < tab_count) {
-    tab_count_bucket = "21_";
-  }
-
-  std::string histogram_name = base::JoinString(
-      {"WebUITabStrip", histogram_fragment, tab_count_bucket}, ".");
-  base::UmaHistogramTimes(histogram_name, duration);
 }
 
 gfx::ImageSkia TabStripPageHandler::ThemeFavicon(const gfx::ImageSkia& source,

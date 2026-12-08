@@ -25,6 +25,7 @@ mojom("mojom_ad_auction") {
         {
           mojom = "network.mojom.AdAuctionEventRecord"
           cpp = "::network::AdAuctionEventRecord"
+          move_only = true
         },
       ]
       traits_headers = [
@@ -78,13 +79,13 @@ mojom("mojom_ip_address") {
     {
       types = [
         {
-          mojom = "network.mojom.ConnectionInfo"
-          cpp = "::net::HttpConnectionInfo"
+          mojom = "network.mojom.AlternateProtocolUsage"
+          cpp = "::net::AlternateProtocolUsage"
         },
       ]
       traits_headers = [
-        "//net/http/http_response_info.h",
-        "//services/network/public/cpp/network_ipc_param_traits.h",
+        "//net/http/alternate_protocol_usage.h",
+        "//services/network/public/cpp/alternate_protocol_usage_mojom_traits.h",
       ]
       traits_public_deps = [
         "//net",
@@ -94,13 +95,13 @@ mojom("mojom_ip_address") {
     {
       types = [
         {
-          mojom = "network.mojom.AlternateProtocolUsage"
-          cpp = "::net::AlternateProtocolUsage"
+          mojom = "network.mojom.AddressFamily"
+          cpp = "::net::AddressFamily"
         },
       ]
       traits_headers = [
-        "//net/http/alternate_protocol_usage.h",
-        "//services/network/public/cpp/alternate_protocol_usage_mojom_traits.h",
+        "//net/base/address_family.h",
+        "//services/network/public/cpp/address_family_mojom_traits.h",
       ]
       traits_public_deps = [
         "//net",
@@ -127,19 +128,6 @@ mojom("mojom_ip_address") {
     {
       types = [
         {
-          mojom = "network.mojom.AddressFamily"
-          cpp = "::net::AddressFamily"
-        },
-      ]
-      traits_headers =
-          [ "//services/network/public/cpp/address_family_mojom_traits.h" ]
-      traits_sources =
-          [ "//services/network/public/cpp/address_family_mojom_traits.cc" ]
-      traits_public_deps = [ "//net" ]
-    },
-    {
-      types = [
-        {
           mojom = "network.mojom.AddressList"
           cpp = "::net::AddressList"
         },
@@ -147,20 +135,6 @@ mojom("mojom_ip_address") {
       traits_headers =
           [ "//services/network/public/cpp/address_list_mojom_traits.h" ]
       traits_public_deps = [ "//net" ]
-    },
-    {
-      types = [
-        {
-          mojom = "network.mojom.WebTransportError"
-          cpp = "::net::WebTransportError"
-        },
-      ]
-      traits_headers =
-          [ "//services/network/public/cpp/web_transport_error_mojom_traits.h" ]
-      traits_public_deps = [
-        "//net",
-        "//services/network/public/cpp:ip_address_mojom_support",
-      ]
     },
     {
       types = [
@@ -296,6 +270,11 @@ mojom("mojom_shared_storage") {
           mojom = "network.mojom.LockName"
           cpp = "::std::string"
         },
+        {
+          mojom = "network.mojom.SharedStorageBatchUpdateMethodsArgument"
+          cpp = "::std::vector<::network::mojom::SharedStorageModifierMethodWithOptionsPtr>"
+          move_only = true
+        },
       ]
       traits_headers =
           [ "//services/network/public/cpp/shared_storage_mojom_traits.h" ]
@@ -307,15 +286,20 @@ mojom("mojom_shared_storage") {
       types = [
         {
           mojom = "network.mojom.SharedStorageKeyArgument"
-          cpp = "::WTF::String"
+          cpp = "::blink::String"
         },
         {
           mojom = "network.mojom.SharedStorageValueArgument"
-          cpp = "::WTF::String"
+          cpp = "::blink::String"
         },
         {
           mojom = "network.mojom.LockName"
-          cpp = "::WTF::String"
+          cpp = "::blink::String"
+        },
+        {
+          mojom = "network.mojom.SharedStorageBatchUpdateMethodsArgument"
+          cpp = "::blink::Vector<::network::mojom::blink::SharedStorageModifierMethodWithOptionsPtr>"
+          move_only = true
         },
       ]
       traits_headers = [ "//third_party/blink/renderer/modules/shared_storage/shared_storage_blink_mojom_traits.h" ]
@@ -426,6 +410,7 @@ mojom("mojom_proxy_config") {
   public_deps = [
     ":mojom_network_param",
     "//mojo/public/mojom/base",
+    "//url/mojom:url_mojom_scheme_host_port",
   ]
 
   shared_cpp_typemaps = [
@@ -461,8 +446,8 @@ mojom("mojom_proxy_config") {
     {
       types = [
         {
-          mojom = "network.mojom.ProxyBypassRules"
-          cpp = "::net::ProxyBypassRules"
+          mojom = "network.mojom.ProxyHostMatchingRules"
+          cpp = "::net::ProxyHostMatchingRules"
         },
         {
           mojom = "network.mojom.ProxyList"
@@ -520,6 +505,137 @@ mojom("mojom_attribution") {
   sources = [ "attribution.mojom" ]
 }
 
+mojom("mojom_connection_allowlist") {
+  generate_java = true
+  sources = [ "connection_allowlist.mojom" ]
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+
+  shared_cpp_typemaps = [
+    {
+      types = [
+        {
+          mojom = "network.mojom.ConnectionAllowlist"
+          cpp = "::network::ConnectionAllowlist"
+        },
+        {
+          mojom = "network.mojom.ConnectionAllowlists"
+          cpp = "::network::ConnectionAllowlists"
+        },
+      ]
+      traits_headers = [
+        "//services/network/public/cpp/connection_allowlist_mojom_traits.h",
+      ]
+      traits_public_deps =
+          [ "//services/network/public/cpp:connection_allowlist" ]
+    },
+  ]
+  cpp_typemaps = shared_cpp_typemaps
+  blink_cpp_typemaps = shared_cpp_typemaps
+}
+
+mojom("mojom_cors_origin_pattern") {
+  generate_java = true
+  sources = [ "cors_origin_pattern.mojom" ]
+  public_deps = [ "//url/mojom:url_mojom_origin" ]
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+}
+
+mojom("mojom_integrity_algorithm") {
+  generate_java = true
+  sources = [ "integrity_algorithm.mojom" ]
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+}
+
+mojom("mojom_integrity_metadata") {
+  generate_java = true
+  sources = [ "integrity_metadata.mojom" ]
+  public_deps = [ ":mojom_integrity_algorithm" ]
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+
+  shared_cpp_typemaps = [
+    {
+      types = [
+        {
+          mojom = "network.mojom.IntegrityMetadata"
+          cpp = "::network::IntegrityMetadata"
+          move_only = true
+        },
+      ]
+      traits_headers =
+          [ "//services/network/public/cpp/integrity_metadata_mojom_traits.h" ]
+      traits_public_deps =
+          [ "//services/network/public/cpp:integrity_metadata_mojom_support" ]
+    },
+  ]
+  cpp_typemaps = shared_cpp_typemaps
+  blink_cpp_typemaps = shared_cpp_typemaps
+}
+
+mojom("mojom_unencoded_digest") {
+  generate_java = true
+  sources = [ "unencoded_digest.mojom" ]
+  public_deps = [ ":mojom_integrity_metadata" ]
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+}
+
+mojom("mojom_source_location") {
+  generate_java = true
+  sources = [ "source_location.mojom" ]
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+}
+
+mojom("mojom_web_sandbox_flags") {
+  generate_java = true
+  sources = [ "web_sandbox_flags.mojom" ]
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+}
+
+mojom("mojom_content_security_policy") {
+  generate_java = true
+  sources = [ "content_security_policy.mojom" ]
+  public_deps = [
+    ":mojom_integrity_algorithm",
+    ":mojom_integrity_metadata",
+    ":mojom_source_location",
+    ":mojom_web_sandbox_flags",
+    "//url/mojom:url_mojom_gurl",
+    "//url/mojom:url_mojom_origin",
+  ]
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+}
+
 # These .mojom files are put in their own target to avoid a circular dependency,
 # which comes from the fact that the typemap for url_loader.mojom
 # (ResourceRequest) depends on them.
@@ -531,7 +647,6 @@ mojom("url_loader_base") {
     "chunked_data_pipe_getter.mojom",
     "clear_data_filter.mojom",
     "client_security_state.mojom",
-    "content_security_policy.mojom",
     "cors.mojom",
     "cross_origin_embedder_policy.mojom",
     "cross_origin_opener_policy.mojom",
@@ -542,26 +657,25 @@ mojom("url_loader_base") {
     "early_hints.mojom",
     "encoded_body_length.mojom",
     "fetch_api.mojom",
+    "fetch_retry_options.mojom",
     "http_raw_headers.mojom",
     "http_request_headers.mojom",
-    "integrity_algorithm.mojom",
     "ip_address_space.mojom",
     "isolation_info.mojom",
     "link_header.mojom",
     "load_timing_info.mojom",
+    "load_timing_internal_info.mojom",
     "network_change_manager.mojom",
     "network_interface.mojom",
     "network_interface_change_listener.mojom",
     "network_types.mojom",
     "no_vary_search.mojom",
-    "optional_bool.mojom",
     "parsed_headers.mojom",
     "parsed_request_cookie.mojom",
     "referrer_policy.mojom",
     "request_priority.mojom",
     "service_worker_router_info.mojom",
     "shared_dictionary_access_observer.mojom",
-    "source_location.mojom",
     "source_type.mojom",
     "sri_message_signature.mojom",
     "supports_loading_mode.mojom",
@@ -575,29 +689,35 @@ mojom("url_loader_base") {
     "url_response_head.mojom",
     "web_bundle_handle.mojom",
     "web_client_hints_types.mojom",
-    "web_sandbox_flags.mojom",
     "web_transport.mojom",
     "x_frame_options.mojom",
   ]
 
   public_deps = [
     ":cookies_mojom",
+    ":mojom_ad_auction",
     ":mojom_attribution",
+    ":mojom_connection_allowlist",
+    ":mojom_content_security_policy",
+    ":mojom_integrity_algorithm",
+    ":mojom_integrity_policy",
     ":mojom_ip_address",
+    ":mojom_network_isolation_partition",
     ":mojom_network_param",
+    ":mojom_permissions_policy",
     ":mojom_proxy_config",
     ":mojom_schemeful_site",
     ":mojom_shared_dictionary",
     ":mojom_shared_storage",
+    ":mojom_source_location",
+    ":mojom_storage_access_api",
+    ":mojom_unencoded_digest",
+    ":mojom_web_sandbox_flags",
     "//mojo/public/mojom/base",
     "//services/proxy_resolver/public/mojom",
     "//url/mojom:url_mojom_gurl",
     "//url/mojom:url_mojom_origin",
   ]
-
-  if (is_win) {
-    public_deps += [ "//services/proxy_resolver_win/public/mojom" ]
-  }
 
   enabled_features = []
   if (is_android || is_chromeos || is_linux) {
@@ -632,6 +752,22 @@ mojom("url_loader_base") {
       traits_headers =
           [ "//services/network/public/cpp/url_request_param_mojom_traits.h" ]
       traits_public_deps = [ "//net" ]
+    },
+    {
+      types = [
+        {
+          mojom = "network.mojom.ConnectionInfo"
+          cpp = "::net::HttpConnectionInfo"
+        },
+      ]
+      traits_headers = [
+        "//net/http/http_response_info.h",
+        "//services/network/public/cpp/network_ipc_param_traits.h",
+      ]
+      traits_public_deps = [
+        "//net",
+        "//services/network/public/cpp:ip_address_mojom_support",
+      ]
     },
     {
       types = [
@@ -769,8 +905,25 @@ mojom("url_loader_base") {
     {
       types = [
         {
+          mojom = "network.mojom.LoadTimingInternalInfo"
+          cpp = "::net::LoadTimingInternalInfo"
+        },
+      ]
+      traits_headers = [ "//services/network/public/cpp/load_timing_internal_info_mojom_traits.h" ]
+      traits_public_deps = [
+        "//base",
+        "//net",
+      ]
+    },
+    {
+      types = [
+        {
           mojom = "network.mojom.NetworkInterface"
           cpp = "::net::NetworkInterface"
+        },
+        {
+          mojom = "network.mojom.ConnectionType"
+          cpp = "::net::NetworkChangeNotifier::ConnectionType"
         },
       ]
       traits_headers =
@@ -802,46 +955,6 @@ mojom("url_loader_base") {
     },
   ]
 
-  if (is_p2p_enabled) {
-    shared_typemaps += [
-      {
-        types = [
-          {
-            mojom = "network.mojom.P2PPacketInfo"
-            cpp = "::network::P2PPacketInfo"
-          },
-          {
-            mojom = "network.mojom.P2PSendPacketMetrics"
-            cpp = "::network::P2PSendPacketMetrics"
-          },
-          {
-            mojom = "network.mojom.P2PPortRange"
-            cpp = "::network::P2PPortRange"
-          },
-          {
-            mojom = "network.mojom.P2PHostAndIPEndPoint"
-            cpp = "::network::P2PHostAndIPEndPoint"
-          },
-          {
-            mojom = "network.mojom.P2PSocketOption"
-            cpp = "::network::P2PSocketOption"
-          },
-          {
-            mojom = "network.mojom.P2PSocketType"
-            cpp = "::network::P2PSocketType"
-          },
-          {
-            mojom = "network.mojom.EcnMarking"
-            cpp = "::rtc::EcnMarking"
-          },
-        ]
-        traits_headers = [ "//services/network/public/cpp/p2p_param_traits.h" ]
-        traits_public_deps =
-            [ "//third_party/webrtc_overrides:webrtc_component" ]
-      },
-    ]
-  }
-
   cpp_typemaps = [
     {
       types = [
@@ -864,10 +977,6 @@ mojom("url_loader_base") {
         {
           mojom = "network.mojom.EffectiveConnectionType"
           cpp = "::net::EffectiveConnectionType"
-        },
-        {
-          mojom = "network.mojom.OriginPolicy"
-          cpp = "::network::OriginPolicy"
         },
         {
           mojom = "network.mojom.URLRequestRedirectInfo"
@@ -903,6 +1012,75 @@ mojom("url_loader_base") {
           mojom = "network.mojom.DeviceBoundSessionAccess"
           cpp = "::net::device_bound_sessions::SessionAccess"
         },
+        {
+          mojom = "network.mojom.DeviceBoundSessionDeletionReason"
+          cpp = "::net::device_bound_sessions::DeletionReason"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionRefreshResult"
+          cpp = "::net::device_bound_sessions::RefreshResult"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionChallengeResult"
+          cpp = "::net::device_bound_sessions::ChallengeResult"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionInclusionResult"
+          cpp = "::net::device_bound_sessions::InclusionResult"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionParams"
+          cpp = "::net::device_bound_sessions::SessionParams"
+          move_only = true
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionCreationDetails"
+          cpp = "::net::device_bound_sessions::CreationEventDetails"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionRefreshDetails"
+          cpp = "::net::device_bound_sessions::RefreshEventDetails"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionChallengeDetails"
+          cpp = "::net::device_bound_sessions::ChallengeEventDetails"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionTerminationDetails"
+          cpp = "::net::device_bound_sessions::TerminationEventDetails"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionEventTypeDetails"
+          cpp = "::net::device_bound_sessions::SessionEventTypeDetails"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionEvent"
+          cpp = "::net::device_bound_sessions::SessionEvent"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionError"
+          cpp = "::net::device_bound_sessions::SessionError::ErrorType"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionFailedRequest"
+          cpp = "::net::device_bound_sessions::FailedRequest"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionDisplay"
+          cpp = "::net::device_bound_sessions::SessionDisplay"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionInclusionRulesDisplay"
+          cpp = "::net::device_bound_sessions::SessionInclusionRulesDisplay"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionUrlRuleDisplay"
+          cpp = "::net::device_bound_sessions::UrlRuleDisplay"
+        },
+        {
+          mojom = "network.mojom.DeviceBoundSessionCookieCravingDisplay"
+          cpp = "::net::device_bound_sessions::CookieCravingDisplay"
+        },
       ]
       traits_headers = [
         "//services/network/public/cpp/device_bound_sessions_mojom_traits.h",
@@ -910,7 +1088,24 @@ mojom("url_loader_base") {
       traits_sources = [
         "//services/network/public/cpp/device_bound_sessions_mojom_traits.cc",
       ]
-      traits_public_deps = [ "//net" ]
+      traits_public_deps = [
+        "//components/unexportable_keys",
+        "//net",
+      ]
+    },
+    {
+      types = [
+        {
+          mojom = "network.mojom.WebTransportError"
+          cpp = "::net::WebTransportError"
+        },
+      ]
+      traits_headers =
+          [ "//services/network/public/cpp/web_transport_error_mojom_traits.h" ]
+      traits_public_deps = [
+        "//net",
+        "//services/network/public/cpp:ip_address_mojom_support",
+      ]
     },
   ]
 
@@ -1140,10 +1335,6 @@ mojom("mojom_first_party_sets") {
       shared_typemaps + [
         {
           types = [
-            {
-              mojom = "network.mojom.SiteIndex"
-              cpp = "::net::FirstPartySetEntry::SiteIndex"
-            },
             {
               mojom = "network.mojom.SiteType"
               cpp = "::net::SiteType"
@@ -1526,6 +1717,34 @@ mojom("mojom_host_resolver") {
   blink_cpp_typemaps = shared_cpp_typemaps
 }
 
+mojom("mojom_integrity_policy") {
+  generate_java = true
+  sources = [ "integrity_policy.mojom" ]
+
+  public_deps = []
+  if (!is_ios) {
+    export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+    export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+    export_header_blink = "third_party/blink/public/platform/web_common.h"
+  }
+
+  shared_cpp_typemaps = [
+    {
+      types = [
+        {
+          mojom = "network.mojom.IntegrityPolicy"
+          cpp = "::network::IntegrityPolicy"
+        },
+      ]
+      traits_headers =
+          [ "//services/network/public/cpp/integrity_policy_mojom_traits.h" ]
+    },
+  ]
+
+  cpp_typemaps = shared_cpp_typemaps
+  blink_cpp_typemaps = shared_cpp_typemaps
+}
+
 mojom("mojom_permissions_policy") {
   generate_java = true
   sources = [
@@ -1546,11 +1765,17 @@ mojom("mojom_permissions_policy") {
           mojom = "network.mojom.ParsedPermissionsPolicyDeclaration"
           cpp = "::network::ParsedPermissionsPolicyDeclaration"
         },
+        {
+          mojom = "network.mojom.PermissionsPolicy"
+          cpp = "::network::PermissionsPolicy"
+          default_constructible = false
+          move_only = true
+        },
       ]
       traits_headers = [ "//services/network/public/cpp/permissions_policy/permissions_policy_mojom_traits.h" ]
       traits_public_deps = [
-        "//services/network/public/cpp:cpp",
-        "//services/network/public/mojom:url_loader_base",
+        "//base",
+        "//services/network/public/cpp:web_platform",
         "//url/mojom:mojom_traits",
       ]
     },
@@ -1571,10 +1796,12 @@ mojom("mojom_permissions_policy") {
 mojom("mojom") {
   generate_java = true
   sources = [
+    "cache_encryption_provider.mojom",
     "cert_verifier_service.mojom",
     "cert_verifier_service_updater.mojom",
+    "connection_change_observer_client.mojom",
     "cookie_encryption_provider.mojom",
-    "cors_origin_pattern.mojom",
+    "ct_policy.mojom",
     "default_credentials.mojom",
     "dhcp_wpad_url_client.mojom",
     "digitally_signed.mojom",
@@ -1591,6 +1818,7 @@ mojom("mojom") {
     "network_service.mojom",
     "network_service_test.mojom",
     "oblivious_http_request.mojom",
+    "originating_process_id.mojom",
     "proxy_lookup_client.mojom",
     "proxy_resolving_socket.mojom",
     "reporting_service.mojom",
@@ -1609,6 +1837,7 @@ mojom("mojom") {
 
   public_deps = [
     ":cookies_mojom",
+    ":mojom_cors_origin_pattern",
     ":mojom_first_party_sets",
     ":mojom_host_resolver",
     ":mojom_ip_address",
@@ -1621,11 +1850,12 @@ mojom("mojom") {
     ":mojom_shared_storage",
     ":mojom_storage_access_api",
     ":mojom_structured_headers",
+    ":mojom_unencoded_digest",
     ":url_loader_base",
     ":websocket_mojom",
     "//components/content_settings/core/common:mojo_bindings",
-    "//components/ip_protection/mojom",
     "//components/os_crypt/async/common:common_mojom",
+    "//components/unexportable_keys/mojom",
     "//mojo/public/mojom/base",
     "//mojo/public/mojom/base:protobuf_support",
     "//sandbox/policy/mojom",
@@ -1634,10 +1864,6 @@ mojom("mojom") {
     "//url/mojom:url_mojom_origin",
     "//url/mojom:url_mojom_scheme_host_port",
   ]
-
-  if (is_win) {
-    public_deps += [ "//services/proxy_resolver_win/public/mojom" ]
-  }
 
   enabled_features = []
 
@@ -1680,6 +1906,45 @@ mojom("mojom") {
 
   # Typemaps which apply to both Blink and non-Blink bindings.
   shared_cpp_typemaps = []
+
+  if (is_p2p_enabled) {
+    shared_cpp_typemaps += [
+      {
+        types = [
+          {
+            mojom = "network.mojom.P2PPacketInfo"
+            cpp = "::network::P2PPacketInfo"
+          },
+          {
+            mojom = "network.mojom.P2PSendPacketMetrics"
+            cpp = "::network::P2PSendPacketMetrics"
+          },
+          {
+            mojom = "network.mojom.P2PPortRange"
+            cpp = "::network::P2PPortRange"
+          },
+          {
+            mojom = "network.mojom.P2PHostAndIPEndPoint"
+            cpp = "::network::P2PHostAndIPEndPoint"
+          },
+          {
+            mojom = "network.mojom.P2PSocketOption"
+            cpp = "::network::P2PSocketOption"
+          },
+          {
+            mojom = "network.mojom.P2PSocketType"
+            cpp = "::network::P2PSocketType"
+          },
+          {
+            mojom = "network.mojom.EcnMarking"
+            cpp = "::webrtc::EcnMarking"
+          },
+        ]
+        traits_headers = [ "//services/network/public/cpp/p2p_param_traits.h" ]
+        traits_public_deps = [ "//services/network/public/cpp:cpp_p2p" ]
+      },
+    ]
+  }
 
   # Typemaps applied only to non-Blink bindings
   cpp_typemaps = [
@@ -1813,6 +2078,54 @@ mojom("mojom") {
           [ "//services/network/public/cpp/hash_value_mojom_traits.cc" ]
       traits_public_deps = [ "//net" ]
     },
+    {
+      types = [
+        {
+          mojom = "network.mojom.ConnectionKeepAliveConfig"
+          cpp = "::net::ConnectionKeepAliveConfig"
+        },
+        {
+          mojom = "network.mojom.NetworkChangeEvent"
+          cpp = "::net::NetworkChangeEvent"
+        },
+      ]
+      traits_headers = [ "//services/network/public/cpp/connection_change_observer_client_mojom_traits.h" ]
+      traits_sources = [ "//services/network/public/cpp/connection_change_observer_client_mojom_traits.cc" ]
+      traits_public_deps = [ "//net" ]
+    },
+    {
+      types = [
+        {
+          mojom = "network.mojom.RendererProcessId"
+          cpp = "::network::RendererProcessId"
+          copyable_pass_by_value = true
+        },
+      ]
+      traits_headers =
+          [ "//services/network/public/cpp/renderer_process_id_mojom_traits.h" ]
+      traits_sources = [
+        "//services/network/public/cpp/renderer_process_id_mojom_traits.cc",
+      ]
+      traits_public_deps = [ "//base" ]
+    },
+    {
+      types = [
+        {
+          mojom = "network.mojom.OriginatingProcessId"
+          cpp = "::network::OriginatingProcessId"
+        },
+      ]
+      traits_headers = [
+        "//services/network/public/cpp/originating_process_id_mojom_traits.h",
+      ]
+      traits_sources = [
+        "//services/network/public/cpp/originating_process_id_mojom_traits.cc",
+      ]
+      traits_public_deps = [
+        "//base",
+        "//services/network/public/cpp:cpp_base",
+      ]
+    },
   ]
 
   if (enable_reporting) {
@@ -1820,7 +2133,7 @@ mojom("mojom") {
       {
         types = [
           {
-            mojom = "network::mojom::ReportingApiReportStatus"
+            mojom = "network.mojom.ReportingApiReportStatus"
             cpp = "::net::ReportingReport::Status"
           },
           {

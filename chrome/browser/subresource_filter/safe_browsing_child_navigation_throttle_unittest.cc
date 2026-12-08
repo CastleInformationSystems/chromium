@@ -7,6 +7,8 @@
 #include <memory>
 
 #include "base/functional/bind.h"
+#include "base/strings/stringprintf.h"
+#include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
@@ -17,13 +19,15 @@
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/features.h"
+#include "components/subresource_filter/content/browser/child_frame_navigation_test_utils.h"
 #include "components/subresource_filter/content/browser/profile_interaction_manager.h"
-#include "components/subresource_filter/content/shared/browser/child_frame_navigation_test_utils.h"
 #include "components/subresource_filter/core/browser/subresource_filter_constants.h"
 #include "components/subresource_filter/core/common/common_features.h"
 #include "components/subresource_filter/core/mojom/subresource_filter.mojom.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/test/navigation_simulator.h"
+#include "content/public/test/test_navigation_throttle_inserter.h"
+#include "net/base/features.h"
 #include "services/network/public/cpp/features.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
@@ -50,8 +54,6 @@ class SafeBrowsingChildNavigationThrottleAdTaggingTest
     scoped_feature_list_.InitWithFeaturesAndParameters(
         {{subresource_filter::kTPCDAdHeuristicSubframeRequestTagging,
           {{"check_exceptions", "true"}}},
-         {net::features::kTopLevelTpcdTrialSettings, {}},
-         {net::features::kTpcdTrialSettings, {}},
          {content_settings::features::kTrackingProtection3pcd, {}}},
         {});
 
@@ -60,6 +62,8 @@ class SafeBrowsingChildNavigationThrottleAdTaggingTest
         HostContentSettingsMapFactory::GetForProfile(browser_context());
     profile_interaction_manager_ = std::make_unique<ProfileInteractionManager>(
         SubresourceFilterProfileContextFactory::GetForProfile(profile()));
+
+    SetUpThrottleInserter();
   }
 
   // content::RenderViewHostTestHarness:
@@ -73,21 +77,32 @@ class SafeBrowsingChildNavigationThrottleAdTaggingTest
   void DidStartNavigation(
       content::NavigationHandle* navigation_handle) override {
     ASSERT_FALSE(navigation_handle->IsInMainFrame());
-    // The |parent_filter_| is the parent frame's filter. Do not register a
-    // throttle if the parent is not activated with a valid filter.
-    if (parent_filter_) {
-      auto throttle = std::make_unique<SafeBrowsingChildNavigationThrottle>(
-          navigation_handle, parent_filter_.get(),
-          profile_interaction_manager_->AsWeakPtr(),
-          base::BindRepeating([](const GURL& filtered_url) {
-            return base::StringPrintf(
-                kDisallowChildFrameConsoleMessageFormat,
-                filtered_url.possibly_invalid_spec().c_str());
-          }),
-          /*ad_evidence=*/std::nullopt);
-      ASSERT_NE(nullptr, throttle->GetNameForLogging());
-      navigation_handle->RegisterThrottleForTesting(std::move(throttle));
-    }
+  }
+
+  void SetUpThrottleInserter() {
+    throttle_inserter_ =
+        std::make_unique<content::TestNavigationThrottleInserter>(
+            content::RenderViewHostTestHarness::web_contents(),
+            base::BindLambdaForTesting(
+                [&](content::NavigationThrottleRegistry& registry) -> void {
+                  // The |parent_filter_| is the parent frame's filter. Do not
+                  // register a throttle if the parent is not activated with a
+                  // valid filter.
+                  if (parent_filter_) {
+                    auto throttle =
+                        std::make_unique<SafeBrowsingChildNavigationThrottle>(
+                            registry, parent_filter_.get(),
+                            profile_interaction_manager_->AsWeakPtr(),
+                            base::BindRepeating([](const GURL& filtered_url) {
+                              return base::StringPrintf(
+                                  kDisallowChildFrameConsoleMessageFormat,
+                                  filtered_url.possibly_invalid_spec().c_str());
+                            }),
+                            /*ad_evidence=*/std::nullopt);
+                    EXPECT_NE(nullptr, throttle->GetNameForLogging());
+                    registry.AddThrottle(std::move(throttle));
+                  }
+                }));
   }
 
   void CreateSubframeAndInitNavigation(const GURL& first_url,
@@ -102,9 +117,9 @@ class SafeBrowsingChildNavigationThrottleAdTaggingTest
     navigation_simulator_->SetAutoAdvance(false);
   }
 
-  void Create3pTrialSetting(GURL first_party_url, GURL third_party_url) {
+  void Create3pCookieException(GURL first_party_url, GURL third_party_url) {
     settings_map_->SetContentSettingDefaultScope(
-        third_party_url, first_party_url, ContentSettingsType::TPCD_TRIAL,
+        third_party_url, first_party_url, ContentSettingsType::COOKIES,
         CONTENT_SETTING_ALLOW);
   }
 
@@ -113,6 +128,7 @@ class SafeBrowsingChildNavigationThrottleAdTaggingTest
 
   scoped_refptr<HostContentSettingsMap> settings_map_;
   std::unique_ptr<ProfileInteractionManager> profile_interaction_manager_;
+  std::unique_ptr<content::TestNavigationThrottleInserter> throttle_inserter_;
 };
 
 TEST_F(SafeBrowsingChildNavigationThrottleAdTaggingTest,
@@ -136,8 +152,8 @@ TEST_F(SafeBrowsingChildNavigationThrottleAdTaggingTest,
 TEST_F(SafeBrowsingChildNavigationThrottleAdTaggingTest,
        FrameNavigationDeferredIfExceptionMatch) {
   base::HistogramTester histogram_tester;
-  Create3pTrialSetting(GURL("https://example.test"),
-                       GURL("https://excepted-child-frame.test"));
+  Create3pCookieException(GURL("https://example.test"),
+                          GURL("https://excepted-child-frame.test"));
 
   InitializeDocumentSubresourceFilter(GURL("https://example.test"),
                                       mojom::ActivationLevel::kDryRun);
@@ -151,8 +167,8 @@ TEST_F(SafeBrowsingChildNavigationThrottleAdTaggingTest,
 
 TEST_F(SafeBrowsingChildNavigationThrottleAdTaggingTest,
        FrameRedirectNavigationDeferredIfExceptionMatch) {
-  Create3pTrialSetting(GURL("https://example.test"),
-                       GURL("https://excepted-child-frame.test"));
+  Create3pCookieException(GURL("https://example.test"),
+                          GURL("https://excepted-child-frame.test"));
 
   InitializeDocumentSubresourceFilter(GURL("https://example.test"),
                                       mojom::ActivationLevel::kDryRun);
@@ -191,8 +207,6 @@ class SafeBrowsingChildNavigationThrottleExceptionCheckDisabledTest
     scoped_feature_list_.InitWithFeaturesAndParameters(
         {{subresource_filter::kTPCDAdHeuristicSubframeRequestTagging,
           {{"check_exceptions", "false"}}},
-         {net::features::kTopLevelTpcdTrialSettings, {}},
-         {net::features::kTpcdTrialSettings, {}},
          {content_settings::features::kTrackingProtection3pcd, {}}},
         {});
 
@@ -201,6 +215,8 @@ class SafeBrowsingChildNavigationThrottleExceptionCheckDisabledTest
         HostContentSettingsMapFactory::GetForProfile(browser_context());
     profile_interaction_manager_ = std::make_unique<ProfileInteractionManager>(
         SubresourceFilterProfileContextFactory::GetForProfile(profile()));
+
+    SetUpThrottleInserter();
   }
 };
 

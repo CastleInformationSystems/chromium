@@ -10,14 +10,18 @@
 #include <string>
 
 #include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
 #include "base/types/pass_key.h"
+#include "content/browser/preloading/preload_serving_metrics_holder.h"
 #include "content/browser/preloading/prerender/prerender_attributes.h"
 #include "content/browser/preloading/prerender/prerender_final_status.h"
+#include "content/browser/preloading/speculation_rules/speculation_rules_tags.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/navigation_controller_delegate.h"
 #include "content/common/content_export.h"
+#include "content/public/browser/prerender_host_id.h"
 #include "content/public/browser/render_frame_host.h"
 #include "net/http/http_no_vary_search_data.h"
 #include "third_party/blink/public/mojom/navigation/navigation_params.mojom-forward.h"
@@ -53,8 +57,7 @@ class WebContentsImpl;
 // process via SpeculationHostImpl or will directly be created for
 // browser-initiated prerendering (this code path is not implemented yet). This
 // is owned by PrerenderHostRegistry.
-class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
-                                     public NavigationControllerDelegate {
+class CONTENT_EXPORT PrerenderHost {
  public:
   // These values are persisted to logs. Entries should not be renumbered and
   // numeric values should never be reused.
@@ -86,7 +89,8 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
     kIsHistoryNavigationInNewChildFrame = 22,
     // kReferrerPolicy = 23,  Obsolete
     kRequestDestination = 24,
-    kMaxValue = kRequestDestination,
+    kIsOverridingUserAgent = 25,
+    kMaxValue = kIsOverridingUserAgent,
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/navigation/enums.xml:PrerenderActivationNavigationParamsMatch)
 
@@ -118,7 +122,10 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
     kNoVarySearchHeaderReceivedButNotMatched = 7,
     kNoVarySearchHeaderReceivedButDefaultValue = 8,
 
-    kMaxValue = kNoVarySearchHeaderReceivedButDefaultValue,
+    kUnknownFailure = 9,
+    kPrerenderNavigationFailed = 10,
+
+    kMaxValue = kPrerenderNavigationFailed,
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/navigation/enums.xml:PrerenderWaitingForHeadersFinishedReason)
 
@@ -131,7 +138,7 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
 
     // Called from PrerenderHost::ReadyToCommitNavigation when headers are
     // received for the initial navigation.
-    virtual void OnHeadersReceived() {}
+    virtual void OnHeadersReceived(NavigationHandle& navigation_handle) {}
 
     // Called from PrerenderHost::OnWaitingForHeadersStarted when we start
     // blocking navigation waiting for headers.
@@ -142,7 +149,6 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
     // Called from PrerenderHost::OnWaitingForHeadersFinished when we are
     // done blocking navigation waiting for headers.
     virtual void OnWaitingForHeadersFinished(
-        NavigationHandle& navigation_handle,
         WaitingForHeadersFinishedReason reason) {}
 
     // Called from PrerenderHost::RecordFailedFinalStatusImpl when prerendering
@@ -163,6 +169,11 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   // Similar to GetPrerenderHostFromFrameTreeNode() but `frame_tree_node` must
   // be in prerendering.
   static PrerenderHost& GetFromFrameTreeNode(FrameTreeNode& frame_tree_node);
+  static PrerenderHost& GetFromFrameTree(FrameTree* frame_tree);
+
+  // Returns the root FrameTreeNodeId of the prerendered page corresponding to
+  // `id`. Returns an invalid FrameTreeNodeId if it is not found.
+  static FrameTreeNodeId GetFrameTreeNodeIdForId(PrerenderHostId id);
 
   // Checks whether two headers are the same in a case-insensitive and
   // order-insensitive way.
@@ -181,60 +192,27 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
       const std::string& prerender_headers_str,
       PreloadingTriggerType trigger_type,
       const std::string& histogram_suffix,
+      bool allow_x_header_mismatch,
       PrerenderCancellationReason& reason);
 
   // Sets a callback to be called on PrerenderHost creation.
   static void SetHostCreationCallbackForTesting(
-      base::OnceCallback<void(FrameTreeNodeId host_id)> callback);
+      base::OnceCallback<void(PrerenderHostId host_id)> callback);
 
-  PrerenderHost(const PrerenderAttributes& attributes,
+  PrerenderHost(std::unique_ptr<PrerenderHost> reuse_host,
+                const PrerenderAttributes& attributes,
                 WebContentsImpl& web_contents,
                 base::WeakPtr<PreloadingAttempt> attempt,
                 std::unique_ptr<DevToolsPrerenderAttempt> devtools_attempt);
-  ~PrerenderHost() override;
+  ~PrerenderHost();
 
   PrerenderHost(const PrerenderHost&) = delete;
   PrerenderHost& operator=(const PrerenderHost&) = delete;
   PrerenderHost(PrerenderHost&&) = delete;
   PrerenderHost& operator=(PrerenderHost&&) = delete;
 
-  // FrameTree::Delegate
-
-  // TODO(crbug.com/40177943): Correctly handle load events. Ignored for
-  // now as it confuses WebContentsObserver instances because they can not
-  // distinguish between the different FrameTrees.
-
-  void LoadingStateChanged(LoadingState new_state) override {}
-  void DidStartLoading(FrameTreeNode* frame_tree_node) override {}
-  void DidStopLoading() override;
-  bool IsHidden() override;
-  FrameTree* LoadingTree() override;
-  FrameTreeNodeId GetOuterDelegateFrameTreeNodeId() override;
-  RenderFrameHostImpl* GetProspectiveOuterDocument() override;
-  void SetFocusedFrame(FrameTreeNode* node, SiteInstanceGroup* source) override;
-  FrameTree* GetOwnedPictureInPictureFrameTree() override;
-  FrameTree* GetPictureInPictureOpenerFrameTree() override;
-  bool OnRenderFrameProxyVisibilityChanged(
-      RenderFrameProxyHost* render_frame_proxy_host,
-      blink::mojom::FrameVisibility visibility) override;
-
-  // NavigationControllerDelegate
-  void NotifyNavigationStateChangedFromController(
-      InvalidateTypes changed_flags) override {}
-  void NotifyBeforeFormRepostWarningShow() override {}
-  void NotifyNavigationEntryCommitted(
-      const LoadCommittedDetails& load_details) override {}
-  void NotifyNavigationEntryChanged(
-      const EntryChangedDetails& change_details) override {}
-  void NotifyNavigationListPruned(
-      const PrunedDetails& pruned_details) override {}
-  void NotifyNavigationEntriesDeleted() override {}
-  void ActivateAndShowRepostFormWarningDialog() override;
-  bool ShouldPreserveAbortedURLs() override;
-  void UpdateOverridingUserAgent() override {}
-
   NavigationControllerImpl& GetNavigationController() {
-    return frame_tree_->controller();
+    return GetFrameTree()->controller();
   }
 
   // Returns false if prerendering hasn't been started.
@@ -337,6 +315,14 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   // already received. These cases should be checked by `IsUrlMatch()`.
   bool IsNoVarySearchHintUrlMatch(const GURL& url) const;
 
+  // Returns true if the given `url` is the same origin as the initial_url.
+  bool IsUrlSameOrigin(const GURL& url) const;
+
+  // Returns true if the given `url` is the same site as the initial_url.
+  bool IsUrlSameSite(const GURL& url) const;
+
+  bool IsReusable() const { return attributes_.allow_reuse; }
+
   // Called when the prerender pages asks the client to change the Accept Client
   // Hints. The instruction applies to the prerendering page before activation,
   // and will be persisted to the global setting upon activation.
@@ -364,6 +350,7 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
 
   bool IsBrowserInitiated() { return attributes_.IsBrowserInitiated(); }
 
+  PrerenderHostId prerender_host_id() const { return prerender_host_id_; }
   FrameTreeNodeId frame_tree_node_id() const { return frame_tree_node_id_; }
 
   base::WeakPtr<WebContents> initiator_web_contents() {
@@ -386,7 +373,7 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   }
 
   std::optional<blink::mojom::SpeculationEagerness> eagerness() const {
-    return attributes_.eagerness;
+    return attributes_.GetEagerness();
   }
 
   base::WeakPtr<PreloadingAttempt> preloading_attempt() { return attempt_; }
@@ -410,9 +397,19 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
     return attributes_.should_prepare_paint_tree;
   }
 
+  bool should_pause_javascript_execution() const {
+    return attributes_.prerender_action_type ==
+           blink::mojom::SpeculationAction::kPrerenderUntilScript;
+  }
+  blink::mojom::SpeculationAction speculation_action() const {
+    return attributes_.prerender_action_type;
+  }
+
   bool IsInitialNavigation(const NavigationRequest& navigation_request) const;
 
   bool were_headers_received() const { return were_headers_received_; }
+
+  bool host_reused() const { return host_reused_; }
 
   // Gets the timeout configured for waiting on head.
   base::TimeDelta WaitUntilHeadTimeout();
@@ -421,8 +418,12 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   void OnWaitingForHeadersStarted(NavigationHandle& navigation_handle,
                                   WaitingForHeadersStartedReason reason);
   // Called when we stop blocking navigation while waiting for headers.
-  void OnWaitingForHeadersFinished(NavigationHandle& navigation_handle,
-                                   WaitingForHeadersFinishedReason reason);
+  void OnWaitingForHeadersFinished(WaitingForHeadersFinishedReason reason);
+
+  // Whether to allow cross-origin subframes to be prerendered.
+  bool AllowCrossOriginSubframeNavigation() const {
+    return allow_cross_origin_subframe_navigation_;
+  }
 
   // Returns true iff prefetch ahead of prerender is not available for this
   // prerender and this prerender should be aborted.
@@ -435,7 +436,99 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   // fetch, we need to abort the prerender. This method judges a condition.
   bool ShouldAbortNavigationBecausePrefetchUnavailable() const;
 
+  void AddAdditionalRequestHeaders(net::HttpRequestHeaders& headers,
+                                   FrameTreeNode& navigating_frame_tree_node);
+
+  // Called just before cancellation
+  void OnWillBeCancelled(const PrerenderCancellationReason& reason);
+
+  const PreloadPipelineInfo& preload_pipeline_info() const {
+    return *attributes_.preload_pipeline_info.get();
+  }
+  scoped_refptr<PreloadPipelineInfoImpl> preload_pipeline_info_scoped_refptr() {
+    return attributes_.preload_pipeline_info;
+  }
+
+  // Returns whether the initiator page is overriding user agents. The initiator
+  // page may be retrieved differently between renderer-initiated and
+  // browser-initiated prerender.
+  bool IsInitiatorOverridingUserAgent();
+
+  base::WeakPtr<PrerenderHost> GetWeakPtr();
+
  private:
+  // The helper class to make the frame tree movable among different
+  // PrerenderHosts. When moving the prerender host to the new owner, we need to
+  // redirect the function calls to the delegates.
+  class PrerenderFrameTreeDelegate : public FrameTree::Delegate,
+                                     public NavigationControllerDelegate {
+   public:
+    // TODO(crbug.com/40177943): Correctly handle load events. Ignored for
+    // now as it confuses WebContentsObserver instances because they can not
+    // distinguish between the different FrameTrees.
+    PrerenderFrameTreeDelegate(BrowserContext* browser_context,
+                               WebContentsImpl& web_contents,
+                               PrerenderHost& prerender_host);
+
+    // FrameTree::Delegate
+    void LoadingStateChanged(LoadingState new_state) override {}
+    void DidStartLoading(FrameTreeNode* frame_tree_node) override {}
+    void DidStopLoading() override;
+    bool IsHidden() override;
+    FrameTree* LoadingTree() override;
+    FrameTreeNodeId GetOuterDelegateFrameTreeNodeId() override;
+    RenderFrameHostImpl* GetProspectiveOuterDocument() override;
+    void SetFocusedFrame(FrameTreeNode* node,
+                         SiteInstanceGroup* source) override;
+    FrameTree* GetOwnedDocumentPictureInPictureFrameTree() override;
+    FrameTree* GetDocumentPictureInPictureOpenerFrameTree() override;
+    bool OnRenderFrameProxyVisibilityChanged(
+        RenderFrameProxyHost* render_frame_proxy_host,
+        blink::mojom::FrameVisibility visibility) override;
+    PrerenderHostId GetPrerenderHostId() override;
+
+    // NavigationControllerDelegate
+    void NotifyNavigationStateChangedFromController(
+        InvalidateTypes changed_flags) override {}
+    void NotifyBeforeFormRepostWarningShow() override {}
+    void NotifyNavigationEntryCommitted(
+        const LoadCommittedDetails& load_details) override {}
+    void NotifyNavigationEntryChanged(
+        const EntryChangedDetails& change_details) override {}
+    void NotifyNavigationListPruned(
+        const PrunedDetails& pruned_details) override {}
+    void NotifyNavigationEntriesDeleted() override {}
+    void ActivateAndShowRepostFormWarningDialog() override;
+    bool ShouldPreserveAbortedURLs() override;
+    void UpdateOverridingUserAgent() override {}
+#if BUILDFLAG(IS_ANDROID)
+    scoped_refptr<viz::RasterContextProvider> GetRasterContextProvider()
+        override;
+    gfx::ColorSpace GetOutputColorSpace(gfx::ContentColorUsage color_usage,
+                                        bool needs_alpha) override;
+#endif  // BUILDFLAG(IS_ANDROID)
+
+    LoadingOutcome WaitForLoadStopForTesting();
+
+    ~PrerenderFrameTreeDelegate() override;
+
+   private:
+    friend class PrerenderHost;
+
+    // The PrerenderHost owns a 1:1 relationship to the
+    // PrerenderFrameTreeDelegate so it is safe to store a raw_ptr.
+    raw_ref<PrerenderHost> prerender_host_;
+    std::unique_ptr<FrameTree> frame_tree_;
+
+    // Used for testing, this closure is only set when waiting a page to be
+    // either loaded for prerendering. |frame_tree_| provides us with a trigger
+    // for when the page is loaded.
+    base::OnceCallback<void(PrerenderHost::LoadingOutcome)>
+        on_wait_loading_finished_;
+  };
+
+  FrameTree* GetFrameTree() { return frame_tree_delegate_->frame_tree_.get(); }
+
   void RecordFailedFinalStatusImpl(const PrerenderCancellationReason& reason);
 
   // Asks the registry to cancel prerendering.
@@ -451,17 +544,25 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   AreBeginNavigationParamsCompatibleWithNavigation(
       const GURL& potential_activation_url,
       const blink::mojom::BeginNavigationParams& potential_activation,
-      bool allow_initiator_and_transition_mismatch,
+      bool allow_partial_mismatch,
       PrerenderCancellationReason& reason);
   ActivationNavigationParamsMatch
   AreCommonNavigationParamsCompatibleWithNavigation(
       const blink::mojom::CommonNavigationParams& potential_activation,
-      bool allow_initiator_and_transition_mismatch);
+      bool allow_partial_mismatch);
+  // This function only checks partial parameters since `CommitNavigationParams`
+  // is not fully prepared at the point of the prerender activation check.
+  ActivationNavigationParamsMatch
+  AreCommitNavigationParamsCompatibleWithNavigation(
+      const blink::mojom::CommitNavigationParams& potential_activation);
 
   void MaybeSetNoVarySearch(network::mojom::NoVarySearchWithParseError&
                                 no_vary_search_with_parse_error);
 
   const PrerenderAttributes attributes_;
+
+  // The unique id of this PrerenderHost.
+  const PrerenderHostId prerender_host_id_;
 
   // Indicates if this PrerenderHost is ready for activation.
   bool is_ready_for_activation_ = false;
@@ -478,7 +579,13 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   // `Report*(base_name, trigger_type(), embedder_suffix())`
   const std::string metric_suffix_;
 
-  base::ObserverList<Observer> observers_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      Observer,
+      /*check_empty=*/false,
+      /*reentrancy=*/
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observers_;
 
   // Stores the attempt corresponding to this prerender to log various metrics.
   // We use a WeakPtr here to avoid inadvertent UAF. `attempt_` can get deleted
@@ -492,6 +599,12 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   // for a navigation.
   blink::mojom::BeginNavigationParamsPtr begin_params_;
   blink::mojom::CommonNavigationParamsPtr common_params_;
+  // To check values of `is_overriding_user_agent` of `CommitNavigationParams`
+  // as a workaround for crbug.com/40252581. This field must be set at the same
+  // time with `begin_params_` and `common_params_`.
+  // TODO(crbug.com/474391717): Save whole `CommitNavigationParams` once further
+  // checking is needed.
+  bool commit_params_is_overriding_user_agent_ = false;
 
   // Stores the client hints type that applies to this page.
   base::flat_map<url::Origin, std::vector<network::mojom::WebClientHintsType>>
@@ -505,17 +618,12 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
   // PrerenderHost.
   const raw_ref<WebContentsImpl> web_contents_;
 
-  // Used for testing, this closure is only set when waiting a page to be either
-  // loaded for prerendering. |frame_tree_| provides us with a trigger for when
-  // the page is loaded.
-  base::OnceCallback<void(PrerenderHost::LoadingOutcome)>
-      on_wait_loading_finished_;
-
   // Frame tree created for the prerenderer to load the page and prepare it for
   // a future activation. During activation, the prerendered page will be taken
-  // out from |frame_tree_| and moved over to |web_contents_|'s primary frame
-  // tree, while |frame_tree_| will be deleted.
-  std::unique_ptr<FrameTree> frame_tree_;
+  // out from |frame_tree_delegate_.frame_tree_| and moved over to
+  // |web_contents_|'s primary frame tree, while |frame_tree_delegate_| will be
+  // deleted.
+  std::unique_ptr<PrerenderFrameTreeDelegate> frame_tree_delegate_;
 
   // No-Vary-Search header information for the main frame of the prerendered
   // page.
@@ -525,6 +633,15 @@ class CONTENT_EXPORT PrerenderHost : public FrameTree::Delegate,
 
   // True if headers were received.
   bool were_headers_received_ = false;
+
+  const bool host_reused_ = false;
+
+  std::unique_ptr<PreloadServingMetrics>
+      prerender_initial_preload_serving_metrics_;
+  // True if cross-origin subframe navigations are allowed.
+  bool allow_cross_origin_subframe_navigation_ = false;
+
+  base::WeakPtrFactory<PrerenderHost> weak_factory_{this};
 };
 
 }  // namespace content

@@ -12,6 +12,7 @@
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/threading/thread_restrictions.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/task_manager/mock_web_contents_task_manager.h"
 #include "chrome/browser/task_manager/providers/web_contents/web_contents_tags_manager.h"
 #include "chrome/browser/ui/browser.h"
@@ -159,7 +160,7 @@ class TabContentsTagTest : public InProcessBrowserTest {
   // title (e.g. via the <title> tag).
   std::u16string GetDefaultTitleForUrl(const GURL& url) const {
     std::u16string title =
-        base::UTF8ToUTF16(url.host() + ":" + url.port() + url.path());
+        base::UTF8ToUTF16(url.GetHost() + ":" + url.GetPort() + url.GetPath());
     return l10n_util::GetStringFUTF16(IDS_TASK_MANAGER_TAB_PREFIX, title);
   }
 
@@ -178,6 +179,12 @@ class TabContentsTagTest : public InProcessBrowserTest {
   GURL GetUrlOfFile(const char* test_page_file) const {
     return embedded_test_server()->GetURL(test_page_file);
   }
+
+ private:
+  // TODO(https://crbug.com/423465927): Explore a better approach to make the
+  // existing tests run with the prewarm feature enabled.
+  test::ScopedPrewarmFeatureList prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
 };
 
 // Tests that TabContentsTags are being recorded correctly by the
@@ -270,7 +277,7 @@ IN_PROC_BROWSER_TEST_F(TabContentsTagTest, PostExistingTaskProviding) {
 }
 
 // Test that the default favicon is shown in the task manager after navigating
-// from a page with a favicon to a page without a favicon. crbug.com/528924
+// from a page with a favicon to a page without a favicon. crbug.com/40434621
 IN_PROC_BROWSER_TEST_F(TabContentsTagTest, NavigateToPageNoFavicon) {
   // We start with the "about:blank" tab.
   MockWebContentsTaskManager task_manager;

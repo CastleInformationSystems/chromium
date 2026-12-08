@@ -13,6 +13,7 @@
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
@@ -29,8 +30,8 @@
 #include "chrome/browser/task_manager/task_manager_tester.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_dialogs.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/task_manager/task_manager_table_model.h"
@@ -39,6 +40,7 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/grit/generated_resources.h"
+#include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/infobars/content/content_infobar_manager.h"
@@ -134,7 +136,7 @@ class TaskManagerBrowserTest : public extensions::ExtensionBrowserTest {
   }
 
   GURL GetTestURL() {
-    return ui_test_utils::GetTestUrl(
+    return chrome_test_utils::GetTestUrl(
         base::FilePath(base::FilePath::kCurrentDirectory),
         base::FilePath(kTitle1File));
   }
@@ -294,7 +296,7 @@ IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest, KillTab) {
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(2, MatchAnyTab()));
 }
 
-// Regression test for http://crbug.com/444945.
+// Regression test for http://crbug.com/41149820.
 IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest, NavigateAwayFromHungRenderer) {
   ShowTaskManager();
 
@@ -623,7 +625,7 @@ IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest, ReloadExtension) {
 }
 
 // Checks that task manager counts a worker thread JS heap size.
-// http://crbug.com/241066
+// http://crbug.com/41012512
 IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest, WebWorkerJSHeapMemory) {
   // Workers require a trustworthy (e.g. https) context.
   net::EmbeddedTestServer https_server(net::EmbeddedTestServer::TYPE_HTTPS);
@@ -699,8 +701,8 @@ IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest, JSHeapMemory) {
 }
 
 #if defined(MEMORY_SANITIZER) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-// This tests times out when MSan is enabled. See https://crbug.com/890313.
-// Failing on Linux CFI. See https://crbug.com/995132.
+// This tests times out when MSan is enabled. See https://crbug.com/41417851.
+// Failing on Linux CFI. See https://crbug.com/41476833.
 #define MAYBE_SentDataObserved DISABLED_SentDataObserved
 #else
 #define MAYBE_SentDataObserved SentDataObserved
@@ -737,16 +739,14 @@ IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest, MAYBE_SentDataObserved) {
   // There shouldn't be too much usage on the browser process. Note that it
   // should be the first row since tasks are sorted by process ID then by task
   // ID.
-  if (base::FeatureList::IsEnabled(features::kTaskManagerDesktopRefresh)) {
-    model()->UpdateModel(DisplayCategory::kSystem, u"");
-  }
+  model()->UpdateModel(DisplayCategory::kSystem, u"");
   EXPECT_GE(20000,
             model()->GetColumnValue(ColumnSpecifier::TOTAL_NETWORK_USE, 0));
 }
 
 #if defined(MEMORY_SANITIZER) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-// This tests times out when MSan is enabled. See https://crbug.com/890313.
-// Failing on Linux CFI. See https://crbug.com/995132.
+// This tests times out when MSan is enabled. See https://crbug.com/41417851.
+// Failing on Linux CFI. See https://crbug.com/41476833.
 #define MAYBE_TotalSentDataObserved DISABLED_TotalSentDataObserved
 #else
 #define MAYBE_TotalSentDataObserved TotalSentDataObserved
@@ -801,9 +801,7 @@ IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest, MAYBE_TotalSentDataObserved) {
   // There shouldn't be too much usage on the browser process. Note that it
   // should be the first row since tasks are sorted by process ID then by task
   // ID.
-  if (base::FeatureList::IsEnabled(features::kTaskManagerDesktopRefresh)) {
-    model()->UpdateModel(DisplayCategory::kSystem, u"");
-  }
+  model()->UpdateModel(DisplayCategory::kSystem, u"");
   EXPECT_GE(20000,
             model()->GetColumnValue(ColumnSpecifier::TOTAL_NETWORK_USE, 0));
 }
@@ -924,7 +922,7 @@ IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest, HistoryNavigationInNewTab) {
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(1, MatchTab("title1.html")));
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(2, MatchAnyTab()));
 
-  // In http://crbug.com/738169, the task_manager::Task for the background tab
+  // In http://crbug.com/40088230, the task_manager::Task for the background tab
   // was created with process id 0, resulting in zero values for all process
   // metrics. Ensure that this is not the case.
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerStatToExceed(
@@ -1029,12 +1027,13 @@ IN_PROC_BROWSER_TEST_P(TaskManagerOOPIFBrowserTest, SubframeHistoryNavigation) {
 IN_PROC_BROWSER_TEST_P(TaskManagerOOPIFBrowserTest, KillSubframe) {
   ShowTaskManager();
 
+  // Navigate to a page A(B,C).
   content::TestNavigationObserver navigation_observer(
       browser()->tab_strip_model()->GetActiveWebContents());
   GURL main_url(embedded_test_server()->GetURL(
       "/cross-site/a.com/iframe_cross_site.html"));
   int expected_c_subframes = 1;
-  if (content::IsIsolatedOriginRequiredToGuaranteeDedicatedProcess()) {
+  if (!content::AreAllSitesIsolatedForTesting()) {
     // Isolate b.com so that it will be forced into a separate process. This
     // will prevent the main frame and c.com subframe from being placed in the
     // the process that gets killed by this test.
@@ -1072,12 +1071,12 @@ IN_PROC_BROWSER_TEST_P(TaskManagerOOPIFBrowserTest, KillSubframe) {
   // Remember |b_url| to be able to later renavigate to the same URL without
   // doing any process swaps (we want to avoid redirects that would happen
   // when going through /cross-site/foo.com/..., because
-  // https://crbug.com/642958 wouldn't repro in presence of process swaps).
+  // https://crbug.com/40483075 wouldn't repro in presence of process swaps).
   navigation_observer.Wait();
   auto* b_frame =
       ChildFrameAt(browser()->tab_strip_model()->GetActiveWebContents(), 0);
   GURL b_url = b_frame->GetLastCommittedURL();
-  ASSERT_EQ(b_url.host(), "b.com");  // Sanity check of test code / setup.
+  ASSERT_EQ(b_url.GetHost(), "b.com");  // Sanity check of test code / setup.
   ASSERT_TRUE(b_frame->GetSiteInstance()->RequiresDedicatedProcess());
   {
     content::ScopedAllowRendererCrashes scoped_allow_renderer_crashes;
@@ -1102,7 +1101,7 @@ IN_PROC_BROWSER_TEST_P(TaskManagerOOPIFBrowserTest, KillSubframe) {
       WaitForTaskManagerRows(1, MatchTab("cross-site iframe test")));
 
   // Reload the subframe and verify it has re-appeared in the task manager.
-  // This is a regression test for https://crbug.com/642958.
+  // This is a regression test for https://crbug.com/40483075.
   ASSERT_TRUE(content::ExecJs(
       browser()
           ->tab_strip_model()
@@ -1219,6 +1218,13 @@ IN_PROC_BROWSER_TEST_P(TaskManagerOOPIFBrowserTest,
   }
 }
 
+// TODO(crbug.com/488090097): Re-enable this test on Linux.
+#if BUILDFLAG(IS_LINUX)
+#define MAYBE_CrossSiteIframeBecomesSameSite \
+  DISABLED_CrossSiteIframeBecomesSameSite
+#else
+#define MAYBE_CrossSiteIframeBecomesSameSite CrossSiteIframeBecomesSameSite
+#endif
 // Tests what happens when a tab navigates a cross-frame iframe (to b.com)
 // back to the site of the parent document (a.com).
 IN_PROC_BROWSER_TEST_P(TaskManagerOOPIFBrowserTest,
@@ -1596,7 +1602,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderTaskBrowserTest, MAYBE_ProperlyShowsTasks) {
   const auto prerender_gurl = embedded_test_server()->GetURL(kPrerenderURL);
   std::string server_port;
   if (prerender_gurl.has_port()) {
-    server_port = prerender_gurl.port();
+    server_port = prerender_gurl.GetPort();
   }
 
   // Inject the speculation rule and wait for prerender to complete.
@@ -1635,7 +1641,8 @@ IN_PROC_BROWSER_TEST_F(PrerenderTaskBrowserTest, MAYBE_ProperlyShowsTasks) {
       url_formatter::FormatUrl(embedded_test_server()->GetURL(kPrerenderURL));
   ASSERT_NO_FATAL_FAILURE(
       WaitForTaskManagerRows(1, MatchTab(base::UTF16ToUTF8(tab_title))));
-  if (content::SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault() &&
+  if (content::SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault(
+          browser()->profile()) &&
       !server_port.empty()) {
     // When kOriginKeyedProcessesByDefault is enabled, we need to include the
     // port number as the SiteInstance's site_url will include it.
@@ -1909,8 +1916,8 @@ class FencedFrameTaskBrowserTest : public TaskManagerBrowserTest {
     GURL::Replacements replacements;
     replacements.ClearPath();
     replacements.ClearRef();
-    if (!content::SiteIsolationPolicy::
-            AreOriginKeyedProcessesEnabledByDefault()) {
+    if (!content::SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault(
+            browser()->profile())) {
       // Only include the port for origin-isolated urls.
       replacements.ClearPort();
     }
@@ -2246,35 +2253,9 @@ IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest,
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(0, MatchAnySubframe()));
 }
 
-//==============================================================================
-// Desktop refreshed task manager test.
-class TaskManagerDesktopRefreshBrowserTest : public TaskManagerBrowserTest {
- public:
-  TaskManagerDesktopRefreshBrowserTest() {
-    feature_list_.InitWithFeaturesAndParameters(
-        {{features::kTaskManagerDesktopRefresh, {}}},
-        /*disabled_features=*/{});
-    EXPECT_TRUE(
-        base::FeatureList::IsEnabled(features::kTaskManagerDesktopRefresh));
-  }
-  TaskManagerDesktopRefreshBrowserTest(
-      const TaskManagerDesktopRefreshBrowserTest&) = delete;
-  TaskManagerDesktopRefreshBrowserTest& operator=(
-      const TaskManagerDesktopRefreshBrowserTest&) = delete;
-  ~TaskManagerDesktopRefreshBrowserTest() override = default;
-
-  void UpdateModel(const DisplayCategory display_category,
-                   std::u16string_view search_term) {
-    model()->UpdateModel(display_category, search_term);
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
 // Testing that the refreshed task manager properly displays tasks on different
 // tabs.
-IN_PROC_BROWSER_TEST_F(TaskManagerDesktopRefreshBrowserTest,
+IN_PROC_BROWSER_TEST_F(TaskManagerBrowserTest,
                        FilterTasksByCategoryAndSearchTerm) {
   ShowTaskManager();
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(1, MatchAboutBlankTab()));
@@ -2314,19 +2295,19 @@ IN_PROC_BROWSER_TEST_F(TaskManagerDesktopRefreshBrowserTest,
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(0, MatchAnyUtility()));
 
   // Switch to `System` tab, the extension and tabs should not be shown.
-  UpdateModel(DisplayCategory::kSystem, u"");
+  model()->UpdateModel(DisplayCategory::kSystem, u"");
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(0, MatchAnyTab()));
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(0, MatchAnyExtension()));
 
   // Input search terms, all matched tasks would be shown no matter which tab
   // they lie in.
-  UpdateModel(DisplayCategory::kAll, u"title");
+  model()->UpdateModel(DisplayCategory::kAll, u"title");
   ASSERT_NO_FATAL_FAILURE(
       WaitForTaskManagerRows(1, MatchTab("Title Of Awesomeness")));
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(0, MatchAnyExtension()));
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(0, MatchAnyUtility()));
 
-  UpdateModel(DisplayCategory::kAll, u"EN");
+  model()->UpdateModel(DisplayCategory::kAll, u"EN");
   ASSERT_NO_FATAL_FAILURE(
       WaitForTaskManagerRows(1, MatchTab("Title Of Awesomeness")));
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(1, MatchExtension("Foobar")));

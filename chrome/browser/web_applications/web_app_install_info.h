@@ -11,14 +11,18 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/types/expected.h"
 #include "base/values.h"
-#include "base/version.h"
 #include "build/build_config.h"
+#include "chrome/browser/web_applications/model/display_override.h"
+#include "chrome/browser/web_applications/model/localized_text.h"
+#include "chrome/browser/web_applications/model/migration_source.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/proto/web_app.pb.h"
 #include "chrome/browser/web_applications/scope_extension_info.h"
@@ -27,11 +31,11 @@
 #include "components/services/app_service/public/cpp/protocol_handler_info.h"
 #include "components/services/app_service/public/cpp/share_target.h"
 #include "components/webapps/common/web_app_id.h"
-#include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
+#include "components/webapps/isolated_web_apps/types/iwa_version.h"
 #include "third_party/blink/public/common/manifest/manifest.h"
-#include "third_party/blink/public/mojom/manifest/capture_links.mojom-shared.h"
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom.h"
 #include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
+#include "third_party/blink/public/mojom/manifest/manifest_launch_handler.mojom-shared.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/size.h"
@@ -54,7 +58,6 @@ constexpr std::array<IconPurpose,
                          static_cast<int>(IconPurpose::kMinValue) + 1>
     kIconPurposes{IconPurpose::ANY, IconPurpose::MONOCHROME,
                   IconPurpose::MASKABLE};
-
 struct SizeComparator {
   constexpr bool operator()(const gfx::Size& left,
                             const gfx::Size& right) const {
@@ -189,7 +192,7 @@ struct WebAppShortcutsMenuItemInfo {
   std::vector<Icon> monochrome;
 
   // Sizes of successfully downloaded icons for this shortcut menu item.
-  IconSizes downloaded_icon_sizes{};
+  IconSizes downloaded_icon_sizes;
 };
 
 struct IconsWithSizeAny {
@@ -216,6 +219,21 @@ struct IconsWithSizeAny {
   SizeSet file_handling_icon_provided_sizes;
   base::flat_map<IconPurpose, GURL> home_tab_icons;
   SizeSet home_tab_icon_provided_sizes;
+};
+
+// Data structure to store information about whether the icons obtained from the
+// manifest need to be masked to be shown in dialogs or other UX surfaces while
+// the app has not been installed yet.
+struct DialogImageInfo {
+  DialogImageInfo();
+  ~DialogImageInfo();
+  DialogImageInfo(const DialogImageInfo& dialog_image_info);
+  DialogImageInfo& operator=(const DialogImageInfo& dialog_image_info);
+  DialogImageInfo(DialogImageInfo&& dialog_image_info);
+  DialogImageInfo& operator=(DialogImageInfo&& dialog_image_info);
+
+  std::map<SquareSizePx, SkBitmap> bitmaps;
+  bool is_maskable = false;
 };
 
 // Structure used when installing a web page as an app.
@@ -269,6 +287,19 @@ struct WebAppInstallInfo {
   // Creates a deep copy of this struct.
   WebAppInstallInfo Clone() const;
 
+  // Returns the version of the Isolated Web App.
+  // PRECONDITION: Must only be called if an IWA version is actually set.
+  const IwaVersion& isolated_web_app_version() const {
+    CHECK(isolated_web_app_version_.has_value())
+        << "Attempted to access Isolated Web App version when not set.";
+    return *isolated_web_app_version_;
+  }
+
+  // Sets the version for an Isolated Web App.
+  void set_isolated_web_app_version(IwaVersion version) {
+    isolated_web_app_version_ = std::move(version);
+  }
+
   // ID specified in the manifest.
   // Guaranteed to be valid & non-empty & same-origin with `start_url()` & have
   // no "#ref" part in the URL.
@@ -286,11 +317,19 @@ struct WebAppInstallInfo {
   void SetManifestIdAndStartUrl(const webapps::ManifestId& manifest_id,
                                 const GURL& start_url);
 
-  // Title of the application.
-  std::u16string title;
+  // Returns the icons to be shown on security sensitive surfaces that are
+  // visible to the user as part of Chrome (like install/update dialogs).
+  // Returns trusted icons if available, falling back to `any` icons if not
+  // found.
+  DialogImageInfo GetIconBitmapsForSecureSurfaces() const;
 
-  // Description of the application.
-  std::u16string description;
+  // Title of the application, stored in a localized format to allow
+  // translations and text direction information to be preserved.
+  LocalizedText title;
+
+  // Description of the application, stored in a localized format to allow
+  // translations and text direction information to be preserved.
+  LocalizedText description;
 
   // The URL of the manifest.
   // https://www.w3.org/TR/appmanifest/#web-application-manifest
@@ -310,6 +349,10 @@ struct WebAppInstallInfo {
 
   // Icon bitmaps, keyed by their square size.
   IconBitmaps icon_bitmaps;
+
+  // Icon bitmaps that are considered trusted by the user, keyed by their square
+  // size. Can be autogenerated if no icons are considered trusted.
+  IconBitmaps trusted_icon_bitmaps;
 
   // A collection of unprocessed icons keyed by their download URL. The usage
   // and purpose of these icons is tracked elsewhere, such as in
@@ -347,7 +390,7 @@ struct WebAppInstallInfo {
   blink::mojom::DisplayMode display_mode = blink::mojom::DisplayMode::kBrowser;
 
   // App preference to control display fallback ordering
-  std::vector<blink::mojom::DisplayMode> display_override;
+  std::vector<web_app::DisplayOverride> display_override;
 
   // User preference for whether the app should be opened as a tab or in an app
   // window. Must be either kBrowser or kStandalone, this will be checked by
@@ -404,20 +447,11 @@ struct WebAppInstallInfo {
   // considered a note-taking app.
   GURL note_taking_new_note_url;
 
-  // The link capturing behaviour to use for navigations into in the app's
-  // scope.
-  blink::mojom::CaptureLinks capture_links =
-      blink::mojom::CaptureLinks::kUndefined;
-
   // The window selection behaviour of app launches.
   std::optional<blink::Manifest::LaunchHandler> launch_handler;
 
   // A mapping from locales to translated fields.
   base::flat_map<std::string, blink::Manifest::TranslationItem> translations;
-
-  // The declared permissions policy to apply as the baseline policy for all
-  // documents belonging to the application.
-  network::ParsedPermissionsPolicy permissions_policy;
 
   // See ExternallyManagedAppManager for placeholder app documentation.
   // Intended to be a temporary app while we wait for the install_url to
@@ -438,11 +472,6 @@ struct WebAppInstallInfo {
   // API.
   std::optional<webapps::AppId> parent_app_id;
 
-  // ManifestId of the app that called the SUB_APP API to install this app. This
-  // field is only used when the app is installed as a sub app through the
-  // SUB_APP API.
-  std::optional<webapps::ManifestId> parent_app_manifest_id;
-
   // A list of additional terms to use when matching this app against
   // identifiers in admin policies (for shelf pinning, default file handlers,
   // etc).
@@ -450,12 +479,9 @@ struct WebAppInstallInfo {
   // policy_ids but rather just a supplement for tricky cases.
   std::vector<std::string> additional_policy_ids;
 
-  // Used to specify the version of an Isolated Web App that is being installed.
-  base::Version isolated_web_app_version;
-
   // Bookkeeping details about attempts to fix broken icons from sync installed
   // web apps.
-  std::optional<GeneratedIconFix> generated_icon_fix;
+  std::optional<proto::GeneratedIconFix> generated_icon_fix;
 
   IconsWithSizeAny icons_with_size_any;
 
@@ -466,12 +492,34 @@ struct WebAppInstallInfo {
   // Apps that are listed as related applications in the manifest.
   std::vector<blink::Manifest::RelatedApplication> related_applications;
 
+  // List of icon URLs with associated square size and purpose that is
+  // considered trusted. This is used to write to the web_app post installation
+  // or updates, and is used to store metadata about the icon that will be shown
+  // for the web app on security sensitive surfaces.
+  std::vector<apps::IconInfo> trusted_icons;
+
+  // The URL of the page that requested installation via the Web Install API.
+  // Converted to AppInstalledBy during finalization. Only used for
+  // background document installs.
+  std::optional<GURL> installed_by;
+
+  // The URL of the Isolated Web App's update manifest. Used to detect updates.
+  // Note that the `update_manifest_url` specified in the
+  // IsolatedWebAppInstallForceList policy takes precedence over this value.
+  std::optional<GURL> iwa_update_manifest_url;
+
+  // Migration sources to be associated with the app.
+  std::vector<MigrationSource> migration_sources;
+
  private:
   // Used this method in Clone() method. Use Clone() to deep copy explicitly.
   WebAppInstallInfo(const WebAppInstallInfo& other);
 
   // See `manifest_id()`.
   webapps::ManifestId manifest_id_;
+
+  // Used to specify the version of an Isolated Web App that is being installed.
+  std::optional<IwaVersion> isolated_web_app_version_;
 
   // See `start_url()`.
   GURL start_url_;
@@ -484,6 +532,8 @@ bool operator==(const WebAppShortcutsMenuItemInfo::Icon& icon1,
 
 bool operator==(const WebAppShortcutsMenuItemInfo& shortcut_info1,
                 const WebAppShortcutsMenuItemInfo& shortcut_info2);
+
+bool operator==(const DialogImageInfo& info1, const DialogImageInfo& info2);
 
 }  // namespace web_app
 

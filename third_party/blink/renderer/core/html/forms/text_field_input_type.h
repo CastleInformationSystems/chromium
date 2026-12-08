@@ -72,12 +72,16 @@ class TextFieldInputType : public InputType,
   void AdjustStyle(ComputedStyleBuilder&) override;
   LayoutObject* CreateLayoutObject(const ComputedStyle&) const override;
   AppearanceValue AutoAppearance() const override;
+  void HandleFocusInEvent(Element* old_focused_element,
+                          mojom::blink::FocusType) override;
 
   virtual bool NeedsContainer() const { return false; }
   virtual String ConvertFromVisibleValue(const String&) const;
   virtual void DidSetValueByUserEdit();
 
   void HandleKeydownEventForSpinButton(KeyboardEvent&);
+  bool HandleKeydownForCustomizableCombobox(KeyboardEvent&);
+  bool HandleKeydownForFilterableSelect(KeyboardEvent&);
   Element* ContainerElement() const;
 
  private:
@@ -101,6 +105,10 @@ class TextFieldInputType : public InputType,
 
   SpinButtonElement* GetSpinButtonElement() const;
   void DisabledOrReadonlyAttributeChanged();
+
+  // Applies the :filtered pseudo-class to the options of the corresponding
+  // datalist or filterable select this input is linked to, if there is one.
+  void FilterOptions();
 };
 
 template <>

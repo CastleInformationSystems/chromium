@@ -14,9 +14,9 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/win/scoped_handle.h"
-#include "ipc/ipc_channel_handle.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/scoped_interface_endpoint_handle.h"
+#include "mojo/public/cpp/system/message_pipe.h"
 #include "remoting/host/desktop_session.h"
 #include "remoting/host/mojom/desktop_session.mojom.h"
 #include "remoting/host/win/wts_terminal_observer.h"
@@ -31,7 +31,6 @@ namespace remoting {
 class AutoThreadTaskRunner;
 class DaemonProcess;
 class DesktopSession;
-class ScreenResolution;
 class WorkerProcessLauncher;
 class WtsTerminalMonitor;
 
@@ -50,7 +49,7 @@ class DesktopSessionWin : public DesktopSession,
       scoped_refptr<AutoThreadTaskRunner> io_task_runner,
       DaemonProcess* daemon_process,
       int id,
-      const ScreenResolution& resolution);
+      const mojom::DesktopSessionOptions& options);
 
   // Creates a desktop session instance that attaches to a virtual console.
   static std::unique_ptr<DesktopSession> CreateForVirtualTerminal(
@@ -58,7 +57,7 @@ class DesktopSessionWin : public DesktopSession,
       scoped_refptr<AutoThreadTaskRunner> io_task_runner,
       DaemonProcess* daemon_process,
       int id,
-      const ScreenResolution& resolution);
+      const mojom::DesktopSessionOptions& options);
 
   DesktopSessionWin(const DesktopSessionWin&) = delete;
   DesktopSessionWin& operator=(const DesktopSessionWin&) = delete;
@@ -111,6 +110,10 @@ class DesktopSessionWin : public DesktopSession,
       mojo::ScopedMessagePipeHandle desktop_pipe) override;
   void InjectSecureAttentionSequence() override;
   void CrashNetworkProcess() override;
+
+  // DesktopSession implementation.
+  void ReconnectNetworkChannel(
+      const mojom::DesktopSessionOptions& options) override;
 
   // Requests the desktop process to crash.
   void CrashDesktopProcess(const base::Location& location);

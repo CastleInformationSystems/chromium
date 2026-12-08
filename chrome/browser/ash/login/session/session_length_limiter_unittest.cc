@@ -20,24 +20,20 @@
 #include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
+#include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
+#include "chromeos/dbus/power/fake_power_manager_client.h"
+#include "chromeos/dbus/power/power_policy_controller.h"
 #include "components/prefs/testing_pref_service.h"
-#include "testing/gmock/include/gmock/gmock.h"
+#include "components/session_manager/core/fake_session_manager_delegate.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/session_manager/core/session_manager_observer.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/user_activity/user_activity_detector.h"
 
 namespace ash {
 
 namespace {
-
-using ::testing::Invoke;
-using ::testing::Mock;
-using ::testing::NiceMock;
-
-class MockSessionLengthLimiterDelegate : public SessionLengthLimiter::Delegate {
- public:
-  MOCK_CONST_METHOD0(GetClock, const base::Clock*(void));
-  MOCK_METHOD0(StopSession, void(void));
-};
 
 // Helper class to simulate wall clock advance during suspend/resume.
 class WallClockForwarder {
@@ -73,13 +69,18 @@ void WallClockForwarder::ForwardWhileSuspended(const base::TimeDelta& delta) {
   runner_->RunUntilIdle();
 }
 
-class SessionLengthLimiterTest : public testing::Test {
+class SessionLengthLimiterTest
+    : public testing::Test,
+      public session_manager::SessionManagerObserver {
  protected:
   SessionLengthLimiterTest();
 
   // testing::Test:
   void SetUp() override;
   void TearDown() override;
+
+  // session_manager::SessionManagerObserver:
+  void OnSignOutRequested() override { SaveSessionStopTime(); }
 
   void SetSessionUserActivitySeenPref(bool user_activity_seen);
   void ClearSessionUserActivitySeenPref();
@@ -100,7 +101,6 @@ class SessionLengthLimiterTest : public testing::Test {
 
   void UpdateSessionStartTimeIfWaitingForUserActivity();
 
-  void ExpectStopSession();
   void SaveSessionStopTime();
 
   // Clears the session state by resetting |user_activity_| and
@@ -109,102 +109,118 @@ class SessionLengthLimiterTest : public testing::Test {
 
   void DestroySessionLengthLimiter();
 
+  session_manager::FakeSessionManagerDelegate* delegate() {
+    return delegate_.get();
+  }
+
   scoped_refptr<base::TestMockTimeTaskRunner> runner_;
   std::unique_ptr<WallClockForwarder> wall_clock_forwarder_;
   base::Time session_start_time_;
   base::Time session_stop_time_;
 
  private:
-  TestingPrefServiceSimple local_state_;
-  bool user_activity_seen_;
+  TestingPrefServiceSimple& local_state() {
+    return *TestingBrowserProcess::GetGlobal()->GetTestingLocalState();
+  }
 
-  raw_ptr<MockSessionLengthLimiterDelegate, DanglingUntriaged>
-      delegate_;  // Owned by
-                  // session_length_limiter_.
+  bool user_activity_seen_ = false;
+
+  std::unique_ptr<session_manager::SessionManager> session_manager_;
+  raw_ptr<session_manager::FakeSessionManagerDelegate> delegate_ = nullptr;
+  base::ScopedObservation<session_manager::SessionManager,
+                          session_manager::SessionManagerObserver>
+      session_manager_observer_{this};
   std::unique_ptr<SessionLengthLimiter> session_length_limiter_;
 };
 
-SessionLengthLimiterTest::SessionLengthLimiterTest()
-    : user_activity_seen_(false), delegate_(nullptr) {}
+SessionLengthLimiterTest::SessionLengthLimiterTest() = default;
 
 void SessionLengthLimiterTest::SetUp() {
-  TestingBrowserProcess::GetGlobal()->SetLocalState(&local_state_);
-  SessionLengthLimiter::RegisterPrefs(local_state_.registry());
-  runner_ = new base::TestMockTimeTaskRunner;
+  runner_ = new base::TestMockTimeTaskRunner();
   wall_clock_forwarder_ = std::make_unique<WallClockForwarder>(runner_.get());
   runner_->FastForwardBy(base::TimeDelta::FromInternalValue(1000));
+
+  auto delegate =
+      std::make_unique<session_manager::FakeSessionManagerDelegate>();
+  delegate_ = delegate.get();
+  session_manager_ =
+      std::make_unique<session_manager::SessionManager>(std::move(delegate));
+  session_manager_observer_.Observe(session_manager_.get());
+  ui::UserActivityDetector::Get()->ResetStateForTesting();
 }
 
 void SessionLengthLimiterTest::TearDown() {
-  wall_clock_forwarder_.reset();
   session_length_limiter_.reset();
-  TestingBrowserProcess::GetGlobal()->SetLocalState(nullptr);
+  session_manager_observer_.Reset();
+  delegate_ = nullptr;
+  session_manager_.reset();
+  wall_clock_forwarder_.reset();
+  ui::UserActivityDetector::Get()->ResetStateForTesting();
 }
 
 void SessionLengthLimiterTest::SetSessionUserActivitySeenPref(
     bool user_activity_seen) {
-  local_state_.SetUserPref(prefs::kSessionUserActivitySeen,
-                           std::make_unique<base::Value>(user_activity_seen));
+  local_state().SetUserPref(prefs::kSessionUserActivitySeen,
+                            std::make_unique<base::Value>(user_activity_seen));
 }
 
 void SessionLengthLimiterTest::ClearSessionUserActivitySeenPref() {
-  local_state_.ClearPref(prefs::kSessionUserActivitySeen);
+  local_state().ClearPref(prefs::kSessionUserActivitySeen);
 }
 
 bool SessionLengthLimiterTest::IsSessionUserActivitySeenPrefSet() {
-  return local_state_.HasPrefPath(prefs::kSessionUserActivitySeen);
+  return local_state().HasPrefPath(prefs::kSessionUserActivitySeen);
 }
 
 bool SessionLengthLimiterTest::GetSessionUserActivitySeenPref() {
   EXPECT_TRUE(IsSessionUserActivitySeenPrefSet());
-  return local_state_.GetBoolean(prefs::kSessionUserActivitySeen);
+  return local_state().GetBoolean(prefs::kSessionUserActivitySeen);
 }
 
 void SessionLengthLimiterTest::SetSessionStartTimePref(
     const base::Time& session_start_time) {
-  local_state_.SetUserPref(prefs::kSessionStartTime,
-                           std::make_unique<base::Value>(base::NumberToString(
-                               session_start_time.ToInternalValue())));
+  local_state().SetUserPref(prefs::kSessionStartTime,
+                            std::make_unique<base::Value>(base::NumberToString(
+                                session_start_time.ToInternalValue())));
 }
 
 void SessionLengthLimiterTest::ClearSessionStartTimePref() {
-  local_state_.ClearPref(prefs::kSessionStartTime);
+  local_state().ClearPref(prefs::kSessionStartTime);
 }
 
 bool SessionLengthLimiterTest::IsSessionStartTimePrefSet() {
-  return local_state_.HasPrefPath(prefs::kSessionStartTime);
+  return local_state().HasPrefPath(prefs::kSessionStartTime);
 }
 
 base::Time SessionLengthLimiterTest::GetSessionStartTimePref() {
   EXPECT_TRUE(IsSessionStartTimePrefSet());
   return base::Time::FromInternalValue(
-      local_state_.GetInt64(prefs::kSessionStartTime));
+      local_state().GetInt64(prefs::kSessionStartTime));
 }
 
 void SessionLengthLimiterTest::SetSessionLengthLimitPref(
     const base::TimeDelta& session_length_limit) {
-  local_state_.SetUserPref(prefs::kSessionLengthLimit,
-                           std::make_unique<base::Value>(static_cast<int>(
-                               session_length_limit.InMilliseconds())));
+  local_state().SetUserPref(prefs::kSessionLengthLimit,
+                            std::make_unique<base::Value>(static_cast<int>(
+                                session_length_limit.InMilliseconds())));
   UpdateSessionStartTimeIfWaitingForUserActivity();
 }
 
 void SessionLengthLimiterTest::ClearSessionLengthLimitPref() {
-  local_state_.RemoveUserPref(prefs::kSessionLengthLimit);
+  local_state().RemoveUserPref(prefs::kSessionLengthLimit);
   UpdateSessionStartTimeIfWaitingForUserActivity();
 }
 
 void SessionLengthLimiterTest::SetWaitForInitialUserActivityPref(
     bool wait_for_initial_user_activity) {
   UpdateSessionStartTimeIfWaitingForUserActivity();
-  local_state_.SetUserPref(
+  local_state().SetUserPref(
       prefs::kSessionWaitForInitialUserActivity,
       std::make_unique<base::Value>(wait_for_initial_user_activity));
 }
 
 void SessionLengthLimiterTest::SimulateUserActivity() {
-  if (session_length_limiter_)
-    session_length_limiter_->OnUserActivity(nullptr);
+  ui::UserActivityDetector::Get()->HandleExternalUserActivity();
   UpdateSessionStartTimeIfWaitingForUserActivity();
   user_activity_seen_ = true;
 }
@@ -212,16 +228,9 @@ void SessionLengthLimiterTest::SimulateUserActivity() {
 void SessionLengthLimiterTest::
     UpdateSessionStartTimeIfWaitingForUserActivity() {
   if (!user_activity_seen_ &&
-      local_state_.GetBoolean(prefs::kSessionWaitForInitialUserActivity)) {
+      local_state().GetBoolean(prefs::kSessionWaitForInitialUserActivity)) {
     session_start_time_ = runner_->Now();
   }
-}
-
-void SessionLengthLimiterTest::ExpectStopSession() {
-  Mock::VerifyAndClearExpectations(delegate_);
-  EXPECT_CALL(*delegate_, StopSession())
-      .Times(1)
-      .WillOnce(Invoke(this, &SessionLengthLimiterTest::SaveSessionStopTime));
 }
 
 void SessionLengthLimiterTest::SaveSessionStopTime() {
@@ -232,15 +241,9 @@ void SessionLengthLimiterTest::CreateSessionLengthLimiter(
     bool browser_restarted) {
   user_activity_seen_ = false;
   session_start_time_ = runner_->Now();
-
-  EXPECT_FALSE(delegate_);
-  delegate_ = new NiceMock<MockSessionLengthLimiterDelegate>;
-  ON_CALL(*delegate_, GetClock())
-      .WillByDefault(
-          Invoke(runner_.get(), &base::TestMockTimeTaskRunner::GetMockClock));
-  EXPECT_CALL(*delegate_, StopSession()).Times(0);
-  session_length_limiter_ =
-      std::make_unique<SessionLengthLimiter>(delegate_, browser_restarted);
+  session_length_limiter_ = std::make_unique<SessionLengthLimiter>(
+      TestingBrowserProcess::GetGlobal()->local_state(),
+      runner_->GetMockClock(), session_manager_.get(), browser_restarted);
 }
 
 void SessionLengthLimiterTest::DestroySessionLengthLimiter() {
@@ -619,8 +622,9 @@ TEST_F(SessionLengthLimiterTest, RunWithoutUserActivityWhileNotWaiting) {
 
   // Verify that the timer fires and the session is terminated when the session
   // length limit is reached.
-  ExpectStopSession();
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
   runner_->FastForwardUntilNoTasksRemain();
+  EXPECT_EQ(1, delegate()->request_sign_out_count());
   EXPECT_EQ(session_start_time_ + base::Seconds(60), session_stop_time_);
 }
 
@@ -639,6 +643,7 @@ TEST_F(SessionLengthLimiterTest, RunWithoutUserActivityWhileWaiting) {
 
   // Verify that no timer fires to terminate the session.
   runner_->FastForwardUntilNoTasksRemain();
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
 }
 
 // Creates a SessionLengthLimiter after setting a limit and instructs it not to
@@ -661,8 +666,9 @@ TEST_F(SessionLengthLimiterTest, RunWithUserActivityWhileNotWaiting) {
 
   // Verify that the timer fires and the session is terminated when the session
   // length limit is reached.
-  ExpectStopSession();
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
   runner_->FastForwardUntilNoTasksRemain();
+  EXPECT_EQ(1, delegate()->request_sign_out_count());
   EXPECT_EQ(session_start_time_ + base::Seconds(60), session_stop_time_);
 }
 
@@ -693,8 +699,9 @@ TEST_F(SessionLengthLimiterTest, RunWithUserActivityWhileWaiting) {
 
   // Verify that the timer fires and the session is terminated when the session
   // length limit is reached.
-  ExpectStopSession();
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
   runner_->FastForwardUntilNoTasksRemain();
+  EXPECT_EQ(1, delegate()->request_sign_out_count());
   EXPECT_EQ(session_start_time_ + base::Seconds(60), session_stop_time_);
 }
 
@@ -719,8 +726,9 @@ TEST_F(SessionLengthLimiterTest, RunAndIncreaseSessionLengthLimit) {
 
   // Verify that the the timer fires and the session is terminated when the
   // session length limit is reached.
-  ExpectStopSession();
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
   runner_->FastForwardUntilNoTasksRemain();
+  EXPECT_EQ(1, delegate()->request_sign_out_count());
   EXPECT_EQ(session_start_time_ + base::Seconds(90), session_stop_time_);
 }
 
@@ -743,8 +751,9 @@ TEST_F(SessionLengthLimiterTest, RunAndDecreaseSessionLengthLimit) {
 
   // Verify that reducing the session length limit below the 50 seconds that
   // have already elapsed causes the session to be terminated immediately.
-  ExpectStopSession();
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
   SetSessionLengthLimitPref(base::Seconds(40));
+  EXPECT_EQ(1, delegate()->request_sign_out_count());
   EXPECT_EQ(session_start_time_ + base::Seconds(50), session_stop_time_);
 }
 
@@ -783,14 +792,16 @@ TEST_F(SessionLengthLimiterTest, SuspendAndStop) {
 
   // Verify that the timer fires and the session is terminated when the session
   // length limit is reached.
-  ExpectStopSession();
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
 
   // Simulate 30 seconds of the active session, then 60 seconds of sleep
   // (suspended device). Given that session length limit is 60 seconds, it will
   // hit exactly if the middle of sleen (and processed when device is resumed,
   // so real session length will be 90 seconds).
   runner_->FastForwardBy(base::Seconds(30));
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
   wall_clock_forwarder_->ForwardWhileSuspended(base::Seconds(60));
+  EXPECT_EQ(1, delegate()->request_sign_out_count());
   EXPECT_EQ(session_start_time_ + base::Seconds(90), session_stop_time_);
 }
 
@@ -813,9 +824,10 @@ TEST_F(SessionLengthLimiterTest, SuspendAndRun) {
 
   // Verify that the timer fires and the session is terminated when the session
   // length limit is reached.
-  ExpectStopSession();
 
+  EXPECT_EQ(0, delegate()->request_sign_out_count());
   runner_->FastForwardBy(base::Seconds(20));
+  EXPECT_EQ(1, delegate()->request_sign_out_count());
   EXPECT_EQ(session_start_time_ + base::Seconds(60), session_stop_time_);
 }
 
@@ -824,6 +836,10 @@ class DemoModeSessionLengthLimiterTest : public SessionLengthLimiterTest {
   void SetUp() override {
     SessionLengthLimiterTest::SetUp();
     features_.InitAndEnableFeature(features::kDemoModeSignIn);
+
+    chromeos::PowerManagerClient::InitializeFake();
+    chromeos::PowerPolicyController::Initialize(
+        chromeos::FakePowerManagerClient::Get());
 
     settings_helper_.InstallAttributes()->SetDemoMode();
     settings_helper_.ReplaceDeviceSettingsProviderWithStub();
@@ -837,6 +853,7 @@ class DemoModeSessionLengthLimiterTest : public SessionLengthLimiterTest {
 // Verifies that local state is correctly updated when waiting for initial user
 // activity is toggled and no user activity has occurred yet.
 TEST_F(DemoModeSessionLengthLimiterTest, DemoModeForceNotWaitUserActivity) {
+  demo_mode::SetDoNothingWhenPowerIdle();
   CreateSessionLengthLimiter(false);
 
   // Verify that the pref indicating user activity was not set and the session

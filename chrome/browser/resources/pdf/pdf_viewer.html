@@ -1,43 +1,51 @@
-<viewer-toolbar id="toolbar" .annotationMode="${this.annotationMode_}"
+<!-- #html_wrapper_imports_start
+<if expr="enable_pdf_ink2">
+import {AnnotationMode} from './constants.js';
+</if>
+#html_wrapper_imports_end -->
+
+<viewer-toolbar id="toolbar"
     .docTitle="${this.title_}" .docLength="${this.docLength_}"
     .embeddedViewer="${this.embedded_}" .pageNo="${this.pageNo_}"
     .loadProgress="${this.loadProgress_}" .hasEdits="${this.hasEdits_}"
     .strings="${this.strings}"
-    .hasEnteredAnnotationMode="${this.hasEnteredAnnotationMode_}"
 <if expr="enable_pdf_ink2">
-    .hasInk2Edits="${this.hasInk2Edits_}"
+    .annotationMode="${this.annotationMode_}"
+    .enableUndoRedo="${!this.isTextboxActive_()}"
+    .hasInk2Edits="${this.hasInk2AnnotationEdits_()}"
 </if>
-    .printingEnabled="${this.printingEnabled_}"
     .rotated="${this.isRotated_()}"
     .formFieldFocus="${this.formFieldFocus_}"
     .sidenavCollapsed="${this.sidenavCollapsed_}"
     .twoUpViewEnabled="${this.twoUpViewEnabled_}"
     .viewportZoom="${this.viewportZoom_}"
     .zoomBounds="${this.zoomBounds_}"
-<if expr="enable_ink or enable_pdf_ink2">
-    .annotationAvailable="${this.annotationAvailable_()}"
-    .pdfAnnotationsEnabled="${this.pdfAnnotationsEnabled_}"
-</if>
-    .pdfCr23Enabled="${this.pdfCr23Enabled}"
 <if expr="enable_pdf_ink2">
+    .annotationAvailable="${this.annotationAvailable_()}"
     .pdfInk2Enabled="${this.pdfInk2Enabled_}"
+</if>
+<if expr="enable_pdf_save_to_drive">
+    .pdfSaveToDriveEnabled="${this.pdfSaveToDriveEnabled_}"
+    .saveToDriveProgress="${this.getSaveToDriveProgress_()}"
+    .saveToDriveState="${this.saveToDriveState_}"
 </if>
     @change-page="${this.onChangePage_}"
     @display-annotations-changed="${this.onDisplayAnnotationsChanged_}"
     @fit-to-changed="${this.onFitToChanged}"
+    @glic-summarize="${this.onGlicSummarize_}"
     @present-click="${this.onPresentClick_}"
     @properties-click="${this.onPropertiesClick_}"
-<if expr="enable_ink">
-    @annotation-mode-dialog-confirmed="${this.onResetView_}"
-</if>
     @sidenav-toggle-click="${this.onSidenavToggleClick_}"
     @two-up-view-changed="${this.onTwoUpViewChanged_}"
     @zoom-changed="${this.onZoomChanged}" @zoom-in="${this.onZoomIn}"
-    @zoom-out="${this.onZoomOut}" @rotate-left="${this.rotateCounterclockwise}"
-<if expr="enable_ink or enable_pdf_ink2">
-    @annotation-mode-toggled="${this.onAnnotationModeToggled_}"
+    @zoom-out="${this.onZoomOut}" @rotate-left="${this.onRotateLeft_}"
+<if expr="enable_pdf_ink2">
+    @annotation-mode-updated="${this.onAnnotationModeUpdated_}"
 </if>
     @print="${this.onPrint_}" @save="${this.onToolbarSave_}"
+<if expr="enable_pdf_save_to_drive">
+    @save-to-drive="${this.onSaveToDrive_}"
+</if>
 <if expr="enable_pdf_ink2">
     @strokes-updated="${this.onStrokesUpdated_}"
 </if>
@@ -52,7 +60,6 @@
         .bookmarks="${this.bookmarks_}"
         .clockwiseRotations="${this.clockwiseRotations_}"
         .docLength="${this.docLength_}"
-        .pdfCr23Enabled="${this.pdfCr23Enabled}"
         .strings="${this.strings}"
         @change-page="${this.onChangePage_}"
         @change-page-and-xy="${this.onChangePageAndXy_}"
@@ -62,34 +69,42 @@
   </div>
   <div id="main">
     <div id="scroller">
-      <div id="sizer"></div>
-      <div id="content"></div>
+      <div id="sizer">
+      </div>
+      <if expr="enable_pdf_ink2">
+        ${this.isInTextAnnotationMode_() ? html`
+          <div class="text-box-container">
+            <ink-text-box @state-changed="${this.onTextBoxStateChanged_}">
+            </ink-text-box>
+          </div>` : ''}
+      </if>
+      <div id="content">
+      </div>
     </div>
     <div id="content-focus-rectangle" ?hidden="${!this.documentHasFocus_}">
     </div>
     <if expr="enable_pdf_ink2">
       ${this.shouldShowInkBottomToolbar_() ? html`
-        <div id="bottom">
-          <viewer-bottom-toolbar .currentColor="${this.currentBrushColor_}"
-              .currentSize="${this.currentBrushSize_}"
-              .currentType="${this.currentBrushType_}"
-              .strings="${this.strings}"
-              @current-color-changed="${this.onBrushColorChanged_}"
-              @current-size-changed="${this.onBrushSizeChanged_}"
-              @current-type-changed="${this.onBrushTypeChanged_}">
+        <cr-page-selector id="bottom" attr-for-selected="toolbar-name"
+            selected="${this.annotationMode_}">
+          <viewer-bottom-toolbar .strings="${this.strings}"
+              toolbar-name="${AnnotationMode.DRAW}">
           </viewer-bottom-toolbar>
-        </div>` : ''}
+          <viewer-text-bottom-toolbar toolbar-name="${AnnotationMode.TEXT}">
+          </viewer-text-bottom-toolbar>
+        </cr-page-selector>` : ''}
     </if>
   </div>
   <if expr="enable_pdf_ink2">
     ${this.shouldShowInkSidePanel_() ? html`
-      <viewer-side-panel .currentColor="${this.currentBrushColor_}"
-            .currentSize="${this.currentBrushSize_}"
-            .currentType="${this.currentBrushType_}"
-            @current-color-changed="${this.onBrushColorChanged_}"
-            @current-size-changed="${this.onBrushSizeChanged_}"
-            @current-type-changed="${this.onBrushTypeChanged_}">
-      </viewer-side-panel>` : ''}
+      <cr-page-selector attr-for-selected="page-name" id="side-panel"
+          selected="${this.annotationMode_}">
+        <viewer-side-panel page-name="${AnnotationMode.DRAW}">
+        </viewer-side-panel>
+        <viewer-text-side-panel page-name="${AnnotationMode.TEXT}">
+        </viewer-text-side-panel>
+      </cr-page-selector>
+    ` : ''}
   </if>
   <cr-toast id="searchifyProgress">
     <div class="spinner"></div>
@@ -113,3 +128,12 @@ ${this.showPropertiesDialog_ ? html`<viewer-properties-dialog
     .strings="${this.strings}"
     @close="${this.onPropertiesDialogClose_}">
 </viewer-properties-dialog>` : ''}
+
+<if expr="enable_pdf_save_to_drive">
+${this.pdfSaveToDriveEnabled_ ? html`<viewer-save-to-drive-bubble
+    .docTitle="${this.title_}"
+    .progress="${this.saveToDriveProgress_}"
+    .state="${this.saveToDriveState_}"
+    @save-to-drive-bubble-action="${this.onSaveToDriveBubbleAction_}">
+</viewer-save-to-drive-bubble>` : ''}
+</if>

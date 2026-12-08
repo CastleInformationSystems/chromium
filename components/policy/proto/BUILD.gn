@@ -28,6 +28,7 @@ proto_library("policy_common_definitions_compile_proto") {
     "//components/policy:cloud_policy_proto_generated_compile_proto",
     "//components/policy:cloud_policy_proto_generated_compile_proto_gen",
     "//components/policy:generated",
+    "//components/policy:generated_testonly",
   ]
 
   sources = [ "policy_common_definitions.proto" ]
@@ -36,7 +37,11 @@ proto_library("policy_common_definitions_compile_proto") {
 }
 
 proto_library("proto_internal") {
-  visibility = [ ":proto" ]
+  visibility = [
+    ":proto",
+    "//chrome/browser/ash/policy/tools:*",
+    "//components/policy/test_support:*",
+  ]
 
   sources = [
     "device_management_backend.proto",
@@ -68,7 +73,6 @@ proto_library("proto_internal") {
     ":policy_common_definitions_compile_proto",
     "//third_party/private_membership:private_membership_proto",
   ]
-
   cc_generator_options = "dllexport_decl=POLICY_PROTO_EXPORT:"
   cc_include = "components/policy/proto/policy_proto_export.h"
   component_build_force_source_set = true

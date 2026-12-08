@@ -37,6 +37,17 @@ enum VisualRectFlags : unsigned int {
   // onscreen. This is because we don't sync scroll updates from the main
   // frame's root scroller. See kSkipUnnecessaryRemoteFrameGeometryPropagation.
   kVisualRectApplyRemoteViewportTransform = 1 << 5,
+
+  // Use the real clip-path bounding rect, ignoring any large clip path bounding
+  // rect designed to facilitate painting of composited clip path animations.
+  // Used for intersection observers.
+  kUsePreciseClipPath = 1 << 6,
+
+  // Skip all ancestor clips, including the viewport clip. Callers that need to
+  // derive both the unclipped and clipped rects can map once with this flag to
+  // obtain the unclipped geometry and once without it for the fully clipped
+  // rect, ensuring identical transform and scroll offset logic.
+  kSkipAncestorAndViewportClips = 1 << 7
 };
 
 }  // namespace blink

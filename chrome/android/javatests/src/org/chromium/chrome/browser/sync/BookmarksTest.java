@@ -20,11 +20,11 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.CriteriaNotSatisfiedException;
+import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
@@ -44,7 +44,7 @@ import java.util.List;
 /** Test suite for the bookmarks sync data type. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-@Batch(Batch.PER_CLASS)
+@DoNotBatch(reason = "Manages sign-in state, which is global.")
 public class BookmarksTest {
     @Rule public SyncTestRule mSyncTestRule = new SyncTestRule();
 
@@ -492,7 +492,7 @@ public class BookmarksTest {
             List<Pair<String, JSONObject>> rawBookmarks =
                     SyncTestUtil.getLocalData(
                             mSyncTestRule.getTargetContext(), BOOKMARKS_TYPE_STRING);
-            List<Bookmark> bookmarks = new ArrayList<Bookmark>(rawBookmarks.size());
+            List<Bookmark> bookmarks = new ArrayList<>(rawBookmarks.size());
             for (Pair<String, JSONObject> rawBookmark : rawBookmarks) {
                 String id = rawBookmark.first;
                 JSONObject json = rawBookmark.second;
@@ -518,7 +518,7 @@ public class BookmarksTest {
                     mSyncTestRule
                             .getFakeServerHelper()
                             .getSyncEntitiesByDataType(DataType.BOOKMARKS);
-            List<Bookmark> bookmarks = new ArrayList<Bookmark>(entities.size());
+            List<Bookmark> bookmarks = new ArrayList<>(entities.size());
             for (SyncEntity entity : entities) {
                 String id = entity.getIdString();
                 String parentId = entity.getParentIdString();

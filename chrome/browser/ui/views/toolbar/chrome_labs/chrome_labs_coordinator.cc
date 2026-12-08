@@ -10,10 +10,13 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_actions.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_bubble_view.h"
 #include "chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_view_controller.h"
-#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_controller.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "components/webui/flags/pref_service_flags_storage.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
@@ -27,23 +30,29 @@
 #endif
 
 ChromeLabsCoordinator::ChromeLabsCoordinator(Browser* browser)
-    : ChromeLabsCoordinator(browser, nullptr) {}
+    : browser_(browser) {
+  pinned_actions_observation_.Observe(
+      PinnedToolbarActionsModel::Get(browser->profile()));
 
-ChromeLabsCoordinator::ChromeLabsCoordinator(
-    Browser* browser,
-    std::unique_ptr<ChromeLabsModel> model)
-    : browser_(browser), model_(std::move(model)) {
-  if (!model) {
-    model_ = std::make_unique<ChromeLabsModel>();
-  }
+  chrome_labs_action_item_ = actions::ActionManager::Get().FindAction(
+      kActionShowChromeLabs, browser->browser_actions()->root_action_item());
+  CHECK(chrome_labs_action_item_);
+
+  MaybeInstallDotIndicator();
 }
 
 ChromeLabsCoordinator::~ChromeLabsCoordinator() {
+  TearDown();
+}
+
+void ChromeLabsCoordinator::TearDown() {
   if (BubbleExists()) {
     GetChromeLabsBubbleView()->GetWidget()->CloseWithReason(
         views::Widget::ClosedReason::kUnspecified);
     chrome_labs_bubble_view_tracker_.SetView(nullptr);
   }
+  pinned_actions_observation_.Reset();
+  chrome_labs_action_item_ = nullptr;
 }
 
 bool ChromeLabsCoordinator::BubbleExists() {
@@ -71,17 +80,20 @@ void ChromeLabsCoordinator::Show(ShowUserType user_type) {
 
   flags_state_ = about_flags::GetCurrentFlagsState();
 
-  BrowserView::GetBrowserViewForBrowser(browser_)
-      ->toolbar()
-      ->pinned_toolbar_actions_container()
+  browser_->GetFeatures()
+      .pinned_toolbar_actions_controller()
       ->ShowActionEphemerallyInToolbar(kActionShowChromeLabs, true);
 
   auto chrome_labs_bubble_view =
       std::make_unique<ChromeLabsBubbleView>(GetChromeLabsButton(), browser_);
   chrome_labs_bubble_view_tracker_.SetView(chrome_labs_bubble_view.get());
+  chrome_labs_action_item_->SetIsShowingBubble(true);
+  chrome_labs_bubble_view_tracker_.SetIsDeletingCallback(
+      base::BindOnce(&ChromeLabsCoordinator::OnChromeLabsBubbleClosing,
+                     base::Unretained(this)));
 
   controller_ = std::make_unique<ChromeLabsViewController>(
-      model_.get(), chrome_labs_bubble_view.get(), browser_, flags_state_,
+      chrome_labs_bubble_view.get(), browser_, flags_state_,
       flags_storage_.get());
 
   // ChromeLabsButton should not appear in the toolbar if there are no
@@ -92,19 +104,17 @@ void ChromeLabsCoordinator::Show(ShowUserType user_type) {
       std::move(chrome_labs_bubble_view));
   widget->Show();
 
-  // TODO(crbug.com/354207075): Hide the dot indicator here once the bubble has
-  // been shown. Wait for bug to be fixed before doing this.
+  // Hide dot indicator once bubble has been shown.
+  views::DotIndicator* dot_indicator = GetDotIndicator();
+  if (dot_indicator) {
+    dot_indicator->SetVisible(false);
+  }
 }
 
 void ChromeLabsCoordinator::Hide() {
   if (BubbleExists()) {
     GetChromeLabsBubbleView()->GetWidget()->CloseWithReason(
         views::Widget::ClosedReason::kUnspecified);
-    // Closing the widget will eventually result in the view tracked being set
-    // to nullptr, but we also set it to nullptr here since we know the widget
-    // will now be destroyed and we shouldn't be accessing the
-    // ChromeLabsBubbleView anymore.
-    chrome_labs_bubble_view_tracker_.SetView(nullptr);
   }
 }
 
@@ -153,21 +163,65 @@ void ChromeLabsCoordinator::ShowOrHide() {
   Show();
 }
 
-views::Button* ChromeLabsCoordinator::GetChromeLabsButton() {
-  ToolbarView* toolbar =
-      BrowserView::GetBrowserViewForBrowser(browser_)->toolbar();
-  CHECK(toolbar);
-
-  // Null when the labs action is not visible in the container.
-  views::Button* button =
-      toolbar->pinned_toolbar_actions_container()->GetButtonFor(
-          kActionShowChromeLabs);
-
-  return button;
+PinnedActionToolbarButton* ChromeLabsCoordinator::GetChromeLabsButton() {
+  PinnedToolbarActionsController* pinned_toolbar_actions_controller =
+      browser_->GetFeatures().pinned_toolbar_actions_controller();
+  return pinned_toolbar_actions_controller
+             ? pinned_toolbar_actions_controller->GetButtonFor(
+                   kActionShowChromeLabs)
+             : nullptr;
 }
 
 ChromeLabsBubbleView* ChromeLabsCoordinator::GetChromeLabsBubbleView() {
   return BubbleExists() ? static_cast<ChromeLabsBubbleView*>(
                               chrome_labs_bubble_view_tracker_.view())
                         : nullptr;
+}
+
+void ChromeLabsCoordinator::OnChromeLabsBubbleClosing() {
+  chrome_labs_action_item_->SetIsShowingBubble(false);
+
+  browser_->GetFeatures()
+      .pinned_toolbar_actions_controller()
+      ->ShowActionEphemerallyInToolbar(kActionShowChromeLabs, false);
+}
+
+void ChromeLabsCoordinator::MaybeInstallDotIndicator() {
+  PinnedActionToolbarButton* button = GetChromeLabsButton();
+  if (!button) {
+    return;
+  }
+  views::View* anchor = button->GetImageContainerView();
+  // Check to ensure there isn't already a dot indicator on the button.
+  if (GetDotIndicator()) {
+    return;
+  }
+  views::DotIndicator* dot_indicator = views::DotIndicator::Install(anchor);
+  dot_indicator->SetVisible(
+      AreNewChromeLabsExperimentsAvailable(browser_->profile()));
+
+  gfx::Rect dot_rect(8, 8);
+  dot_rect.set_origin(gfx::Point(anchor->GetPreferredSize().width(),
+                                 anchor->GetPreferredSize().height()) -
+                      dot_rect.bottom_right().OffsetFromOrigin());
+  dot_indicator->SetBoundsRect(dot_rect);
+}
+
+views::DotIndicator* ChromeLabsCoordinator::GetDotIndicator() {
+  PinnedActionToolbarButton* button = GetChromeLabsButton();
+  if (!button) {
+    return nullptr;
+  }
+  views::View* anchor = button->GetImageContainerView();
+  // Check to ensure there isn't already a dot indicator on the button.
+  for (auto& child : anchor->children()) {
+    if (views::IsViewClass<views::DotIndicator>(child)) {
+      return views::AsViewClass<views::DotIndicator>(child);
+    }
+  }
+  return nullptr;
+}
+
+void ChromeLabsCoordinator::OnActionsChanged() {
+  MaybeInstallDotIndicator();
 }

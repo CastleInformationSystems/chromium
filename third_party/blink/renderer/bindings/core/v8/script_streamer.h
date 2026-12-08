@@ -30,6 +30,10 @@ namespace mojo {
 class SimpleWatcher;
 }
 
+namespace v8 {
+class WasmModuleCompilation;
+}  // namespace v8
+
 namespace blink {
 
 namespace v8_compile_hints {
@@ -48,6 +52,9 @@ class CORE_EXPORT ScriptStreamer : public GarbageCollected<ScriptStreamer> {
   // For tracking why some scripts are not streamed. Not streaming is part of
   // normal operation (e.g., script already loaded, script too small) and
   // doesn't necessarily indicate a failure.
+  //
+  // The enum values were used in histograms and thus do not change existing
+  // enum values when modifying.
   enum class NotStreamingReason {
     kAlreadyLoaded,  // DEPRECATED
     kNotHTTP,
@@ -80,8 +87,9 @@ class CORE_EXPORT ScriptStreamer : public GarbageCollected<ScriptStreamer> {
     kErrorOccurredBackground,
     kEncodingNotSupportedBackground,
 
+    kNonModuleWithWasmMimeType,
     // Pseudo values that should never be seen in reported metrics
-    kMaxValue = kEncodingNotSupportedBackground,
+    kMaxValue = kNonModuleWithWasmMimeType,
     kInvalid = -1,
   };
 
@@ -92,6 +100,9 @@ class CORE_EXPORT ScriptStreamer : public GarbageCollected<ScriptStreamer> {
   virtual bool IsStreamingSuppressed() const = 0;
   virtual NotStreamingReason StreamingSuppressedReason() const = 0;
   virtual v8::ScriptType GetScriptType() const = 0;
+  virtual v8::WasmModuleCompilation* GetWasmModuleCompilation() const {
+    return nullptr;
+  }
   virtual void Trace(Visitor*) const {}
 
   static void RecordStreamingHistogram(ScriptSchedulingType type,
@@ -282,12 +293,13 @@ class CORE_EXPORT ResourceScriptStreamer final : public ScriptStreamer {
 // the background before they have been parsed by the HTML parser. Use
 // InlineScriptStreamer::From() to create a ScriptStreamer from this class.
 class CORE_EXPORT BackgroundInlineScriptStreamer final
-    : public WTF::ThreadSafeRefCounted<BackgroundInlineScriptStreamer> {
+    : public ThreadSafeRefCounted<BackgroundInlineScriptStreamer> {
  public:
   BackgroundInlineScriptStreamer(
       v8::Isolate* isolate,
       const String& text,
-      v8::ScriptCompiler::CompileOptions compile_options);
+      v8::ScriptCompiler::CompileOptions compile_options,
+      base::TimeDelta wait_timeout);
 
   void Run();
   bool IsStarted() const { return started_.IsSet(); }
@@ -295,18 +307,33 @@ class CORE_EXPORT BackgroundInlineScriptStreamer final
 
   // This may return false if V8 failed to create a background streaming task.
   bool CanStream() const { return task_.get(); }
+  bool TimedOut() const { return timed_out_; }
 
   v8::ScriptCompiler::StreamedSource* Source(v8::ScriptType expected_type);
 
+  base::TimeDelta ElapsedTime() const {
+    CHECK(source_);
+    // This should only be accessed from the main thread after Run() has
+    // completed.
+    return base::Microseconds(
+        source_->compilation_details().background_time_in_microseconds);
+  }
+
+  uint64_t script_length() const { return script_length_; }
+
  private:
-  friend class WTF::ThreadSafeRefCounted<BackgroundInlineScriptStreamer>;
+  friend class ThreadSafeRefCounted<BackgroundInlineScriptStreamer>;
   ~BackgroundInlineScriptStreamer() = default;
 
+  const uint64_t script_length_;
+  const base::TimeDelta wait_timeout_;
+  const std::string timeout_histogram_name_;
   std::unique_ptr<v8::ScriptCompiler::StreamedSource> source_;
   std::unique_ptr<v8::ScriptCompiler::ScriptStreamingTask> task_;
   base::WaitableEvent event_;
   base::AtomicFlag started_;
   base::AtomicFlag cancelled_;
+  bool timed_out_ = false;
 };
 
 // ScriptStreamer is garbage collected so must be created on the main thread.
@@ -348,6 +375,8 @@ class CORE_EXPORT InlineScriptStreamer final : public ScriptStreamer {
 // thread.
 class CORE_EXPORT BackgroundResourceScriptStreamer : public ScriptStreamer {
  public:
+  class BackgroundProcessor;
+
   // This is an utility structure to hold the decoded data and the streamed
   // source or consume code cache task which are passed from the background
   // thread to the main thread.
@@ -407,8 +436,16 @@ class CORE_EXPORT BackgroundResourceScriptStreamer : public ScriptStreamer {
   std::unique_ptr<v8::ScriptCompiler::ConsumeCodeCacheTask>
   TakeConsumeCodeCacheTask();
 
+  v8::WasmModuleCompilation* GetWasmModuleCompilation() const override {
+    return wasm_module_compilation_.get();
+  }
+
+  void SetWasmModuleCompilation(
+      std::unique_ptr<v8::WasmModuleCompilation> compilation) {
+    wasm_module_compilation_ = std::move(compilation);
+  }
+
  private:
-  class BackgroundProcessor;
   class BackgroundProcessorFactory;
 
   void OnResult(std::unique_ptr<Result> result,
@@ -418,6 +455,8 @@ class CORE_EXPORT BackgroundResourceScriptStreamer : public ScriptStreamer {
   const v8::ScriptType script_type_;
 
   std::unique_ptr<Result> result_;
+  std::unique_ptr<v8::WasmModuleCompilation> wasm_module_compilation_;
+
   // The reason that streaming is disabled
   NotStreamingReason suppressed_reason_ = NotStreamingReason::kInvalid;
 };

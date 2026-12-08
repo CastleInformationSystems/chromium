@@ -6,7 +6,7 @@
 #define CHROME_BROWSER_UI_VIEWS_TAB_SEARCH_BUBBLE_HOST_H_
 
 #include "base/memory/raw_ptr.h"
-#include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/tabs/organization/tab_organization_observer.h"
 #include "chrome/browser/ui/views/bubble/webui_bubble_manager.h"
@@ -26,7 +26,7 @@ class Widget;
 class BrowserWindowInterface;
 class Profile;
 class TabOrganizationService;
-class TabStrip;
+class TabSearchBubbleHostObserver;
 
 // TabSearchBubbleHost assumes responsibility for configuring its button,
 // showing / hiding the tab search bubble and handling metrics collection.
@@ -35,9 +35,7 @@ class TabSearchBubbleHost : public views::WidgetObserver,
                             public WebUIBubbleManagerObserver {
  public:
   TabSearchBubbleHost(views::Button* button,
-                      BrowserWindowInterface* browser_window_interface,
-                      views::View* anchor_view,
-                      base::WeakPtr<TabStrip> tab_strip);
+                      BrowserWindowInterface* browser_window_interface);
   TabSearchBubbleHost(const TabSearchBubbleHost&) = delete;
   TabSearchBubbleHost& operator=(const TabSearchBubbleHost&) = delete;
   ~TabSearchBubbleHost() override;
@@ -47,22 +45,22 @@ class TabSearchBubbleHost : public views::WidgetObserver,
   void OnWidgetDestroying(views::Widget* widget) override;
 
   // TabOrganizationObserver:
-  void OnOrganizationAccepted(const Browser* browser) override;
+  void OnOrganizationAccepted(Browser* browser) override;
   void OnUserInvokedFeature(const Browser* browser) override;
 
   // WebUIBubbleManagerObserver:
   void BeforeBubbleWidgetShowed(views::Widget* widget) override;
 
+  void AddObserver(TabSearchBubbleHostObserver* observer);
+  void RemoveObserver(TabSearchBubbleHostObserver* observer);
+
   // When this is called the bubble may already be showing or be loading in.
   // This returns true if the method call results in the creation of a new Tab
   // Search bubble. Optionally use section to force the bubble to open to the
   // given tab, even if the bubble is already showing.
-  bool ShowTabSearchBubble(
-      bool triggered_by_keyboard_shortcut = false,
-      tab_search::mojom::TabSearchSection section =
-          tab_search::mojom::TabSearchSection::kSearch,
-      tab_search::mojom::TabOrganizationFeature organization_feature =
-          tab_search::mojom::TabOrganizationFeature::kNone);
+  bool ShowTabSearchBubble(bool triggered_by_keyboard_shortcut = false,
+                           tab_search::mojom::TabSearchSection section =
+                               tab_search::mojom::TabSearchSection::kSearch);
   void CloseTabSearchBubble();
 
   Browser* GetBrowser();
@@ -72,6 +70,7 @@ class TabSearchBubbleHost : public views::WidgetObserver,
   WebUIBubbleManager* webui_bubble_manager_for_testing() {
     return webui_bubble_manager_.get();
   }
+
   const std::optional<base::TimeTicks>& bubble_created_time_for_testing()
       const {
     return bubble_created_time_;
@@ -80,10 +79,14 @@ class TabSearchBubbleHost : public views::WidgetObserver,
  private:
   void ButtonPressed(const ui::Event& event);
 
+  TabSearchUI* GetTabSearchUI();
+
   // The anchor button for the tab search bubble.
   const raw_ptr<views::Button> button_;
 
   const raw_ptr<Profile> profile_;
+
+  const raw_ptr<BrowserWindowInterface> browser_window_interface_;
 
   std::unique_ptr<WebUIBubbleManager> webui_bubble_manager_;
 
@@ -92,7 +95,7 @@ class TabSearchBubbleHost : public views::WidgetObserver,
   // Timestamp for when the current bubble was created.
   std::optional<base::TimeTicks> bubble_created_time_;
 
-  raw_ptr<views::MenuButtonController> menu_button_controller_ = nullptr;
+  base::ObserverList<TabSearchBubbleHostObserver> observers_;
 
   // A lock to keep its `button_` pressed while |bubble_| is showing or in the
   // process of being shown.
@@ -106,8 +109,6 @@ class TabSearchBubbleHost : public views::WidgetObserver,
 
   base::ScopedObservation<WebUIBubbleManager, WebUIBubbleManagerObserver>
       webui_bubble_manager_observer_{this};
-
-  base::WeakPtr<TabStrip> tab_strip_;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_TAB_SEARCH_BUBBLE_HOST_H_

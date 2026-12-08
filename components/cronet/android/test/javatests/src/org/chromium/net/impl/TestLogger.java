@@ -4,7 +4,12 @@
 
 package org.chromium.net.impl;
 
+import static com.google.common.truth.Truth.assertWithMessage;
+
+import android.os.Build;
 import android.os.ConditionVariable;
+
+import androidx.annotation.RequiresApi;
 
 import org.chromium.net.impl.CronetLogger.CronetEngineBuilderInfo;
 import org.chromium.net.impl.CronetLogger.CronetSource;
@@ -17,21 +22,21 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Records the last engine creation (and traffic info) call it has received. */
 public final class TestLogger extends CronetLogger {
-    private AtomicInteger mNextId = new AtomicInteger();
+    private final AtomicInteger mNextId = new AtomicInteger();
     private final AtomicInteger mCallsToLogCronetEngineBuilderInitializedInfo = new AtomicInteger();
     private final AtomicInteger mCallsToCronetInitializedInfo = new AtomicInteger();
-    private AtomicInteger mCallsToLogCronetEngineCreation = new AtomicInteger();
-    private AtomicInteger mCallsToLogCronetTrafficInfo = new AtomicInteger();
-    private AtomicLong mCronetEngineId = new AtomicLong();
-    private AtomicLong mCronetRequestId = new AtomicLong();
+    private final AtomicInteger mCallsToLogCronetEngineCreation = new AtomicInteger();
+    private final AtomicInteger mCallsToLogCronetTrafficInfo = new AtomicInteger();
+    private final AtomicLong mCronetEngineId = new AtomicLong();
+    private final AtomicLong mCronetRequestId = new AtomicLong();
     private final AtomicReference<CronetEngineBuilderInitializedInfo>
             mCronetEngineBuilderInitializedInfo = new AtomicReference<>();
     private final AtomicReference<CronetInitializedInfo> mCronetInitializedInfo =
             new AtomicReference<>();
-    private AtomicReference<CronetTrafficInfo> mTrafficInfo = new AtomicReference<>();
-    private AtomicReference<CronetEngineBuilderInfo> mBuilderInfo = new AtomicReference<>();
-    private AtomicReference<CronetVersion> mVersion = new AtomicReference<>();
-    private AtomicReference<CronetSource> mSource = new AtomicReference<>();
+    private final AtomicReference<CronetTrafficInfo> mTrafficInfo = new AtomicReference<>();
+    private final AtomicReference<CronetEngineBuilderInfo> mBuilderInfo = new AtomicReference<>();
+    private final AtomicReference<CronetVersion> mVersion = new AtomicReference<>();
+    private final AtomicReference<CronetSource> mSource = new AtomicReference<>();
     private final ConditionVariable mCronetInitializedInfoCalled = new ConditionVariable();
     private final ConditionVariable mBlock = new ConditionVariable();
 
@@ -78,6 +83,7 @@ public final class TestLogger extends CronetLogger {
         return mCallsToLogCronetEngineBuilderInitializedInfo.get();
     }
 
+    @RequiresApi(Build.VERSION_CODES.O)
     public int callsToLogCronetTrafficInfo() {
         return mCallsToLogCronetTrafficInfo.get();
     }
@@ -87,12 +93,22 @@ public final class TestLogger extends CronetLogger {
     }
 
     public void waitForCronetInitializedInfo() {
-        mCronetInitializedInfoCalled.block();
+        assertWithMessage(
+                        "TestLogger has not received any telemetry. This can happen, for example,"
+                            + " if you are running tests against HttpEngine, which does not support"
+                            + " TestLogger")
+                .that(mCronetInitializedInfoCalled.block(/* timeoutMs= */ 5000))
+                .isTrue();
         mCronetInitializedInfoCalled.close();
     }
 
     public void waitForLogCronetTrafficInfo() {
-        mBlock.block();
+        assertWithMessage(
+                        "TestLogger has not received any telemetry. This can happen, for example,"
+                            + " if you are running tests against HttpEngine, which does not support"
+                            + " TestLogger")
+                .that(mBlock.block(/* timeoutMs= */ 5000))
+                .isTrue();
         mBlock.close();
     }
 

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <memory>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -31,6 +32,7 @@
 #include "cc/resources/ui_resource_request.h"
 #include "cc/trees/begin_main_frame_trace_id.h"
 #include "cc/trees/browser_controls_params.h"
+#include "cc/trees/layer_tree_host_client.h"
 #include "cc/trees/presentation_time_callback_buffer.h"
 #include "cc/trees/render_frame_metadata.h"
 #include "cc/trees/swap_promise.h"
@@ -84,6 +86,7 @@ struct CC_EXPORT CommitState {
   bool is_viewport_mobile_optimized = false;
   bool may_throttle_if_undrawn_frames = true;
   bool prefers_reduced_motion = false;
+  bool prefer_efficient_scheduling = false;
   BrowserControlsParams browser_controls_params;
   std::array<EventListenerProperties, kEventListenerClassCount>
       event_listener_properties = {EventListenerProperties::kNone};
@@ -127,6 +130,8 @@ struct CC_EXPORT CommitState {
   bool new_local_surface_id_request = false;
   bool next_commit_forces_recalculate_raster_scales = false;
   bool next_commit_forces_redraw = false;
+  PropertyChangeForcesCommitCriteria property_change_forces_commit_criteria =
+      PropertyChangeForcesCommitCriteria::kNone;
   BeginMainFrameTraceId trace_id{0};
   EventMetrics::List event_metrics;
 
@@ -143,7 +148,8 @@ struct CC_EXPORT CommitState {
   std::unique_ptr<gfx::DelegatedInkMetadata> delegated_ink_metadata;
 
   std::unique_ptr<PendingPageScaleAnimation> pending_page_scale_animation;
-  std::vector<std::pair<int, std::unique_ptr<DrawImage>>> queued_image_decodes;
+  std::vector<std::tuple<int, std::unique_ptr<DrawImage>, bool>>
+      queued_image_decodes;
 
   // Presentation time callbacks requested for the next frame are initially
   // added here.
@@ -197,6 +203,7 @@ struct CC_EXPORT ThreadUnsafeCommitState {
   raw_ptr<MutatorHost> mutator_host;
   PropertyTrees property_trees;
   scoped_refptr<Layer> root_layer;
+  size_t num_layers = 0;
 };
 
 struct CC_EXPORT CommitTimestamps {

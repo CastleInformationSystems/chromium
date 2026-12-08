@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "device/fido/cable/v2_handshake.h"
 
 #include <inttypes.h>
@@ -14,25 +9,33 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <string_view>
 #include <type_traits>
+#include <variant>
 
 #include "base/base64url.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/containers/span_reader.h"
+#include "base/containers/span_writer.h"
 #include "base/feature_list.h"
-#include "base/functional/overloaded.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/numerics/safe_math.h"
+#include "base/strings/safe_sprintf.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "components/cbor/reader.h"
 #include "components/cbor/values.h"
 #include "components/cbor/writer.h"
 #include "components/device_event_log/device_event_log.h"
 #include "crypto/aead.h"
 #include "device/fido/cable/v2_constants.h"
-#include "device/fido/features.h"
-#include "device/fido/fido_constants.h"
 #include "device/fido/fido_parsing_utils.h"
+#include "device/fido/public/features.h"
+#include "device/fido/public/fido_constants.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/boringssl/src/include/openssl/aes.h"
 #include "third_party/boringssl/src/include/openssl/bytestring.h"
 #include "third_party/boringssl/src/include/openssl/digest.h"
@@ -63,7 +66,7 @@ bool ConstructNonce(uint32_t counter, base::span<uint8_t, 12> out_nonce) {
 
   auto [zeros, counter_span] = out_nonce.split_at<8>();
   std::ranges::fill(zeros, uint8_t{0});
-  counter_span.copy_from(base::numerics::U32ToBigEndian(counter));
+  counter_span.copy_from(base::U32ToBigEndian(counter));
   return true;
 }
 
@@ -104,7 +107,8 @@ namespace tunnelserver {
 
 // kAssignedDomains is the list of defined tunnel server domains. These map
 // to values 0..256.
-static const char* kAssignedDomains[] = {"cable.ua5v.com", "cable.auth.com"};
+static auto kAssignedDomains =
+    std::to_array<const char*>({"cable.ua5v.com", "cable.auth.com"});
 
 std::optional<KnownDomainID> ToKnownDomainID(uint16_t domain) {
   if (domain >= 256 || domain < std::size(kAssignedDomains)) {
@@ -122,17 +126,25 @@ std::string DecodeDomain(KnownDomainID domain_id) {
     return kAssignedDomains[domain];
   }
 
-  char templ[] = "caBLEv2 tunnel server domain\x00\x00";
-  memcpy(&templ[sizeof(templ) - 1 - sizeof(domain)], &domain, sizeof(domain));
-  uint8_t digest[SHA256_DIGEST_LENGTH];
-  // The input should be NUL-terminated, thus the trailing NUL in |templ| is
-  // included here.
-  SHA256(reinterpret_cast<const uint8_t*>(templ), sizeof(templ), digest);
-  uint64_t result;
-  static_assert(sizeof(result) <= sizeof(digest), "");
-  memcpy(&result, digest, sizeof(result));
+  static constexpr std::string_view kPrefix = "caBLEv2 tunnel server domain";
 
-  static const char kBase32Chars[33] = "abcdefghijklmnopqrstuvwxyz234567";
+  // [28-prefix][2-byte domain][1-NUL]
+  std::array<uint8_t, 31> templ = {};
+  base::SpanWriter<uint8_t> writer(templ);
+  writer.Write(base::as_byte_span(kPrefix));
+  writer.WriteU16LittleEndian(domain);
+  // Leave one byte for NULL (`templ` was zero initialized).
+  CHECK_EQ(writer.remaining(), 1u);  // Leave one byte for NULL.
+  CHECK_EQ(templ.back(), 0);
+
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  SHA256(templ.data(), templ.size(), digest);
+  static_assert(sizeof(uint64_t) <= sizeof(digest), "");
+  uint64_t result =
+      base::U64FromNativeEndian(base::span(digest).first<sizeof(uint64_t)>());
+
+  static const std::string_view kBase32Chars =
+      "abcdefghijklmnopqrstuvwxyz234567";
   const int tld_value = result & 3;
   result >>= 2;
 
@@ -143,7 +155,12 @@ std::string DecodeDomain(KnownDomainID domain_id) {
   }
   ret.push_back('.');
 
-  static const char kTLDs[4][5] = {"com", "org", "net", "info"};
+  static constexpr auto kTLDs = std::to_array<std::string_view>({
+      "com",
+      "org",
+      "net",
+      "info",
+  });
   ret += kTLDs[tld_value];
 
   return ret;
@@ -200,24 +217,29 @@ std::array<uint8_t, kAdvertSize> Encrypt(
   // is a pair of 256-bit keys, concatenated.
   DCHECK(ReservedBitsAreZero(eid));
 
-  std::array<uint8_t, kAdvertSize> ret;
-  static_assert(ret.size() == AES_BLOCK_SIZE + 4);
-
+  auto [aes_key_bytes, hmac_key_bytes] = key.split_at<32>();
+  static_assert(aes_key_bytes.size() == 32u);
+  static_assert(hmac_key_bytes.size() == 32u);
   AES_KEY aes_key;
-  static_assert(key.size() == 32 + 32);
-  CHECK(AES_set_encrypt_key(key.data(), /*bits=*/8 * 32, &aes_key) == 0);
+  CHECK(AES_set_encrypt_key(aes_key_bytes.data(),
+                            /*bits=*/8 * aes_key_bytes.size(), &aes_key) == 0);
+
   static_assert(std::tuple_size_v<CableEidArray> == AES_BLOCK_SIZE,
                 "EIDs are not AES blocks");
-  AES_encrypt(/*in=*/eid.data(), /*out=*/ret.data(), &aes_key);
+
+  std::array<uint8_t, kAdvertSize> ret;
+  auto [ciphertext, mac_tag] = base::span(ret).split_at<AES_BLOCK_SIZE>();
+
+  // Encrypt directly into the first part of the result buffer.
+  AES_encrypt(/*in=*/eid.data(), /*out=*/ciphertext.data(), &aes_key);
 
   uint8_t hmac[SHA256_DIGEST_LENGTH];
   unsigned hmac_len;
-  CHECK(HMAC(EVP_sha256(), key.data() + 32, 32, ret.data(), AES_BLOCK_SIZE,
-             hmac, &hmac_len) != nullptr);
+  CHECK(HMAC(EVP_sha256(), hmac_key_bytes.data(), hmac_key_bytes.size(),
+             ciphertext.data(), ciphertext.size(), hmac, &hmac_len) != nullptr);
   CHECK_EQ(hmac_len, sizeof(hmac));
 
-  static_assert(sizeof(hmac) >= 4, "");
-  memcpy(ret.data() + AES_BLOCK_SIZE, hmac, 4);
+  mac_tag.copy_from(base::span(hmac).first<4>());
 
   return ret;
 }
@@ -232,16 +254,21 @@ std::optional<CableEidArray> Decrypt(
 
   uint8_t calculated_hmac[SHA256_DIGEST_LENGTH];
   unsigned calculated_hmac_len;
-  CHECK(HMAC(EVP_sha256(), key.data() + 32, 32, advert.data(), AES_BLOCK_SIZE,
-             calculated_hmac, &calculated_hmac_len) != nullptr);
+  // Split the key into the AES key (32 bytes) and HMAC key (32 bytes).
+  auto [aes_key_bytes, hmac_key_bytes] = key.split_at<32>();
+  CHECK(HMAC(EVP_sha256(), hmac_key_bytes.data(), hmac_key_bytes.size(),
+             advert.data(), AES_BLOCK_SIZE, calculated_hmac,
+             &calculated_hmac_len) != nullptr);
   CHECK_EQ(calculated_hmac_len, sizeof(calculated_hmac));
-
-  if (CRYPTO_memcmp(calculated_hmac, advert.data() + AES_BLOCK_SIZE, 4) != 0) {
+  static_assert(sizeof(calculated_hmac) >= 4u);
+  static_assert(base::span(advert).subspan<AES_BLOCK_SIZE>().size() == 4u);
+  if (CRYPTO_memcmp(calculated_hmac, &advert[AES_BLOCK_SIZE], 4) != 0) {
     return std::nullopt;
   }
 
   AES_KEY aes_key;
-  CHECK(AES_set_decrypt_key(key.data(), /*bits=*/8 * 32, &aes_key) == 0);
+  CHECK(AES_set_decrypt_key(aes_key_bytes.data(),
+                            /*bits=*/8 * aes_key_bytes.size(), &aes_key) == 0);
   CableEidArray plaintext;
   static_assert(plaintext.size() == AES_BLOCK_SIZE, "EIDs are not AES blocks");
   AES_decrypt(/*in=*/advert.data(), /*out=*/plaintext.data(), &aes_key);
@@ -256,9 +283,10 @@ std::optional<CableEidArray> Decrypt(
 
   uint16_t tunnel_server_domain;
   static_assert(plaintext.size() >= sizeof(tunnel_server_domain));
-  memcpy(&tunnel_server_domain,
-         &plaintext[plaintext.size() - sizeof(tunnel_server_domain)],
-         sizeof(tunnel_server_domain));
+  base::span<uint8_t> tunnel_server_domain_span =
+      base::byte_span_from_ref(tunnel_server_domain);
+  tunnel_server_domain_span.copy_from(
+      base::span(plaintext).last<sizeof(tunnel_server_domain)>());
   if (!tunnelserver::ToKnownDomainID(tunnel_server_domain)) {
     return std::nullopt;
   }
@@ -272,13 +300,12 @@ CableEidArray FromComponents(const Components& components) {
   static_assert(eid.size() == 1 + kNonceSize + sizeof(components.routing_id) +
                                   sizeof(components.tunnel_server_domain));
 
-  eid[0] = 0;
-  memcpy(&eid[1], components.nonce.data(), kNonceSize);
-  memcpy(&eid[1 + kNonceSize], components.routing_id.data(),
-         sizeof(components.routing_id));
-  memcpy(&eid[1 + kNonceSize + sizeof(components.routing_id)],
-         &components.tunnel_server_domain,
-         sizeof(components.tunnel_server_domain));
+  auto writer = base::SpanWriter<uint8_t>(base::span<uint8_t>(eid));
+  CHECK(writer.WriteU8BigEndian(0));
+  CHECK(writer.Write(components.nonce));
+  CHECK(writer.Write(components.routing_id));
+  CHECK(writer.Write(
+      base::byte_span_from_ref(components.tunnel_server_domain.value())));
 
   return eid;
 }
@@ -290,12 +317,13 @@ Components ToComponents(const CableEidArray& eid) {
                 1 + kNonceSize + sizeof(ret.routing_id) +
                     sizeof(ret.tunnel_server_domain));
 
-  memcpy(ret.nonce.data(), &eid[1], kNonceSize);
-  memcpy(ret.routing_id.data(), &eid[1 + kNonceSize], sizeof(ret.routing_id));
+  auto reader = base::SpanReader<const uint8_t>(base::span(eid));
+  CHECK(reader.Skip(1u));
+  CHECK(reader.ReadCopy(ret.nonce));
+  CHECK(reader.ReadCopy(ret.routing_id));
 
   uint16_t tunnel_server_domain;
-  memcpy(&tunnel_server_domain, &eid[1 + kNonceSize + sizeof(ret.routing_id)],
-         sizeof(tunnel_server_domain));
+  CHECK(reader.ReadCopy(base::byte_span_from_ref(tunnel_server_domain)));
   // |eid| has been checked by |Decrypt| so the tunnel server domain must be
   // valid.
   ret.tunnel_server_domain =
@@ -367,7 +395,7 @@ std::optional<Components> Parse(const std::string& qr_url) {
   }
   const cbor::Value::MapValue& qr_contents_map(qr_contents->GetMap());
 
-  base::span<const uint8_t> values[2];
+  std::array<base::span<const uint8_t>, 2> values;
   for (size_t i = 0; i < std::size(values); i++) {
     const cbor::Value::MapValue::const_iterator it =
         qr_contents_map.find(cbor::Value(static_cast<int>(i)));
@@ -452,38 +480,27 @@ std::string BytesToDigits(base::span<const uint8_t> in) {
   std::string ret;
   ret.reserve(((in.size() + kChunkSize - 1) / kChunkSize) * kChunkDigits);
 
-  while (in.size() >= kChunkSize) {
-    uint64_t v = 0;
-    static_assert(sizeof(v) >= kChunkSize, "");
-    memcpy(&v, in.data(), kChunkSize);
+  base::SpanReader reader(in);
 
-    char digits[kChunkDigits + 1];
-    static_assert(kChunkDigits == 17, "Need to change next line");
-    CHECK_LT(snprintf(digits, sizeof(digits), "%017" PRIu64, v),
-             static_cast<int>(sizeof(digits)));
-    ret += digits;
-
-    in = in.subspan<kChunkSize>();
-  }
-
-  if (in.size()) {
-    char format[16];
-    // kPartialChunkDigits is the number of digits needed to encode each length
-    // of trailing data from 6 bytes down to zero. I.e. it's 15, 13, 10, 8, 5,
-    // 3, 0 written in hex.
-    constexpr uint32_t kPartialChunkDigits = 0x0fda8530;
-    CHECK_LT(snprintf(format, sizeof(format), "%%0%d" PRIu64,
-                      15 & (kPartialChunkDigits >> (4 * in.size()))),
-             static_cast<int>(sizeof(format)));
+  while (reader.remaining() > 0) {
+    size_t n = std::min(reader.remaining(), kChunkSize);
 
     uint64_t v = 0;
-    CHECK_LE(in.size(), sizeof(v));
-    memcpy(&v, in.data(), in.size());
+    base::byte_span_from_ref(v).copy_prefix_from(*reader.Read(n));
 
-    char digits[kChunkDigits + 1];
-    CHECK_LT(snprintf(digits, sizeof(digits), format, v),
-             static_cast<int>(sizeof(digits)));
-    ret += digits;
+    // kWidths maps the number of bytes read (0 to 7) to the number of decimal
+    // digits required to represent them. A full 7-byte chunk (n = 7) requires
+    // kChunkDigits (17) digits.
+    constexpr std::array<int, kChunkSize + 1> kWidths = {0,  3,  5,  8,
+                                                         10, 13, 15, 17};
+    static_assert(std::size(kWidths) == kChunkSize + 1);
+    static_assert(kWidths[kChunkSize] == kChunkDigits);
+
+    // The "%0*" format specifier dynamically sets the zero-padding width.
+    // The first argument (kWidths[n]) replaces the '*', dictating the
+    // width, and the second argument (v) is the uint64_t value being
+    // printed.
+    base::StringAppendF(&ret, "%0*" PRIu64, kWidths[n], v);
   }
 
   return ret;
@@ -499,8 +516,9 @@ std::optional<std::vector<uint8_t>> DigitsToBytes(std::string_view in) {
         v >> (kChunkSize * 8) != 0) {
       return std::nullopt;
     }
-    const uint8_t* const v_bytes = reinterpret_cast<uint8_t*>(&v);
-    ret.insert(ret.end(), v_bytes, v_bytes + kChunkSize);
+    const base::span<const uint8_t> v_bytes =
+        base::byte_span_from_ref(v).first<kChunkSize>();
+    ret.insert(ret.end(), v_bytes.begin(), v_bytes.end());
 
     in = in.substr(kChunkDigits);
   }
@@ -535,8 +553,9 @@ std::optional<std::vector<uint8_t>> DigitsToBytes(std::string_view in) {
       return std::nullopt;
     }
 
-    const uint8_t* const v_bytes = reinterpret_cast<uint8_t*>(&v);
-    ret.insert(ret.end(), v_bytes, v_bytes + remaining_bytes);
+    const base::span<const uint8_t> v_bytes =
+        base::byte_span_from_ref(v).first(remaining_bytes);
+    ret.insert(ret.end(), v_bytes.begin(), v_bytes.end());
   }
 
   return ret;
@@ -581,27 +600,27 @@ void Derive(uint8_t* out,
 }  // namespace internal
 
 const char* RequestTypeToString(RequestType request_type) {
-  return absl::visit(
-      base::Overloaded{[](const FidoRequestType& request_type) {
-                         switch (request_type) {
-                           case FidoRequestType::kMakeCredential:
-                             return "mc";
-                           case FidoRequestType::kGetAssertion:
-                             return "ga";
-                             // If adding a value here, also update
-                             // `RequestTypeFromString`.
-                         }
-                       },
-                       [](const CredentialRequestType& request_type) {
-                         switch (request_type) {
-                           case CredentialRequestType::kPresentation:
-                             return "dcp";
-                           case CredentialRequestType::kIssuance:
-                             return "dci";
-                             // If adding a value here, also update
-                             // `RequestTypeFromString`.
-                         }
-                       }},
+  return std::visit(
+      absl::Overload{[](const FidoRequestType& request_type) {
+                       switch (request_type) {
+                         case FidoRequestType::kMakeCredential:
+                           return "mc";
+                         case FidoRequestType::kGetAssertion:
+                           return "ga";
+                           // If adding a value here, also update
+                           // `RequestTypeFromString`.
+                       }
+                     },
+                     [](const CredentialRequestType& request_type) {
+                       switch (request_type) {
+                         case CredentialRequestType::kPresentation:
+                           return "dcp";
+                         case CredentialRequestType::kIssuance:
+                           return "dci";
+                           // If adding a value here, also update
+                           // `RequestTypeFromString`.
+                       }
+                     }},
       request_type);
 }
 
@@ -673,22 +692,23 @@ std::optional<std::vector<uint8_t>> EncodePaddedCBORMap(
   cbor_bytes->resize(padded_size);
   const uint16_t num_padding_bytes16 =
       base::checked_cast<uint16_t>(num_padding_bytes);
-  memcpy(&cbor_bytes.value()[padded_size - sizeof(num_padding_bytes16)],
-         &num_padding_bytes16, sizeof(num_padding_bytes16));
+  base::span(*cbor_bytes)
+      .subspan(padded_size - sizeof(num_padding_bytes16))
+      .copy_from(base::byte_span_from_ref(num_padding_bytes16));
 
   return *cbor_bytes;
 }
 
 bool ShouldOfferLinking(RequestType request_type) {
-  return absl::visit(
-      base::Overloaded{[](const FidoRequestType&) {
-                         return base::FeatureList::IsEnabled(
-                             device::kWebAuthnHybridLinking);
-                       },
-                       [](const CredentialRequestType&) {
-                         return base::FeatureList::IsEnabled(
-                             device::kDigitalCredentialsHybridLinking);
-                       }},
+  return std::visit(
+      absl::Overload{[](const FidoRequestType&) {
+                       // Hybrid linking is not supported for WebAuthn.
+                       return false;
+                     },
+                     [](const CredentialRequestType&) {
+                       return base::FeatureList::IsEnabled(
+                           device::kDigitalCredentialsHybridLinking);
+                     }},
       request_type);
 }
 
@@ -729,8 +749,8 @@ std::optional<cbor::Value> DecodePaddedCBORMap16(
   }
 
   uint16_t padding_length16;
-  memcpy(&padding_length16, &input[input.size() - sizeof(padding_length16)],
-         sizeof(padding_length16));
+  base::byte_span_from_ref(padding_length16)
+      .copy_from(input.subspan(input.size() - sizeof(padding_length16)));
   const size_t padding_length = padding_length16;
   if (padding_length + sizeof(uint16_t) > input.size()) {
     return std::nullopt;
@@ -792,8 +812,9 @@ bool Crypter::Encrypt(std::vector<uint8_t>* message_to_encrypt) {
   const size_t num_zeros = padded_size - message_to_encrypt->size() - 1;
 
   std::vector<uint8_t> padded_message(padded_size, 0);
-  memcpy(padded_message.data(), message_to_encrypt->data(),
-         message_to_encrypt->size());
+  base::span(padded_message)
+      .first(message_to_encrypt->size())
+      .copy_from(*message_to_encrypt);
   // The number of added zeros has to fit in a single byte so it has to be
   // less than 256.
   DCHECK_LT(num_zeros, 256u);
@@ -894,12 +915,13 @@ std::vector<uint8_t> HandshakeInitiator::BuildInitialMessage() {
   ephemeral_key_.reset(EC_KEY_new_by_curve_name(NID_X9_62_prime256v1));
   const EC_GROUP* group = EC_KEY_get0_group(ephemeral_key_.get());
   CHECK(EC_KEY_generate_key(ephemeral_key_.get()));
-  uint8_t ephemeral_key_public_bytes[kP256X962Length];
-  CHECK_EQ(sizeof(ephemeral_key_public_bytes),
+  std::array<uint8_t, kP256X962Length> ephemeral_key_public_bytes;
+  CHECK_EQ(ephemeral_key_public_bytes.size(),
            EC_POINT_point2oct(
                group, EC_KEY_get0_public_key(ephemeral_key_.get()),
-               POINT_CONVERSION_UNCOMPRESSED, ephemeral_key_public_bytes,
-               sizeof(ephemeral_key_public_bytes), /*ctx=*/nullptr));
+               POINT_CONVERSION_UNCOMPRESSED, ephemeral_key_public_bytes.data(),
+               ephemeral_key_public_bytes.size(),
+               /*ctx=*/nullptr));
   noise_.MixHash(ephemeral_key_public_bytes);
   noise_.MixKey(ephemeral_key_public_bytes);
 
@@ -921,11 +943,11 @@ std::vector<uint8_t> HandshakeInitiator::BuildInitialMessage() {
   std::vector<uint8_t> ciphertext = noise_.EncryptAndHash({});
 
   std::vector<uint8_t> handshake_message;
-  handshake_message.reserve(sizeof(ephemeral_key_public_bytes) +
+  handshake_message.reserve(ephemeral_key_public_bytes.size() +
                             ciphertext.size());
-  handshake_message.insert(
-      handshake_message.end(), ephemeral_key_public_bytes,
-      ephemeral_key_public_bytes + sizeof(ephemeral_key_public_bytes));
+  handshake_message.insert(handshake_message.end(),
+                           ephemeral_key_public_bytes.begin(),
+                           ephemeral_key_public_bytes.end());
   handshake_message.insert(handshake_message.end(), ciphertext.begin(),
                            ciphertext.end());
 
@@ -1046,12 +1068,12 @@ HandshakeResult RespondToHandshake(
     return std::nullopt;
   }
 
-  uint8_t ephemeral_key_public_bytes[kP256X962Length];
-  CHECK_EQ(sizeof(ephemeral_key_public_bytes),
+  std::array<uint8_t, kP256X962Length> ephemeral_key_public_bytes;
+  CHECK_EQ(ephemeral_key_public_bytes.size(),
            EC_POINT_point2oct(
                group, EC_KEY_get0_public_key(ephemeral_key.get()),
-               POINT_CONVERSION_UNCOMPRESSED, ephemeral_key_public_bytes,
-               sizeof(ephemeral_key_public_bytes),
+               POINT_CONVERSION_UNCOMPRESSED, ephemeral_key_public_bytes.data(),
+               ephemeral_key_public_bytes.size(),
                /*ctx=*/nullptr));
   noise.MixHash(ephemeral_key_public_bytes);
   noise.MixKey(ephemeral_key_public_bytes);
@@ -1079,9 +1101,8 @@ HandshakeResult RespondToHandshake(
   }
 
   const std::vector<uint8_t> my_ciphertext = noise.EncryptAndHash({});
-  out_response->insert(
-      out_response->end(), ephemeral_key_public_bytes,
-      ephemeral_key_public_bytes + sizeof(ephemeral_key_public_bytes));
+  out_response->insert(out_response->end(), ephemeral_key_public_bytes.begin(),
+                       ephemeral_key_public_bytes.end());
   out_response->insert(out_response->end(), my_ciphertext.begin(),
                        my_ciphertext.end());
 

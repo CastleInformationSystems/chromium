@@ -11,6 +11,8 @@
 #include "ash/system/power/backlights_forced_off_setter.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ref.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/values.h"
@@ -21,6 +23,12 @@
 #include "chromeos/ash/components/login/auth/public/authentication_error.h"
 #include "chromeos/ash/components/login/auth/public/user_context.h"
 #include "components/account_id/account_id.h"
+
+class PrefService;
+
+namespace network {
+class SharedURLLoaderFactory;
+}  // namespace network
 
 namespace policy {
 struct AccountStatus;
@@ -47,14 +55,20 @@ class GaiaScreen : public BaseScreen, public ScreenBacklightObserver {
     ENTERPRISE_ENROLL,
     ENTER_QUICK_START,
     QUICK_START_ONGOING,
+    ERROR_OOBE_NOT_COMPLETED,
   };
 
   static std::string GetResultString(Result result);
 
   using ScreenExitCallback = base::RepeatingCallback<void(Result result)>;
 
-  GaiaScreen(base::WeakPtr<TView> view,
-             const ScreenExitCallback& exit_callback);
+  // `local_state` must be non-null and must outlive `this`.
+  // `shared_url_loader_factory` must be non-null.
+  GaiaScreen(
+      PrefService* local_state,
+      scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+      base::WeakPtr<TView> view,
+      const ScreenExitCallback& exit_callback);
 
   GaiaScreen(const GaiaScreen&) = delete;
   GaiaScreen& operator=(const GaiaScreen&) = delete;
@@ -78,7 +92,7 @@ class GaiaScreen : public BaseScreen, public ScreenBacklightObserver {
   bool MaybeSkip(WizardContext& context) override;
   void ShowImpl() override;
   void HideImpl() override;
-  void OnUserAction(const base::Value::List& args) override;
+  void OnUserAction(const base::ListValue& args) override;
   bool HandleAccelerator(LoginAcceleratorAction action) override;
   void HandleIdentifierEntered(const std::string& account_identifier);
 
@@ -106,6 +120,10 @@ class GaiaScreen : public BaseScreen, public ScreenBacklightObserver {
   // `WizardContext::GaiaPath::kDefault`.
   void LoadOnlineGaiaForAccount(const AccountId& account,
                                 bool force_default_gaia_page = false);
+
+  const raw_ref<PrefService> local_state_;
+  const scoped_refptr<network::SharedURLLoaderFactory>
+      shared_url_loader_factory_;
 
   // Whether the QuickStart entry point visibility has already been determined.
   // This flag prevents duplicate histogram entries.

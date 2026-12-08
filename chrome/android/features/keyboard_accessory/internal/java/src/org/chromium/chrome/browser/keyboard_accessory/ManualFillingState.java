@@ -6,13 +6,14 @@ package org.chromium.chrome.browser.keyboard_accessory;
 
 import android.util.SparseArray;
 
-import androidx.annotation.Nullable;
-
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NullableObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.keyboard_accessory.data.CachedProviderAdapter;
-import org.chromium.chrome.browser.keyboard_accessory.data.ConditionalProviderAdapter;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.AccessorySheetData;
-import org.chromium.chrome.browser.keyboard_accessory.data.PropertyProvider;
 import org.chromium.chrome.browser.keyboard_accessory.data.Provider;
 import org.chromium.content_public.browser.Visibility;
 import org.chromium.content_public.browser.WebContents;
@@ -29,15 +30,15 @@ class ManualFillingState {
         AccessoryTabType.PASSWORDS, AccessoryTabType.CREDIT_CARDS, AccessoryTabType.ADDRESSES,
     };
     private final WebContents mWebContents;
-    private final SparseArray<Provider<AccessorySheetData>> mSheetDataProviders =
+    private final SparseArray<MonotonicObservableSupplier<AccessorySheetData>> mSheetDataProviders =
             new SparseArray<>();
     private final SparseArray<KeyboardAccessoryData.Tab> mAvailableTabs = new SparseArray<>();
-    private @Nullable ManualFillingComponent.UpdateAccessorySheetDelegate mUpdater;
-    private @Nullable CachedProviderAdapter<KeyboardAccessoryData.Action[]> mActionsProvider;
+    private ManualFillingComponent.@Nullable UpdateAccessorySheetDelegate mUpdater;
+    @Nullable private CachedProviderAdapter<KeyboardAccessoryData.Action[]> mActionsProvider;
     private boolean mWebContentsShowing;
 
     private class Observer extends WebContentsObserver {
-        public Observer(WebContents webContents) {
+        Observer(WebContents webContents) {
             super(webContents);
         }
 
@@ -108,11 +109,11 @@ class ManualFillingState {
     /**
      * Wraps the given ActionProvider in a {@link CachedProviderAdapter} and stores it.
      *
-     * @param provider A {@link PropertyProvider} providing actions.
+     * @param provider A {@link Provider} providing actions.
      * @param defaultActions A default set of actions to prepopulate the adapter's cache.
      */
     void wrapActionsProvider(
-            PropertyProvider<KeyboardAccessoryData.Action[]> provider,
+            Provider<KeyboardAccessoryData.Action[]> provider,
             KeyboardAccessoryData.Action[] defaultActions) {
         mActionsProvider =
                 new CachedProviderAdapter<>(
@@ -121,31 +122,37 @@ class ManualFillingState {
 
     /**
      * Returns the wrapped provider set with {@link #wrapActionsProvider}.
-     * @return A {@link CachedProviderAdapter} wrapping a {@link PropertyProvider}.
+     *
+     * @return A {@link CachedProviderAdapter} wrapping a {@link Provider}.
      */
     Provider<KeyboardAccessoryData.Action[]> getActionsProvider() {
         return mActionsProvider;
     }
 
     /**
-     * Wraps the given provider for sheet data in a {@link ConditionalProviderAdapter} and stores
-     * it.
+     * Wraps the given provider for sheet data in a {@link SettableMonotonicObservableSupplier} with
+     * an additional check and stores it.
      *
-     * @param provider A {@link PropertyProvider} providing sheet data.
+     * @param provider A {@link Provider} providing sheet data.
      */
     void wrapSheetDataProvider(
-            @AccessoryTabType int tabType, PropertyProvider<AccessorySheetData> provider) {
-        mSheetDataProviders.put(
-                tabType, new ConditionalProviderAdapter<>(provider, () -> mWebContentsShowing));
+            @AccessoryTabType int tabType, Provider<AccessorySheetData> provider) {
+        SettableMonotonicObservableSupplier<AccessorySheetData> conditionalSupplier =
+                ObservableSuppliers.createMonotonic();
+        provider.addObserver(
+                (type, item) -> {
+                    if (mWebContentsShowing) conditionalSupplier.set(item);
+                });
+        mSheetDataProviders.put(tabType, conditionalSupplier);
     }
 
     /**
      * Returns the wrapped provider set with {@link #wrapSheetDataProvider}.
      *
-     * @return A {@link CachedProviderAdapter} wrapping a {@link PropertyProvider}.
+     * @return A {@link CachedProviderAdapter} wrapping a {@link Provider}.
      */
-    @Nullable
-    Provider<AccessorySheetData> getSheetDataProvider(@AccessoryTabType int tabType) {
+    @Nullable NullableObservableSupplier<AccessorySheetData> getSheetDataProvider(
+            @AccessoryTabType int tabType) {
         return mSheetDataProviders.get(tabType);
     }
 

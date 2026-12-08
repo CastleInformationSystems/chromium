@@ -41,7 +41,7 @@ const CGFloat kPriceChipPlaceholderWidth = 50;
 const CGFloat kTrackButtonPlaceholderHeight = 28;
 const CGFloat kTrackButtonPlaceholderWidth = 70;
 // Identifier for the stop price tracking action item.
-NSString* kActionMenuIdentifier = @"priceTrackingActionMenu";
+NSString* const kActionMenuIdentifier = @"priceTrackingActionMenu";
 
 // A container for the UIView elements that will be added to the UIStackView.
 struct TableViewItemStackContent {
@@ -218,7 +218,8 @@ UIStackView* CreateLoadingScreen(UIView* track_button, UIView* menu_button) {
     _URLLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     _URLLabel.adjustsFontForContentSizeCategory = YES;
     _URLLabel.textColor = [UIColor colorNamed:kTextSecondaryColor];
-    _trackButton = [[PriceNotificationsTrackButton alloc] init];
+    _trackButton =
+        [[PriceNotificationsTrackButton alloc] initWithLightVariant:NO];
     _menuButton = [[PriceNotificationsMenuButton alloc] init];
     __weak PriceNotificationsTableViewCell* weakSelf = self;
     _menuButton.menu = CreateOptionMenu(^(UIAction* action) {

@@ -4,11 +4,10 @@
 
 #include "chrome/browser/ui/webui/print_preview/pdf_printer_handler.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/check.h"
-#include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -28,7 +27,7 @@
 #include "chrome/browser/printing/print_preview_sticky_settings.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/chrome_select_file_policy.h"
-#include "chrome/common/chrome_switches.h"
+#include "chrome/browser/ui/webui/print_preview/print_preview_utils.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/account_id/account_id.h"
 #include "components/cloud_devices/common/printer_description.h"
@@ -44,7 +43,7 @@
 #include "printing/units.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/gfx/geometry/size.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/shell_dialogs/selected_file_info.h"
 #include "url/gurl.h"
 
@@ -54,6 +53,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/drive/drive_integration_service.h"
+#include "chrome/browser/ash/drive/drive_integration_service_factory.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ui/ash/holding_space/holding_space_keyed_service.h"
 #include "chrome/browser/ui/ash/holding_space/holding_space_keyed_service_factory.h"
@@ -96,7 +96,7 @@ gfx::Size GetDefaultPdfMediaSizeMicrons() {
   // from `PrintingContext::UsePdfSettings()`.  This means that OOP support
   // is unnecessary in this case.
   auto printing_context(PrintingContext::Create(
-      &delegate, PrintingContext::ProcessBehavior::kOopDisabled));
+      &delegate, PrintingContext::OutOfProcessBehavior::kDisabled));
   printing_context->UsePdfSettings();
   gfx::Size pdf_media_size = printing_context->GetPdfPaperSizeDeviceUnits();
   float device_microns_per_device_unit =
@@ -106,7 +106,7 @@ gfx::Size GetDefaultPdfMediaSizeMicrons() {
                    pdf_media_size.height() * device_microns_per_device_unit);
 }
 
-base::Value::Dict GetPdfCapabilities(
+base::DictValue GetPdfCapabilities(
     const std::string& locale,
     PrinterSemanticCapsAndDefaults::Papers custom_papers) {
   using cloud_devices::printer::MediaSize;
@@ -139,7 +139,7 @@ base::Value::Dict GetPdfCapabilities(
           .WithNameMaybeBasedOnSize(/*custom_display_name=*/"",
                                     /*vendor_id=*/"")
           .Build();
-  if (!base::Contains(kPdfMedia, default_media.size_name)) {
+  if (!std::ranges::contains(kPdfMedia, default_media.size_name)) {
     default_media =
         cloud_devices::printer::MediaBuilder()
             .WithStandardName(locale == "en-US" ? MediaSize::NA_LETTER
@@ -227,7 +227,7 @@ void ConstructCapabilitiesAndCompleteCallback(
     PrinterSemanticCapsAndDefaults::Papers custom_papers) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
-  base::Value::Dict printer_info;
+  base::DictValue printer_info;
   printer_info.Set(kSettingDeviceName, destination_id);
   printer_info.Set(kSettingCapabilities,
                    GetPdfCapabilities(g_browser_process->GetApplicationLocale(),
@@ -282,7 +282,7 @@ void PdfPrinterHandler::StartGetCapability(const std::string& destination_id,
 
 void PdfPrinterHandler::StartPrint(
     const std::u16string& job_title,
-    base::Value::Dict settings,
+    base::DictValue settings,
     scoped_refptr<base::RefCountedMemory> print_data,
     PrintCallback callback) {
   print_data_ = print_data;
@@ -315,8 +315,7 @@ void PdfPrinterHandler::StartPrint(
   }
   base::FilePath path = GetFileName(initiator_url, job_title, is_savable);
 
-  base::CommandLine* cmdline = base::CommandLine::ForCurrentProcess();
-  bool prompt_user = !cmdline->HasSwitch(switches::kKioskModePrinting);
+  bool prompt_user = !SilentPrintingEnabled();
 #if BUILDFLAG(IS_CHROMEOS)
   use_drive_mount_ =
       settings.FindBool(kSettingPrintToGoogleDrive).value_or(false);
@@ -390,11 +389,11 @@ base::FilePath PdfPrinterHandler::GetFileNameForURL(const GURL& url) {
                             std::string(), std::string());
 
   // If host is used as file name, try to decode punycode.
-  if (name.AsUTF8Unsafe() == url.host()) {
+  if (name.AsUTF8Unsafe() == url.GetHost()) {
     name = base::FilePath::FromUTF16Unsafe(
-        url_formatter::IDNToUnicode(url.host()));
+        url_formatter::IDNToUnicode(url.GetHost()));
   }
-  if (name.AsUTF8Unsafe() == url.host()) {
+  if (name.AsUTF8Unsafe() == url.GetHost()) {
     return name.AddExtension(kPdfExtension);
   }
   return name.ReplaceExtension(kPdfExtension);

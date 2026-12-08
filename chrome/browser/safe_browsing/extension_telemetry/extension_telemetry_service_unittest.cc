@@ -16,29 +16,36 @@
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client.h"
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
 #include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
-#include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/test_extension_system.h"
 #include "chrome/browser/policy/dm_token_utils.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/cookies_get_signal.h"
+#include "chrome/browser/safe_browsing/extension_telemetry/dom_access_signal.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_uploader.h"
+#include "chrome/browser/safe_browsing/extension_telemetry/script_injection_signal.h"
+#include "chrome/browser/safe_browsing/extension_telemetry/search_hijacking_detector.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/tabs_execute_script_signal.h"
 #include "chrome/browser/safe_browsing/test_extension_event_observer.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/crx_file/id_util.h"
 #include "components/enterprise/connectors/core/reporting_service_settings.h"
+#include "components/omnibox/browser/autocomplete_match.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_client.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/test/browser_task_environment.h"
 #include "extensions/browser/blocklist_extension_prefs.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/install_prefs_helper.h"
 #include "extensions/browser/pref_names.h"
@@ -120,6 +127,7 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
                                              int flags);
   void UnregisterExtensionWithExtensionService(const ExtensionId& extension_id);
   void PrimeTelemetryServiceWithSignal();
+  void SetDefaultSearchProvider(const std::string& url);
 
   bool IsTelemetryServiceEnabled() {
     return IsTelemetryServiceEnabledForESB() ||
@@ -177,6 +185,13 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
     return telemetry_service_->GetExtensionInfoForReport(extension);
   }
 
+  // Create telemetry service instance.
+  std::unique_ptr<ExtensionTelemetryService> CreateTelemetryService(
+      Profile* profile) {
+    return std::make_unique<ExtensionTelemetryService>(
+        profile, test_url_loader_factory_.GetSafeWeakWrapper());
+  }
+
   PrefService* prefs() { return profile_.GetPrefs(); }
 
   void TearDown() override {
@@ -188,13 +203,12 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
   // Test directory that serves as the root directory for all test extension
   // files.
   base::ScopedTempDir extensions_root_dir_;
-  base::test::ScopedFeatureList scoped_feature_list_;
   content::BrowserTaskEnvironment task_environment_;
   TestingProfile profile_;
   network::TestURLLoaderFactory test_url_loader_factory_;
   std::unique_ptr<ExtensionTelemetryService> telemetry_service_;
-  raw_ptr<extensions::ExtensionService> extension_service_;
   raw_ptr<extensions::ExtensionPrefs> extension_prefs_;
+  raw_ptr<extensions::ExtensionRegistrar> extension_registrar_;
   raw_ptr<extensions::ExtensionRegistry> extension_registry_;
   std::unique_ptr<policy::MockCloudPolicyClient> cloud_policy_client_;
   base::TimeDelta kStartupUploadCheckDelaySeconds = base::Seconds(20);
@@ -203,13 +217,9 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
 ExtensionTelemetryServiceTest::ExtensionTelemetryServiceTest(
     base::test::TaskEnvironment::TimeSource time_source)
     : task_environment_{time_source} {
-  scoped_feature_list_.InitWithFeatures(
-      /*enabled_features=*/{kExtensionTelemetryFileDataForCommandLineExtensions,
-                            kExtensionTelemetryForEnterprise},
-      /*disabled_features=*/{});
-
   // Create extension prefs and registry instances.
   extension_prefs_ = extensions::ExtensionPrefs::Get(&profile_);
+  extension_registrar_ = extensions::ExtensionRegistrar::Get(&profile_);
   extension_registry_ = extensions::ExtensionRegistry::Get(&profile_);
 
   // Set up and enable ESB telemetry reporting by default.
@@ -228,17 +238,16 @@ ExtensionTelemetryServiceTest::ExtensionTelemetryServiceTest(
   enterprise_connectors::test::SetOnSecurityEventReporting(/*prefs=*/prefs(),
                                                            /*enabled=*/false);
 
-  // Create fake extension service instance.
+  // Create test extension service instance.
   base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
   auto* test_extension_system = static_cast<extensions::TestExtensionSystem*>(
       extensions::ExtensionSystem::Get(&profile_));
-  extension_service_ = test_extension_system->CreateExtensionService(
+  test_extension_system->CreateExtensionService(
       &command_line, base::FilePath() /* install_directory */,
       false /* autoupdate_enabled */);
 
   // Create telemetry service instance.
-  telemetry_service_ = std::make_unique<ExtensionTelemetryService>(
-      &profile_, test_url_loader_factory_.GetSafeWeakWrapper());
+  telemetry_service_ = CreateTelemetryService(&profile_);
 }
 
 base::FilePath ExtensionTelemetryServiceTest::CreateExtensionForCommandLineLoad(
@@ -290,7 +299,7 @@ void ExtensionTelemetryServiceTest::RegisterExtensionWithExtensionService(
           .SetID(extension_id)
           .SetPath(path)
           .SetLocation(location)
-          .SetManifest(base::Value::Dict()
+          .SetManifest(base::DictValue()
                            .Set("name", extension_name)
                            .Set("version", kExtensionVersion)
                            .Set("manifest_version", 2))
@@ -305,8 +314,8 @@ void ExtensionTelemetryServiceTest::RegisterExtensionWithExtensionService(
       .Serialize(*extension->manifest()->value());
   EXPECT_TRUE(base::PathExists(manifest_path));
 
-  // Register the extension with the extension service.
-  extension_service_->AddExtension(extension.get());
+  // Register the extension.
+  extension_registrar_->AddExtension(extension);
 
   extension_prefs_->UpdateExtensionPref(
       extension_id, "last_update_time",
@@ -315,7 +324,7 @@ void ExtensionTelemetryServiceTest::RegisterExtensionWithExtensionService(
 
 void ExtensionTelemetryServiceTest::UnregisterExtensionWithExtensionService(
     const ExtensionId& extension_id) {
-  extension_service_->UnloadExtension(
+  extension_registrar_->RemoveExtension(
       extension_id, extensions::UnloadedExtensionReason::UNINSTALL);
   extension_prefs_->DeleteExtensionPrefs(extension_id);
 }
@@ -330,6 +339,22 @@ void ExtensionTelemetryServiceTest::PrimeTelemetryServiceWithSignal() {
   telemetry_service_->AddSignal(std::move(signal));
 }
 
+void ExtensionTelemetryServiceTest::SetDefaultSearchProvider(
+    const std::string& url) {
+  TemplateURLServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+      &profile_,
+      base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor));
+  TemplateURLService* turl_service =
+      TemplateURLServiceFactory::GetForProfile(&profile_);
+  TemplateURLData data;
+  data.SetShortName(u"test");
+  data.SetKeyword(u"test");
+  data.SetURL(url);
+  TemplateURL* template_url =
+      turl_service->Add(std::make_unique<TemplateURL>(data));
+  turl_service->SetUserSelectedDefaultSearchProvider(template_url);
+}
+
 TEST_F(ExtensionTelemetryServiceTest, CheckEnableConditionsForESB) {
   // Test fixture enables ESB and creates telemetry service.
   // Verify that service is enabled for ESB users.
@@ -341,8 +366,7 @@ TEST_F(ExtensionTelemetryServiceTest, CheckEnableConditionsForESB) {
 
   // Destruct and restart service and verify that it starts disabled for ESB
   // users.
-  telemetry_service_ = std::make_unique<ExtensionTelemetryService>(
-      &profile_, test_url_loader_factory_.GetSafeWeakWrapper());
+  telemetry_service_ = CreateTelemetryService(&profile_);
   EXPECT_FALSE(IsTelemetryServiceEnabledForESB());
 
   // Re-enable ESB. Verify that ESB reporting is enabled.
@@ -365,8 +389,7 @@ TEST_F(ExtensionTelemetryServiceTest, CheckEnableConditionsForEnterprise) {
   EXPECT_TRUE(IsTelemetryServiceEnabledForEnterprise());
 
   // Destruct and restart service and verify that it starts enabled.
-  telemetry_service_ = std::make_unique<ExtensionTelemetryService>(
-      &profile_, test_url_loader_factory_.GetSafeWeakWrapper());
+  telemetry_service_ = CreateTelemetryService(&profile_);
   EXPECT_TRUE(IsTelemetryServiceEnabledForEnterprise());
 
   // Disable enterprise policy. Verify that enterprise reporting is disabled.
@@ -412,6 +435,70 @@ TEST_F(ExtensionTelemetryServiceTest, ProcessesSignalForEnterprise) {
   EXPECT_EQ(info->install_timestamp_msec(),
             GetLastUpdateTime(extension_prefs_, kExtensionId[0])
                 .InMillisecondsSinceUnixEpoch());
+}
+
+TEST_F(ExtensionTelemetryServiceTest, ProcessesDOMAccessSignalForEnterprise) {
+  // Enable enterprise telemetry.
+  enterprise_connectors::test::SetOnSecurityEventReporting(
+      /*prefs=*/prefs(),
+      /*enabled=*/true,
+      /*enabled_event_names=*/{},
+      /*enabled_opt_in_events=*/
+      {{enterprise_connectors::kExtensionTelemetryEvent, {"*"}}});
+
+  // Re-create telemetry service so it initializes the enterprise processors.
+  telemetry_service_ = CreateTelemetryService(&profile_);
+
+  // Add a DOM access signal.
+  auto signal = std::make_unique<DOMAccessSignal>(
+      kExtensionId[0], "Document.cookie", "http://www.example.com",
+      DOMAccessSignal::DOMAccess::READ, base::Time::Now());
+  telemetry_service_->AddSignal(std::move(signal));
+
+  // Verify that the signal is correctly recorded in the enterprise report.
+  std::unique_ptr<TelemetryReport> report = GetTelemetryReportForEnterprise();
+  ASSERT_NE(report, nullptr);
+  ASSERT_EQ(report->reports_size(), 1);
+  const auto& extension_report = report->reports(0);
+  ASSERT_EQ(extension_report.signals_size(), 1);
+  const auto& signal_info = extension_report.signals(0);
+  ASSERT_TRUE(signal_info.has_dom_access_info());
+  EXPECT_EQ(signal_info.dom_access_info().dom_accesses_size(), 1);
+  EXPECT_EQ(signal_info.dom_access_info().dom_accesses(0).api_name(),
+            "Document.cookie");
+}
+
+TEST_F(ExtensionTelemetryServiceTest,
+       ProcessesScriptInjectionSignalForEnterprise) {
+  // Enable enterprise telemetry.
+  enterprise_connectors::test::SetOnSecurityEventReporting(
+      /*prefs=*/prefs(),
+      /*enabled=*/true,
+      /*enabled_event_names=*/{},
+      /*enabled_opt_in_events=*/
+      {{enterprise_connectors::kExtensionTelemetryEvent, {"*"}}});
+
+  // Re-create telemetry service so it initializes the enterprise processors.
+  telemetry_service_ = CreateTelemetryService(&profile_);
+
+  // Add a script injection signal.
+  auto signal = std::make_unique<ScriptInjectionSignal>(
+      kExtensionId[0], "blinkSetAttribute", "http://www.example.com",
+      std::vector<std::string>{"src", "<arg_url>"}, "http://evil.com/js",
+      base::Time::Now());
+  telemetry_service_->AddSignal(std::move(signal));
+
+  // Verify that the signal is correctly recorded in the enterprise report.
+  std::unique_ptr<TelemetryReport> report = GetTelemetryReportForEnterprise();
+  ASSERT_NE(report, nullptr);
+  ASSERT_EQ(report->reports_size(), 1);
+  const auto& extension_report = report->reports(0);
+  ASSERT_EQ(extension_report.signals_size(), 1);
+  const auto& signal_info = extension_report.signals(0);
+  ASSERT_TRUE(signal_info.has_script_injection_info());
+  EXPECT_EQ(signal_info.script_injection_info().script_injections_size(), 1);
+  EXPECT_EQ(signal_info.script_injection_info().script_injections(0).api_name(),
+            "blinkSetAttribute");
 }
 
 TEST_F(ExtensionTelemetryServiceTest, DiscardsInvalidSignal) {
@@ -735,8 +822,9 @@ TEST_F(ExtensionTelemetryServiceTest, TestExtensionInfoProtoConstruction) {
   UnregisterExtensionWithExtensionService(kExtensionId[1]);
 
   auto add_extension = [this](const Extension* extension) {
-    extension_prefs_->OnExtensionInstalled(
-        extension, Extension::ENABLED, syncer::StringOrdinal(), std::string());
+    extension_prefs_->OnExtensionInstalled(extension, /*disable_reasons=*/{},
+                                           syncer::StringOrdinal(),
+                                           std::string());
   };
 
   // Test basic prototype construction. All fields should be present, except
@@ -827,8 +915,8 @@ TEST_F(ExtensionTelemetryServiceTest, TestExtensionInfoProtoConstruction) {
             .SetLocation(ManifestLocation::kInternal)
             .Build();
     add_extension(extension.get());
-    extension_prefs_->SetExtensionDisabled(
-        extension->id(), {extensions::disable_reason::DISABLE_USER_ACTION});
+    extension_prefs_->AddDisableReason(
+        extension->id(), extensions::disable_reason::DISABLE_USER_ACTION);
     {
       std::unique_ptr<ExtensionInfo> extension_pb =
           GetExtensionInfo(*extension);
@@ -936,12 +1024,12 @@ TEST_F(ExtensionTelemetryServiceTest, TestExtensionInfoProtoConstruction) {
               {"normal_installed", ExtensionInfo::INSTALLATION_RECOMMENDED}};
 
       for (const auto& [mode, policy] : installation_policies) {
-        base::Value::Dict entry = base::Value::Dict()
-                                      .Set(kInstallationMode, mode)
-                                      .Set(kUpdateUrl, kTestUpdateUrl);
+        base::DictValue entry = base::DictValue()
+                                    .Set(kInstallationMode, mode)
+                                    .Set(kUpdateUrl, kTestUpdateUrl);
         profile_.GetTestingPrefService()->SetManagedPref(
             extensions::pref_names::kExtensionManagement,
-            base::Value::Dict().Set(extension->id(), std::move(entry)));
+            base::DictValue().Set(extension->id(), std::move(entry)));
 
         std::unique_ptr<ExtensionInfo> extension_pb =
             GetExtensionInfo(*extension);
@@ -968,6 +1056,185 @@ TEST_F(ExtensionTelemetryServiceTest,
   telemetry_service_->SetEnabledForESB(false);
   task_environment_.RunUntilIdle();
   EXPECT_FALSE(base::PathExists(persisted_dir));
+}
+
+TEST_F(ExtensionTelemetryServiceTest,
+       SearchHijackingDetectorIsCreatedWithFeature) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kExtensionTelemetrySearchHijackingSignal);
+  telemetry_service_ = CreateTelemetryService(&profile_);
+  EXPECT_NE(telemetry_service_->search_hijacking_detector_for_testing(),
+            nullptr);
+}
+
+TEST_F(ExtensionTelemetryServiceTest,
+       SearchHijackingDetectorNotCreatedWithoutFeature) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kExtensionTelemetrySearchHijackingSignal);
+  telemetry_service_ = CreateTelemetryService(&profile_);
+  EXPECT_EQ(telemetry_service_->search_hijacking_detector_for_testing(),
+            nullptr);
+}
+
+TEST_F(ExtensionTelemetryServiceTest,
+       SearchHijackingDetectorConfiguredByFeature) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kExtensionTelemetrySearchHijackingSignal,
+      {{kExtensionTelemetrySearchHijackingSignalHeuristicCheckIntervalSeconds
+            .name,
+        "3600"},
+       {kExtensionTelemetrySearchHijackingSignalHeuristicThreshold.name, "5"}});
+  telemetry_service_ = CreateTelemetryService(&profile_);
+  SearchHijackingDetector* detector =
+      telemetry_service_->search_hijacking_detector_for_testing();
+  ASSERT_NE(detector, nullptr);
+  EXPECT_EQ(detector->GetHeuristicCheckInterval(), base::Seconds(3600));
+  EXPECT_EQ(detector->GetHeuristicThreshold(), 5);
+}
+
+TEST_F(ExtensionTelemetryServiceTest,
+       IncludesSearchHijackingSignalWhenPresent) {
+  // Disable telemetry service for ESB first.
+  telemetry_service_->SetEnabledForESB(false);
+
+  // Enable search hijacking feature and set up a default search provider for
+  // testing.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kExtensionTelemetrySearchHijackingSignal,
+      {{kExtensionTelemetrySearchHijackingSignalHeuristicCheckIntervalSeconds
+            .name,
+        "0"},
+       {kExtensionTelemetrySearchHijackingSignalHeuristicThreshold.name, "2"}});
+  SetDefaultSearchProvider("http://www.google.com/search?q={searchTerms}");
+
+  // Re-enable telemetry service for ESB now.
+  telemetry_service_->SetEnabledForESB(true);
+
+  // Part 1: No signal generated.
+  std::unique_ptr<TelemetryReport> report = GetTelemetryReport();
+  ASSERT_TRUE(report);
+  EXPECT_FALSE(report->has_search_hijacking_signal());
+
+  // Part 2: Signal generated.
+  SearchHijackingDetector* detector =
+      telemetry_service_->search_hijacking_detector_for_testing();
+  ASSERT_NE(detector, nullptr);
+
+  AutocompleteMatch match(nullptr, 0, false,
+                          AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED);
+  match.destination_url = GURL("http://www.google.com/search?q=test");
+
+  telemetry_service_->OnOmniboxSearch(match);
+  telemetry_service_->OnOmniboxSearch(match);
+  telemetry_service_->OnOmniboxSearch(match);
+  telemetry_service_->OnDseSerpLoaded();
+
+  // Manually trigger the heuristic check.
+  detector->MaybeCheckForHeuristicMatch();
+
+  // Check that report data includes search hijacking signal.
+  report = GetTelemetryReport();
+  ASSERT_TRUE(report);
+  ASSERT_TRUE(report->has_search_hijacking_signal());
+  EXPECT_EQ(report->search_hijacking_signal().omnibox_search_count(), 3u);
+  EXPECT_EQ(report->search_hijacking_signal().serp_landing_count(), 1u);
+}
+
+TEST_F(ExtensionTelemetryServiceTest,
+       SearchHijackingDetectorDataClearedOnESBDisabled) {
+  // Disable telemetry service for ESB first.
+  telemetry_service_->SetEnabledForESB(false);
+
+  // Enable search hijacking feature and set up a default search provider for
+  // testing.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kExtensionTelemetrySearchHijackingSignal);
+  SetDefaultSearchProvider("http://www.google.com/search?q={searchTerms}");
+
+  // Re-enable the service for ESB now.
+  telemetry_service_->SetEnabledForESB(true);
+
+  AutocompleteMatch match(nullptr, 0, false,
+                          AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED);
+  match.destination_url = GURL("http://www.google.com/search?q=test");
+  telemetry_service_->OnOmniboxSearch(match);
+  telemetry_service_->OnDseSerpLoaded();
+
+  SearchHijackingDetector* detector =
+      telemetry_service_->search_hijacking_detector_for_testing();
+  ASSERT_NE(detector, nullptr);
+
+  // Check that the detector counts have been saved.
+  {
+    SearchHijackingDetector::EventCounts counts =
+        detector->GetCurrentEventCountsForTesting();
+    EXPECT_EQ(counts.omnibox_searches, 1);
+    EXPECT_EQ(counts.serp_landings, 1);
+  }
+
+  // Disable and re-enable the service.
+  telemetry_service_->SetEnabledForESB(false);
+  telemetry_service_->SetEnabledForESB(true);
+  // Need to get the detector again since it is a new instance.
+  detector = telemetry_service_->search_hijacking_detector_for_testing();
+  ASSERT_NE(detector, nullptr);
+
+  // Check that the detector counts have been cleared.
+  {
+    SearchHijackingDetector::EventCounts counts =
+        detector->GetCurrentEventCountsForTesting();
+    EXPECT_EQ(counts.omnibox_searches, 0);
+    EXPECT_EQ(counts.serp_landings, 0);
+  }
+}
+
+TEST_F(ExtensionTelemetryServiceTest,
+       SearchHijackingDetectorDataSavedAcrossServiceRestart) {
+  // Disable telemetry service for ESB first.
+  telemetry_service_->SetEnabledForESB(false);
+
+  // Enable search hijacking feature and set up a default search provider for
+  // testing.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kExtensionTelemetrySearchHijackingSignal);
+  SetDefaultSearchProvider("http://www.google.com/search?q={searchTerms}");
+
+  // Re-enable the service for ESB now.
+  telemetry_service_->SetEnabledForESB(true);
+
+  AutocompleteMatch match(nullptr, 0, false,
+                          AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED);
+  match.destination_url = GURL("http://www.google.com/search?q=test");
+  telemetry_service_->OnOmniboxSearch(match);
+  telemetry_service_->OnDseSerpLoaded();
+
+  SearchHijackingDetector* detector =
+      telemetry_service_->search_hijacking_detector_for_testing();
+  ASSERT_NE(detector, nullptr);
+
+  // Check that the detector counts have been saved.
+  {
+    SearchHijackingDetector::EventCounts counts =
+        detector->GetCurrentEventCountsForTesting();
+    EXPECT_EQ(counts.omnibox_searches, 1);
+    EXPECT_EQ(counts.serp_landings, 1);
+  }
+
+  // Now restart the service, by deleting and creating it.
+  telemetry_service_ = CreateTelemetryService(&profile_);
+  // Get the detector object again, as it too was re-created.
+  detector = telemetry_service_->search_hijacking_detector_for_testing();
+  ASSERT_NE(detector, nullptr);
+
+  // Check that the detector counts are still there.
+  {
+    SearchHijackingDetector::EventCounts counts =
+        detector->GetCurrentEventCountsForTesting();
+    EXPECT_EQ(counts.omnibox_searches, 1);
+    EXPECT_EQ(counts.serp_landings, 1);
+  }
 }
 
 TEST_F(ExtensionTelemetryServiceTest,
@@ -1119,8 +1386,7 @@ TEST_F(ExtensionTelemetryServiceTest, StartupUploadCheck) {
 
 TEST_F(ExtensionTelemetryServiceTest, PersisterThreadSafetyCheck) {
   std::unique_ptr<ExtensionTelemetryService> telemetry_service_2 =
-      std::make_unique<ExtensionTelemetryService>(
-          &profile_, test_url_loader_factory_.GetSafeWeakWrapper());
+      CreateTelemetryService(&profile_);
   telemetry_service_2->SetEnabledForESB(true);
   telemetry_service_2.reset();
 }
@@ -1135,11 +1401,11 @@ TEST_F(ExtensionTelemetryServiceTest, FileData_ProcessesOffstoreExtensions) {
   // Test Extension 0.
   EXPECT_TRUE(file_data_dict.contains(kExtensionId[0]));
 
-  const base::Value::Dict* actual_extension_0 =
+  const base::DictValue* actual_extension_0 =
       file_data_dict.FindDict(kExtensionId[0]);
   EXPECT_TRUE(actual_extension_0->FindString(kFileDataProcessTimestampPref));
 
-  const base::Value::Dict* actual_extension_0_file_data =
+  const base::DictValue* actual_extension_0_file_data =
       actual_extension_0->FindDict(kFileDataDictPref);
   EXPECT_TRUE(actual_extension_0_file_data->contains(kJavaScriptFile));
   EXPECT_TRUE(actual_extension_0_file_data->FindString(kJavaScriptFile));
@@ -1149,11 +1415,11 @@ TEST_F(ExtensionTelemetryServiceTest, FileData_ProcessesOffstoreExtensions) {
   // Test Extension 1.
   EXPECT_TRUE(file_data_dict.contains(kExtensionId[1]));
 
-  const base::Value::Dict* actual_extension_1 =
+  const base::DictValue* actual_extension_1 =
       file_data_dict.FindDict(kExtensionId[1]);
   EXPECT_TRUE(actual_extension_1->FindString(kFileDataProcessTimestampPref));
 
-  const base::Value::Dict* actual_extension_1_file_data =
+  const base::DictValue* actual_extension_1_file_data =
       actual_extension_1->FindDict(kFileDataDictPref);
   EXPECT_TRUE(actual_extension_1_file_data->contains(kJavaScriptFile));
   EXPECT_TRUE(actual_extension_1_file_data->FindString(kJavaScriptFile));
@@ -1252,10 +1518,10 @@ TEST_F(ExtensionTelemetryServiceTest, FileData_HandlesEmptyTimestampsInPrefs) {
   // extension 0 - empty timestamp string
   // extension 1 - missing timestamp key
   auto extension_0_dict =
-      base::Value::Dict().Set(kFileDataProcessTimestampPref, "");
-  base::Value::Dict empty_timestamps_dict;
+      base::DictValue().Set(kFileDataProcessTimestampPref, "");
+  base::DictValue empty_timestamps_dict;
   empty_timestamps_dict.Set(kExtensionId[0], std::move(extension_0_dict));
-  empty_timestamps_dict.Set(kExtensionId[1], base::Value::Dict());
+  empty_timestamps_dict.Set(kExtensionId[1], base::DictValue());
   prefs()->SetDict(prefs::kExtensionTelemetryFileData,
                    std::move(empty_timestamps_dict));
 
@@ -1268,14 +1534,14 @@ TEST_F(ExtensionTelemetryServiceTest, FileData_HandlesEmptyTimestampsInPrefs) {
 
   // Test Extension 0.
   EXPECT_TRUE(file_data_dict.contains(kExtensionId[0]));
-  const base::Value::Dict* actual_extension_0 =
+  const base::DictValue* actual_extension_0 =
       file_data_dict.FindDict(kExtensionId[0]);
   EXPECT_TRUE(actual_extension_0->FindString(kFileDataProcessTimestampPref));
   EXPECT_TRUE(actual_extension_0->FindDict(kFileDataDictPref));
 
   // Test Extension 1.
   EXPECT_TRUE(file_data_dict.contains(kExtensionId[1]));
-  const base::Value::Dict* actual_extension_1 =
+  const base::DictValue* actual_extension_1 =
       file_data_dict.FindDict(kExtensionId[1]);
   EXPECT_TRUE(actual_extension_1->FindString(kFileDataProcessTimestampPref));
   EXPECT_TRUE(actual_extension_1->FindDict(kFileDataDictPref));
@@ -1291,7 +1557,7 @@ TEST_F(ExtensionTelemetryServiceTest,
   const auto& file_data_dict =
       prefs()->GetDict(prefs::kExtensionTelemetryFileData);
 
-  const base::Value::Dict* extension_0_dict =
+  const base::DictValue* extension_0_dict =
       file_data_dict.FindDict(kExtensionId[0])->FindDict(kFileDataDictPref);
   EXPECT_EQ(telemetry_report_pb->reports(0).extension().id(), kExtensionId[0]);
   EXPECT_EQ(telemetry_report_pb->reports(0).extension().manifest_json(),
@@ -1302,7 +1568,7 @@ TEST_F(ExtensionTelemetryServiceTest,
   EXPECT_EQ(telemetry_report_pb->reports(0).extension().file_infos(0).hash(),
             *(extension_0_dict->FindString(kJavaScriptFile)));
 
-  const base::Value::Dict* extension_1_dict =
+  const base::DictValue* extension_1_dict =
       file_data_dict.FindDict(kExtensionId[1])->FindDict(kFileDataDictPref);
   EXPECT_EQ(telemetry_report_pb->reports(1).extension().id(), kExtensionId[1]);
   EXPECT_EQ(telemetry_report_pb->reports(1).extension().manifest_json(),
@@ -1348,7 +1614,7 @@ TEST_F(ExtensionTelemetryServiceTest,
   const auto& file_data_dict =
       prefs()->GetDict(prefs::kExtensionTelemetryFileData);
   ASSERT_EQ(file_data_dict.size(), 1u);
-  const base::Value::Dict* cmdline_extension_file_data_dict =
+  const base::DictValue* cmdline_extension_file_data_dict =
       file_data_dict.FindDict(cmdline_extension.id())
           ->FindDict(kFileDataDictPref);
   ASSERT_TRUE(cmdline_extension_file_data_dict);
@@ -1399,11 +1665,11 @@ TEST_F(ExtensionTelemetryServiceTest, FileData_HandlesEmptyFileDataInPrefs) {
   // Set up pref dict:
   // extension 0 - empty file data dict
   // extension 1 - missing file data dict key
-  base::Value::Dict extension_0_dict;
-  extension_0_dict.Set(kFileDataDictPref, base::Value::Dict());
-  base::Value::Dict empty_file_data_dicts;
+  base::DictValue extension_0_dict;
+  extension_0_dict.Set(kFileDataDictPref, base::DictValue());
+  base::DictValue empty_file_data_dicts;
   empty_file_data_dicts.Set(kExtensionId[0], std::move(extension_0_dict));
-  empty_file_data_dicts.Set(kExtensionId[1], base::Value::Dict());
+  empty_file_data_dicts.Set(kExtensionId[1], base::DictValue());
   prefs()->SetDict(prefs::kExtensionTelemetryFileData,
                    std::move(empty_file_data_dicts));
 

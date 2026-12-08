@@ -422,7 +422,7 @@ void PasswordSaveManagerImpl::Save(const FormData* observed_form,
 
 void PasswordSaveManagerImpl::Blocklist(const PasswordFormDigest& form_digest) {
   CHECK(!client_->IsOffTheRecord());
-  if (IsAccountStorageEnabled()) {
+  if (IsAccountStorageActive()) {
     account_store_form_saver_->Blocklist(form_digest);
   } else {
     // For users with account storage disabled, we store their blocklisted
@@ -436,7 +436,7 @@ void PasswordSaveManagerImpl::Unblocklist(
   // Try to unblocklist in both stores anyway because if credentials don't
   // exist, the unblocklist operation is no-op.
   profile_store_form_saver_->Unblocklist(form_digest);
-  if (IsAccountStorageEnabled()) {
+  if (IsAccountStorageActive()) {
     account_store_form_saver_->Unblocklist(form_digest);
   }
 }
@@ -608,6 +608,11 @@ bool PasswordSaveManagerImpl::IsPasswordUpdate() const {
   return pending_credentials_state_ == PendingCredentialsState::UPDATE;
 }
 
+bool PasswordSaveManagerImpl::IsEqualToSavedMatch() const {
+  return pending_credentials_state_ ==
+         PendingCredentialsState::EQUAL_TO_SAVED_MATCH;
+}
+
 bool PasswordSaveManagerImpl::HasGeneratedPassword() const {
   return generation_manager_ && generation_manager_->HasGeneratedPassword();
 }
@@ -618,6 +623,10 @@ std::unique_ptr<PasswordSaveManager> PasswordSaveManagerImpl::Clone() {
       account_store_form_saver_ ? account_store_form_saver_->Clone() : nullptr);
   CloneInto(result.get());
   return result;
+}
+
+void PasswordSaveManagerImpl::SetShouldStoreActorLoginPermission() {
+  should_store_actor_login_permission_ = true;
 }
 
 PasswordForm PasswordSaveManagerImpl::BuildPendingCredentials(
@@ -671,6 +680,20 @@ PasswordForm PasswordSaveManagerImpl::BuildPendingCredentials(
   pending_credentials.password_value =
       HasGeneratedPassword() ? generation_manager_->generated_password()
                              : password_to_save.value;
+  pending_credentials.actor_login_approved |=
+      should_store_actor_login_permission_;
+  pending_credentials.date_last_used = base::Time::Now();
+  // `parsed_submitted_form` will contain backup password only during a password
+  // change flow and it's guaranteed to have one as well.
+  if (const std::optional<std::u16string> backup_password =
+          parsed_submitted_form.GetPasswordBackup()) {
+    pending_credentials.SetPasswordBackupNote(backup_password.value());
+  } else if (IsPasswordUpdate()) {
+    // This branch means that we are not in the password change flow and we are
+    // updating the password. If the old password is updated, the backup
+    // password also loses it's purpose, so we can delete it.
+    pending_credentials.DeletePasswordBackupNote();
+  }
   pending_credentials.date_last_used = base::Time::Now();
   pending_credentials.form_has_autofilled_value =
       parsed_submitted_form.form_has_autofilled_value;
@@ -886,8 +909,7 @@ void PasswordSaveManagerImpl::UploadVotesAndMetrics(
     votes_uploader_->MaybeSendSingleUsernameVotes();
     votes_uploader_->UploadPasswordVote(
         parsed_submitted_form, parsed_submitted_form, autofill::NEW_PASSWORD,
-        base::NumberToString(
-            *autofill::CalculateFormSignature(pending_credentials_.form_data)));
+        autofill::CalculateFormSignature(pending_credentials_.form_data));
   }
 
   if (pending_credentials_.times_used_in_html_form == 1) {
@@ -923,14 +945,14 @@ void PasswordSaveManagerImpl::CloneInto(PasswordSaveManagerImpl* clone) {
   clone->pending_credentials_state_ = pending_credentials_state_;
 }
 
-bool PasswordSaveManagerImpl::IsAccountStorageEnabled() const {
+bool PasswordSaveManagerImpl::IsAccountStorageActive() const {
   return account_store_form_saver_ &&
-         client_->GetPasswordFeatureManager()->IsAccountStorageEnabled();
+         client_->GetPasswordFeatureManager()->IsAccountStorageActive();
 }
 
 bool PasswordSaveManagerImpl::ShouldStoreGeneratedPasswordsInAccountStore()
     const {
-  if (IsAccountStorageEnabled()) {
+  if (IsAccountStorageActive()) {
     return true;
   }
   return false;
@@ -940,7 +962,7 @@ PasswordForm::Store PasswordSaveManagerImpl::GetPasswordStoreForSavingImpl(
     const PendingCredentialsStates& states) const {
   PasswordForm::Store result = PasswordForm::Store::kNotSet;
   if (HasGeneratedPassword()) {
-    if (IsAccountStorageEnabled()) {
+    if (IsAccountStorageActive()) {
       result = result | PasswordForm::Store::kAccountStore;
       if (states.profile_store_state == PendingCredentialsState::UPDATE) {
         result = result | PasswordForm::Store::kProfileStore;
@@ -954,7 +976,7 @@ PasswordForm::Store PasswordSaveManagerImpl::GetPasswordStoreForSavingImpl(
       states.account_store_state == PendingCredentialsState::NEW_LOGIN) {
     // If the credential is new to both stores, store it only in the default
     // store.
-    if (IsAccountStorageEnabled()) {
+    if (IsAccountStorageActive()) {
       // TODO(crbug.com/40102239): Record UMA for how many passwords get dropped
       // here. In rare cases it could happen that the user had account storage
       // enabled when the save dialog was shown, but now doesn't anymore.
@@ -976,7 +998,7 @@ PasswordForm::Store PasswordSaveManagerImpl::GetPasswordStoreForSavingImpl(
       break;
   }
 
-  if (IsAccountStorageEnabled()) {
+  if (IsAccountStorageActive()) {
     switch (states.account_store_state) {
       case PendingCredentialsState::AUTOMATIC_SAVE:
       case PendingCredentialsState::UPDATE:
@@ -990,6 +1012,38 @@ PasswordForm::Store PasswordSaveManagerImpl::GetPasswordStoreForSavingImpl(
     }
   }
   return result;
+}
+
+void PasswordSaveManagerImpl::UpdateDateLastFilled(
+    const PasswordForm& parsed_form) {
+  pending_credentials_.date_last_filled = base::Time::Now();
+
+  PendingCredentialsStates states = ComputePendingCredentialsStates(
+      parsed_form, form_fetcher_->GetAllRelevantMatches(),
+      username_updated_in_bubble_, generation_manager_.get());
+  PasswordForm::Store store_to_save = GetPasswordStoreForSavingImpl(states);
+  if ((store_to_save & PasswordForm::Store::kProfileStore) ==
+          PasswordForm::Store::kProfileStore &&
+      states.profile_store_state ==
+          PendingCredentialsState::EQUAL_TO_SAVED_MATCH) {
+    UpdateDateLastFilledImpl(*states.similar_saved_form_from_profile_store,
+                             profile_store_form_saver_.get());
+  }
+  if ((store_to_save & PasswordForm::Store::kAccountStore) ==
+          PasswordForm::Store::kAccountStore &&
+      states.account_store_state ==
+          PendingCredentialsState::EQUAL_TO_SAVED_MATCH) {
+    UpdateDateLastFilledImpl(*states.similar_saved_form_from_account_store,
+                             account_store_form_saver_.get());
+  }
+}
+
+void PasswordSaveManagerImpl::UpdateDateLastFilledImpl(
+    const PasswordForm& similar_saved_form,
+    FormSaver* form_saver) {
+  PasswordForm form_to_update = UpdateFormPreservingDifferentFieldsAcrossStores(
+      similar_saved_form, pending_credentials_);
+  form_saver->UpdateWithoutPostProcessing(form_to_update);
 }
 
 void PasswordSaveManagerImpl::UsernameUpdatedInBubble() {

@@ -64,7 +64,8 @@ class CORE_EXPORT LayoutTableCell : public LayoutBlockFlow {
   // LayoutBlockFlow methods start.
 
   void StyleDidChange(StyleDifference diff,
-                      const ComputedStyle* old_style) final;
+                      const ComputedStyle* old_style,
+                      const StyleChangeContext&) final;
 
   void WillBeRemovedFromTree() override;
 
@@ -100,10 +101,20 @@ class CORE_EXPORT LayoutTableCell : public LayoutBlockFlow {
   // Guaranteed to be between kMinColSpan and kMaxColSpan.
   unsigned ColSpan() const;
 
- protected:
+ private:
   bool IsTableCell() const final {
     NOT_DESTROYED();
     return true;
+  }
+
+  bool IsEligibleForSizeContainment() const final {
+    NOT_DESTROYED();
+    return false;
+  }
+
+  bool CanMergeWith(const LayoutBoxModelObject& other) const override {
+    NOT_DESTROYED();
+    return other.IsTableCell();
   }
 
   // Table cell applies a special clip to its background.
@@ -112,7 +123,6 @@ class CORE_EXPORT LayoutTableCell : public LayoutBlockFlow {
     return false;
   }
 
- private:
   void UpdateColAndRowSpanFlags();
 
   unsigned ParseRowSpanFromDOM() const;

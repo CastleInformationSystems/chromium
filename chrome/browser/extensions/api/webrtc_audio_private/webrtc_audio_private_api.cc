@@ -11,19 +11,14 @@
 
 #include "base/functional/bind.h"
 #include "base/lazy_instance.h"
-#include "base/strings/string_number_conversions.h"
-#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/media/webrtc/media_device_salt_service_factory.h"
 #include "components/media_device_salt/media_device_salt_service.h"
 #include "content/public/browser/audio_service.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/media_device_id.h"
-#include "content/public/browser/render_frame_host.h"
-#include "content/public/browser/web_contents.h"
 #include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_registry.h"
-#include "extensions/common/error_utils.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/permissions/api_permission.h"
 #include "extensions/common/permissions/permissions_data.h"
@@ -46,8 +41,9 @@ WebrtcAudioPrivateEventService::WebrtcAudioPrivateEventService(
     : browser_context_(context) {
   // In unit tests, the SystemMonitor may not be created.
   base::SystemMonitor* system_monitor = base::SystemMonitor::Get();
-  if (system_monitor)
+  if (system_monitor) {
     system_monitor->AddDevicesChangedObserver(this);
+  }
 }
 
 WebrtcAudioPrivateEventService::~WebrtcAudioPrivateEventService() = default;
@@ -55,8 +51,9 @@ WebrtcAudioPrivateEventService::~WebrtcAudioPrivateEventService() = default;
 void WebrtcAudioPrivateEventService::Shutdown() {
   // In unit tests, the SystemMonitor may not be created.
   base::SystemMonitor* system_monitor = base::SystemMonitor::Get();
-  if (system_monitor)
+  if (system_monitor) {
     system_monitor->RemoveDevicesChangedObserver(this);
+  }
 }
 
 // static
@@ -87,8 +84,9 @@ void WebrtcAudioPrivateEventService::SignalEvent() {
   using api::webrtc_audio_private::OnSinksChanged::kEventName;
 
   EventRouter* router = EventRouter::Get(browser_context_);
-  if (!router || !router->HasEventListener(kEventName))
+  if (!router || !router->HasEventListener(kEventName)) {
     return;
+  }
 
   for (const scoped_refptr<const extensions::Extension>& extension :
        ExtensionRegistry::Get(browser_context_)->enabled_extensions()) {
@@ -98,7 +96,7 @@ void WebrtcAudioPrivateEventService::SignalEvent() {
             mojom::APIPermissionID::kWebrtcAudioPrivate)) {
       std::unique_ptr<Event> event =
           std::make_unique<Event>(events::WEBRTC_AUDIO_PRIVATE_ON_SINKS_CHANGED,
-                                  kEventName, base::Value::List());
+                                  kEventName, base::ListValue());
       router->DispatchEventToExtension(extension_id, std::move(event));
     }
   }
@@ -122,8 +120,9 @@ std::string WebrtcAudioPrivateFunction::CalculateHMAC(
   // that transforms "default" to the empty string, and code in
   // GetActiveSink that ensures we return "default" if we get the
   // empty string as the current device ID.
-  if (media::AudioDeviceDescription::IsDefaultDevice(raw_id))
+  if (media::AudioDeviceDescription::IsDefaultDevice(raw_id)) {
     return media::AudioDeviceDescription::kDefaultDeviceId;
+  }
 
   return content::GetHMACForMediaDeviceID(extension_salt, GetExtensionOrigin(),
                                           raw_id);
@@ -163,8 +162,9 @@ void WebrtcAudioPrivateFunction::GotSaltForDeviceDescriptions(
 
 media::AudioSystem* WebrtcAudioPrivateFunction::GetAudioSystem() {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  if (!audio_system_)
+  if (!audio_system_) {
     audio_system_ = content::CreateAudioSystemForAudioService();
+  }
   return audio_system_.get();
 }
 

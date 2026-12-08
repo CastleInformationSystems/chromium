@@ -4,11 +4,20 @@
 
 #include "chrome/browser/ui/webui/browser_command/browser_command_handler.h"
 
+#include <algorithm>
+
+#include "base/command_line.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/command_updater_impl.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
+#include "chrome/browser/glic/glic_settings_util.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_keyed_service.h"
+#include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/widget/glic_window_controller.h"
 #include "chrome/browser/new_tab_page/promos/promo_service.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/search.h"
@@ -19,13 +28,13 @@
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/customize_chrome/side_panel_controller.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/tabs/tab_group_model.h"
-#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/browser/user_education/tutorial_identifiers.h"
 #include "chrome/browser/user_education/user_education_service.h"
 #include "chrome/browser/user_education/user_education_service_factory.h"
+#include "chrome/common/buildflags.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/common/chrome_switches.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/performance_manager/public/features.h"
@@ -36,6 +45,7 @@
 #include "components/saved_tab_groups/public/features.h"
 #include "components/user_education/common/tutorial/tutorial_identifier.h"
 #include "components/user_education/common/tutorial/tutorial_service.h"
+#include "net/base/url_util.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/ui_base_features.h"
@@ -53,11 +63,13 @@ const char BrowserCommandHandler::kPromoBrowserCommandHistogramName[] =
 BrowserCommandHandler::BrowserCommandHandler(
     mojo::PendingReceiver<CommandHandler> pending_page_handler,
     Profile* profile,
-    std::vector<browser_command::mojom::Command> supported_commands)
+    std::vector<browser_command::mojom::Command> supported_commands,
+    content::WebContents* web_contents)
     : profile_(profile),
       supported_commands_(supported_commands),
       command_updater_(std::make_unique<CommandUpdaterImpl>(this)),
-      page_handler_(this, std::move(pending_page_handler)) {
+      page_handler_(this, std::move(pending_page_handler)),
+      web_contents_(web_contents) {
   if (supported_commands_.empty()) {
     return;
   }
@@ -70,7 +82,7 @@ BrowserCommandHandler::~BrowserCommandHandler() = default;
 void BrowserCommandHandler::CanExecuteCommand(
     browser_command::mojom::Command command_id,
     CanExecuteCommandCallback callback) {
-  if (!base::Contains(supported_commands_, command_id)) {
+  if (!std::ranges::contains(supported_commands_, command_id)) {
     std::move(callback).Run(false);
     return;
   }
@@ -100,6 +112,7 @@ void BrowserCommandHandler::CanExecuteCommand(
                                 can_execute);
       break;
     case Command::kStartTabGroupTutorial:
+    case Command::kStartSavedTabGroupTutorial:
       can_execute = TutorialServiceExists() && BrowserSupportsTabGroups();
       break;
     case Command::kOpenPasswordManager:
@@ -117,10 +130,8 @@ void BrowserCommandHandler::CanExecuteCommand(
     case Command::kStartPasswordManagerTutorial:
       can_execute = TutorialServiceExists();
       break;
-    case Command::kStartSavedTabGroupTutorial:
-      can_execute = TutorialServiceExists() &&
-                    BrowserSupportsSavedTabGroups() &&
-                    !tab_groups::IsTabGroupsSaveV2Enabled();
+    case Command::kOpenAutofillSettings:
+      can_execute = true;
       break;
     case Command::kOpenAISettings:
       can_execute = true;
@@ -131,11 +142,14 @@ void BrowserCommandHandler::CanExecuteCommand(
     case Command::kOpenPaymentsSettings:
       can_execute = true;
       break;
-    case Command::KOpenHistorySearchSettings:
+    case Command::kOpenGlic:
       can_execute = true;
       break;
-    case Command::kShowCustomizeChromeToolbar:
-      can_execute = ActiveTabSupportsCustomizeChrome();
+    case Command::kOpenGlicSettings:
+      can_execute = true;
+      break;
+    case Command::kPrewarmGlicFre:
+      can_execute = true;
       break;
   }
   std::move(callback).Run(can_execute);
@@ -144,7 +158,7 @@ void BrowserCommandHandler::CanExecuteCommand(
 void BrowserCommandHandler::ExecuteCommand(Command command_id,
                                            ClickInfoPtr click_info,
                                            ExecuteCommandCallback callback) {
-  if (!base::Contains(supported_commands_, command_id)) {
+  if (!std::ranges::contains(supported_commands_, command_id)) {
     std::move(callback).Run(false);
     return;
   }
@@ -189,6 +203,7 @@ void BrowserCommandHandler::ExecuteCommandWithDisposition(
           base::UserMetricsAction("NewTabPage_Promos_PrivacyGuide"));
       break;
     case Command::kStartTabGroupTutorial:
+    case Command::kStartSavedTabGroupTutorial:
       StartTabGroupTutorial();
       break;
     case Command::kOpenPasswordManager:
@@ -207,8 +222,9 @@ void BrowserCommandHandler::ExecuteCommandWithDisposition(
     case Command::kStartPasswordManagerTutorial:
       StartPasswordManagerTutorial();
       break;
-    case Command::kStartSavedTabGroupTutorial:
-      StartSavedTabGroupTutorial();
+    case Command::kOpenAutofillSettings:
+      NavigateToURL(GURL(chrome::GetSettingsUrl(chrome::kAutofillSubPage)),
+                    disposition);
       break;
     case Command::kOpenAISettings:
       OpenAISettings();
@@ -221,12 +237,15 @@ void BrowserCommandHandler::ExecuteCommandWithDisposition(
       NavigateToURL(GURL(chrome::GetSettingsUrl(chrome::kPaymentsSubPage)),
                     disposition);
       break;
-    case Command::KOpenHistorySearchSettings:
-      NavigateToURL(GURL(chrome::GetSettingsUrl(chrome::kHistorySearchSubpage)),
-                    disposition);
+    case Command::kOpenGlic: {
+      OpenGlic();
       break;
-    case Command::kShowCustomizeChromeToolbar:
-      ShowCustomizeChromeToolbar();
+    }
+    case Command::kOpenGlicSettings:
+      OpenGlicSettings();
+      break;
+    case Command::kPrewarmGlicFre:
+      // No-op: Glic FRE pre-warming is removed.
       break;
     default:
       NOTREACHED() << "Unspecified behavior for command " << id;
@@ -258,18 +277,6 @@ bool BrowserCommandHandler::BrowserSupportsTabGroups() {
   return browser->tab_strip_model()->SupportsTabGroups();
 }
 
-bool BrowserCommandHandler::ActiveTabSupportsCustomizeChrome() {
-  Browser* browser = chrome::FindBrowserWithProfile(profile_);
-  tabs::TabInterface* tab = browser->tab_strip_model()->GetActiveTab();
-  if (!tab || !tab->GetTabFeatures()) {
-    return false;
-  }
-  customize_chrome::SidePanelController* side_panel_controller =
-      tab->GetTabFeatures()->customize_chrome_side_panel_controller();
-  return side_panel_controller &&
-         side_panel_controller->IsCustomizeChromeEntryAvailable();
-}
-
 void BrowserCommandHandler::StartTabGroupTutorial() {
   auto* tutorial_id = kTabGroupTutorialId;
 
@@ -295,11 +302,6 @@ void BrowserCommandHandler::OpenPasswordManager() {
 void BrowserCommandHandler::OpenAISettings() {
   chrome::ShowSettingsSubPage(chrome::FindBrowserWithProfile(profile_),
                               chrome::kExperimentalAISettingsSubPage);
-}
-
-void BrowserCommandHandler::ShowCustomizeChromeToolbar() {
-  chrome::ExecuteCommand(chrome::FindBrowserWithProfile(profile_),
-                         IDC_SHOW_CUSTOMIZE_CHROME_TOOLBAR);
 }
 
 bool BrowserCommandHandler::DefaultSearchProviderIsGoogle() {
@@ -345,6 +347,47 @@ void BrowserCommandHandler::StartSavedTabGroupTutorial() {
   params.callback = base::BindOnce(&BrowserCommandHandler::OnTutorialStarted,
                                    base::Unretained(this), tutorial_id);
   StartTutorial(std::move(params));
+}
+
+void BrowserCommandHandler::OpenGlic() {
+  glic::GlicKeyedService* glic_service = glic::GlicKeyedService::Get(profile_);
+
+  if (!glic_service) {
+    return;
+  }
+
+  auto* browser_window = webui::GetBrowserWindowInterface(web_contents_);
+
+  glic_service->ToggleUI(browser_window, /*prevent_close=*/false,
+                         glic::mojom::InvocationSource::kWhatsNew,
+                         /*prompt_suggestion=*/std::nullopt);
+}
+
+void BrowserCommandHandler::OpenGlicSettings() {
+  if (glic::GlicEnabling::ShouldShowSettingsPage(profile_)) {
+    glic::OpenGlicKeyboardShortcutSetting(profile_);
+  } else {
+    // Link to help center article.
+    auto* command_line = base::CommandLine::ForCurrentProcess();
+    bool has_url =
+        command_line->HasSwitch(::switches::kGlicShortcutsLearnMoreURL);
+    const std::string url = has_url
+                                ? command_line->GetSwitchValueASCII(
+                                      ::switches::kGlicShortcutsLearnMoreURL)
+                                : features::kGlicShortcutsLearnMoreURL.Get();
+    if (url.empty()) {
+      return;
+    }
+
+    std::string ks_param;
+#if BUILDFLAG(IS_WIN)
+    ks_param = "chrome_ks_win";
+#elif BUILDFLAG(IS_MAC)
+    ks_param = "chrome_ks_mac";
+#endif
+    NavigateToURL(net::AppendOrReplaceQueryParameter(GURL(url), "p", ks_param),
+                  WindowOpenDisposition::SINGLETON_TAB);
+  }
 }
 
 void BrowserCommandHandler::OpenFeedbackForm() {

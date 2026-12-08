@@ -11,11 +11,8 @@
 
 #include "base/auto_reset.h"
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/memory/weak_ptr.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
-#include "build/chromeos_buildflags.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/printing/print_view_manager.h"
 #include "chrome/browser/printing/print_view_manager_base.h"
@@ -40,11 +37,7 @@
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
 #include "ui/web_dialogs/web_dialog_delegate.h"
 
-#if BUILDFLAG(IS_WIN) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
-#include "chrome/browser/win/conflicts/module_database.h"
-#endif
-
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/arc/print_spooler/print_session_impl.h"
 #endif
 
@@ -62,7 +55,7 @@ PrintPreviewUI* GetPrintPreviewUIForDialog(WebContents* dialog) {
   return web_ui ? web_ui->GetController()->GetAs<PrintPreviewUI>() : nullptr;
 }
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 void CloseArcPrintSession(WebContents* initiator) {
   WebContents* outermost_web_contents =
       guest_view::GuestViewBase::GetTopLevelWebContents(initiator);
@@ -201,10 +194,6 @@ PrintPreviewDialogController* PrintPreviewDialogController::GetInstance() {
 void PrintPreviewDialogController::PrintPreview(
     WebContents* initiator,
     const mojom::RequestPrintPreviewParams& params) {
-#if BUILDFLAG(IS_WIN) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  PrintViewManagerBase::DisableThirdPartyBlocking();
-#endif
-
   if (initiator->IsCrashed()) {
     return;
   }
@@ -257,9 +246,10 @@ WebContents* PrintPreviewDialogController::GetOrCreatePreviewDialog(
 WebContents* PrintPreviewDialogController::GetPrintPreviewForContents(
     WebContents* contents) const {
   // `preview_dialog_map_` is keyed by the preview dialog, so if
-  // base::Contains() succeeds, then `contents` is the preview dialog.
-  if (base::Contains(preview_dialog_map_, contents))
+  // std::ranges::contains() succeeds, then `contents` is the preview dialog.
+  if (preview_dialog_map_.contains(contents)) {
     return contents;
+  }
 
   for (const auto& it : preview_dialog_map_) {
     // If `contents` is an initiator.
@@ -293,13 +283,13 @@ void PrintPreviewDialogController::ForEachPreviewDialog(
 // static
 bool PrintPreviewDialogController::IsPrintPreviewURL(const GURL& url) {
   return url.SchemeIs(content::kChromeUIScheme) &&
-         url.host_piece() == chrome::kChromeUIPrintHost;
+         url.host() == chrome::kChromeUIPrintHost;
 }
 
 // static
 bool PrintPreviewDialogController::IsPrintPreviewContentURL(const GURL& url) {
   return url.SchemeIs(content::kChromeUIUntrustedScheme) &&
-         url.host_piece() == chrome::kChromeUIPrintHost;
+         url.host() == chrome::kChromeUIPrintHost;
 }
 
 void PrintPreviewDialogController::EraseInitiatorInfo(
@@ -447,7 +437,8 @@ WebContents* PrintPreviewDialogController::CreatePrintPreviewDialog(
   // extension when iframed by the print preview dialog.
   GURL print_url(chrome::kChromeUIPrintURL);
   content::HostZoomMap::Get(preview_dialog->GetSiteInstance())
-      ->SetZoomLevelForHostAndScheme(print_url.scheme(), print_url.host(), 0);
+      ->SetZoomLevelForHostAndScheme(print_url.GetScheme(), print_url.GetHost(),
+                                     0);
   PrintViewManager::CreateForWebContents(preview_dialog);
 
   // Add an entry to the map.
@@ -488,7 +479,7 @@ void PrintPreviewDialogController::RemoveInitiator(
 
   PrintViewManager::FromWebContents(initiator)->PrintPreviewDone();
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
   CloseArcPrintSession(initiator);
 #endif
 
@@ -506,7 +497,7 @@ void PrintPreviewDialogController::RemovePreviewDialog(
     web_contents_collection_.StopObserving(initiator);
     PrintViewManager::FromWebContents(initiator)->PrintPreviewDone();
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
     CloseArcPrintSession(initiator);
 #endif
   }

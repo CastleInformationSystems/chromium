@@ -7,6 +7,7 @@
 #include <array>
 
 #include "pdf/page_orientation.h"
+#include "pdf/page_rotation.h"
 #include "pdf/pdf_ink_conversions.h"
 #include "pdf/test/pdf_ink_test_helpers.h"
 #include "printing/units.h"
@@ -14,10 +15,10 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/ink/src/ink/geometry/affine_transform.h"
 #include "third_party/ink/src/ink/geometry/envelope.h"
-#include "ui/gfx/geometry/axis_transform2d.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/geometry/vector2d_f.h"
 
 using printing::kUnitConversionFactorPixelsToPoints;
@@ -50,9 +51,6 @@ constexpr gfx::Size kPageSizeLandscapeFractional(268, 266);
 // Scale factors used in tests.
 constexpr float kScaleFactor1x = 1.0f;
 constexpr float kScaleFactor2x = 2.0f;
-
-// Non-identity page scroll used in tests.
-constexpr gfx::Point kPageScrollOffset(15, 25);
 
 // Standard page content area for tests.
 constexpr gfx::Rect kPageContentAreaPortraitNoOffset(gfx::Point(),
@@ -88,139 +86,131 @@ constexpr gfx::Vector2dF kCanonicalPositionHalf(0.5f, 0.5f);
 constexpr gfx::Vector2dF kCanonicalPositionHalfX(0.5f, 0.0f);
 constexpr gfx::Vector2dF kCanonicalPositionHalfY(0.0f, 0.5f);
 
-struct InputOutputPair {
+struct TransformTestCase {
   gfx::PointF input_event_position;
-  gfx::PointF output_css_pixel;
+  gfx::PointF expected_css_pixel;
 };
 
 }  // namespace
 
-TEST(PdfInkTransformTest, EventPositionToCanonicalPositionIdentity) {
-  constexpr auto kInputsAndOutputs = std::to_array<InputOutputPair>({
-      InputOutputPair{kInputPositionTopLeft, kCanonicalPositionTopLeft},
-      InputOutputPair{kInputPositionPortraitBottomRight,
-                      kCanonicalPositionBottomRight},
-      InputOutputPair{kInputPositionInterior, gfx::PointF(40.0f, 16.0f)},
+TEST(PdfInkTransformTest, EventToCanonicalTransformIdentity) {
+  constexpr auto kTestCases = std::to_array<TransformTestCase>({
+      {kInputPositionTopLeft, kCanonicalPositionTopLeft},
+      {kInputPositionPortraitBottomRight, kCanonicalPositionBottomRight},
+      {kInputPositionInterior, gfx::PointF(40.0f, 16.0f)},
   });
 
-  for (const auto& input_output : kInputsAndOutputs) {
-    EXPECT_EQ(input_output.output_css_pixel,
-              EventPositionToCanonicalPosition(
-                  input_output.input_event_position, PageOrientation::kOriginal,
-                  kPageContentAreaPortraitNoOffset, kScaleFactor1x));
+  gfx::Transform transform = GetEventToCanonicalTransform(
+      PageOrientation::kOriginal, kPageContentAreaPortraitNoOffset,
+      kScaleFactor1x);
+  for (const auto& test_case : kTestCases) {
+    EXPECT_EQ(test_case.expected_css_pixel,
+              transform.MapPoint(test_case.input_event_position));
   }
 }
 
-TEST(PdfInkTransformTest, EventPositionToCanonicalPositionZoom) {
-  constexpr auto kInputsAndOutputs = std::to_array<InputOutputPair>({
-      InputOutputPair{kInputPositionTopLeft, kCanonicalPositionTopLeft},
-      InputOutputPair{kInputPositionPortraitBottomRight2x,
-                      kCanonicalPositionBottomRight + kCanonicalPositionHalf},
-      InputOutputPair{kInputPositionInterior2x, gfx::PointF(40.0f, 16.0f)},
+TEST(PdfInkTransformTest, EventToCanonicalTransformZoom) {
+  constexpr auto kTestCases = std::to_array<TransformTestCase>({
+      {kInputPositionTopLeft, kCanonicalPositionTopLeft},
+      {kInputPositionPortraitBottomRight2x,
+       kCanonicalPositionBottomRight + kCanonicalPositionHalf},
+      {kInputPositionInterior2x, gfx::PointF(40.0f, 16.0f)},
   });
 
-  for (const auto& input_output : kInputsAndOutputs) {
-    EXPECT_EQ(input_output.output_css_pixel,
-              EventPositionToCanonicalPosition(
-                  input_output.input_event_position, PageOrientation::kOriginal,
-                  kPageContentAreaPortraitNoOffset2x, kScaleFactor2x));
+  gfx::Transform transform = GetEventToCanonicalTransform(
+      PageOrientation::kOriginal, kPageContentAreaPortraitNoOffset2x,
+      kScaleFactor2x);
+  for (const auto& test_case : kTestCases) {
+    EXPECT_EQ(test_case.expected_css_pixel,
+              transform.MapPoint(test_case.input_event_position));
   }
 }
 
-TEST(PdfInkTransformTest, EventPositionToCanonicalPositionRotateClockwise90) {
-  constexpr auto kInputsAndOutputs = std::to_array<InputOutputPair>({
-      InputOutputPair{kInputPositionTopLeft, kCanonicalPositionBottomLeft},
-      InputOutputPair{kInputPositionLandscapeBottomRight,
-                      kCanonicalPositionTopRight},
-      InputOutputPair{kInputPositionInterior, gfx::PointF(16.0f, 19.0f)},
+TEST(PdfInkTransformTest, EventToCanonicalTransformRotateClockwise90) {
+  constexpr auto kTestCases = std::to_array<TransformTestCase>({
+      {kInputPositionTopLeft, kCanonicalPositionBottomLeft},
+      {kInputPositionLandscapeBottomRight, kCanonicalPositionTopRight},
+      {kInputPositionInterior, gfx::PointF(16.0f, 19.0f)},
   });
 
-  for (const auto& input_output : kInputsAndOutputs) {
-    EXPECT_EQ(
-        input_output.output_css_pixel,
-        EventPositionToCanonicalPosition(
-            input_output.input_event_position, PageOrientation::kClockwise90,
-            kPageContentAreaLandscapeNoOffset, kScaleFactor1x));
+  gfx::Transform transform = GetEventToCanonicalTransform(
+      PageOrientation::kClockwise90, kPageContentAreaLandscapeNoOffset,
+      kScaleFactor1x);
+  for (const auto& test_case : kTestCases) {
+    EXPECT_EQ(test_case.expected_css_pixel,
+              transform.MapPoint(test_case.input_event_position));
   }
 }
 
-TEST(PdfInkTransformTest, EventPositionToCanonicalPositionRotateClockwise180) {
-  constexpr auto kInputsAndOutputs = std::to_array<InputOutputPair>({
-      InputOutputPair{kInputPositionTopLeft, kCanonicalPositionBottomRight},
-      InputOutputPair{kInputPositionPortraitBottomRight,
-                      kCanonicalPositionTopLeft},
-      InputOutputPair{kInputPositionInterior, gfx::PointF(9.0f, 43.0f)},
+TEST(PdfInkTransformTest, EventToCanonicalTransformRotateClockwise180) {
+  constexpr auto kTestCases = std::to_array<TransformTestCase>({
+      {kInputPositionTopLeft, kCanonicalPositionBottomRight},
+      {kInputPositionPortraitBottomRight, kCanonicalPositionTopLeft},
+      {kInputPositionInterior, gfx::PointF(9.0f, 43.0f)},
   });
 
-  for (const auto& input_output : kInputsAndOutputs) {
-    EXPECT_EQ(
-        input_output.output_css_pixel,
-        EventPositionToCanonicalPosition(
-            input_output.input_event_position, PageOrientation::kClockwise180,
-            kPageContentAreaPortraitNoOffset, kScaleFactor1x));
+  gfx::Transform transform = GetEventToCanonicalTransform(
+      PageOrientation::kClockwise180, kPageContentAreaPortraitNoOffset,
+      kScaleFactor1x);
+  for (const auto& test_case : kTestCases) {
+    EXPECT_EQ(test_case.expected_css_pixel,
+              transform.MapPoint(test_case.input_event_position));
   }
 }
 
-TEST(PdfInkTransformTest, EventPositionToCanonicalPositionRotateClockwise270) {
-  constexpr auto kInputsAndOutputs = std::to_array<InputOutputPair>({
-      InputOutputPair{kInputPositionTopLeft, kCanonicalPositionTopRight},
-      InputOutputPair{kInputPositionLandscapeBottomRight,
-                      kCanonicalPositionBottomLeft},
-      InputOutputPair{kInputPositionInterior, gfx::PointF(33.0f, 40.0f)},
+TEST(PdfInkTransformTest, EventToCanonicalTransformRotateClockwise270) {
+  constexpr auto kTestCases = std::to_array<TransformTestCase>({
+      {kInputPositionTopLeft, kCanonicalPositionTopRight},
+      {kInputPositionLandscapeBottomRight, kCanonicalPositionBottomLeft},
+      {kInputPositionInterior, gfx::PointF(33.0f, 40.0f)},
   });
 
-  for (const auto& input_output : kInputsAndOutputs) {
-    EXPECT_EQ(
-        input_output.output_css_pixel,
-        EventPositionToCanonicalPosition(
-            input_output.input_event_position, PageOrientation::kClockwise270,
-            kPageContentAreaLandscapeNoOffset, kScaleFactor1x));
+  gfx::Transform transform = GetEventToCanonicalTransform(
+      PageOrientation::kClockwise270, kPageContentAreaLandscapeNoOffset,
+      kScaleFactor1x);
+  for (const auto& test_case : kTestCases) {
+    EXPECT_EQ(test_case.expected_css_pixel,
+              transform.MapPoint(test_case.input_event_position));
   }
 }
 
-TEST(PdfInkTransformTest, EventPositionToCanonicalPositionScrolled) {
+TEST(PdfInkTransformTest, EventToCanonicalTransformScrolled) {
   constexpr gfx::Point kPageContentRectOrigin(-8, -14);
-  const auto kInputsAndOutputs = std::to_array<InputOutputPair>({
-      InputOutputPair{
-          kInputPositionTopLeft + kPageContentRectOrigin.OffsetFromOrigin(),
-          kCanonicalPositionTopLeft},
-      InputOutputPair{kInputPositionPortraitBottomRight +
-                          kPageContentRectOrigin.OffsetFromOrigin(),
-                      kCanonicalPositionBottomRight},
-      InputOutputPair{kInputPositionInterior, gfx::PointF(48.0f, 30.0f)},
+  const auto kTestCases = std::to_array<TransformTestCase>({
+      {kInputPositionTopLeft + kPageContentRectOrigin.OffsetFromOrigin(),
+       kCanonicalPositionTopLeft},
+      {kInputPositionPortraitBottomRight +
+           kPageContentRectOrigin.OffsetFromOrigin(),
+       kCanonicalPositionBottomRight},
+      {kInputPositionInterior, gfx::PointF(48.0f, 30.0f)},
   });
 
-  for (const auto& input_output : kInputsAndOutputs) {
-    EXPECT_EQ(input_output.output_css_pixel,
-              EventPositionToCanonicalPosition(
-                  input_output.input_event_position, PageOrientation::kOriginal,
-                  /*page_content_rect=*/
-                  gfx::Rect(kPageContentRectOrigin, kPageSizePortrait),
-                  kScaleFactor1x));
+  gfx::Transform transform = GetEventToCanonicalTransform(
+      PageOrientation::kOriginal,
+      gfx::Rect(kPageContentRectOrigin, kPageSizePortrait), kScaleFactor1x);
+  for (const auto& test_case : kTestCases) {
+    EXPECT_EQ(test_case.expected_css_pixel,
+              transform.MapPoint(test_case.input_event_position));
   }
 }
 
-TEST(PdfInkTransformTest,
-     EventPositionToCanonicalPositionZoomScrolledClockwise90) {
+TEST(PdfInkTransformTest, EventToCanonicalTransformZoomScrolledClockwise90) {
   constexpr gfx::Point kPageContentRectOrigin(-16, -28);
-  const auto kInputsAndOutputs = std::to_array<InputOutputPair>({
-      InputOutputPair{
-          kInputPositionTopLeft + kPageContentRectOrigin.OffsetFromOrigin(),
-          kCanonicalPositionBottomLeft + kCanonicalPositionHalfY},
-      InputOutputPair{kInputPositionLandscapeBottomRight2x +
-                          kPageContentRectOrigin.OffsetFromOrigin(),
-                      kCanonicalPositionTopRight + kCanonicalPositionHalfX},
-      InputOutputPair{kInputPositionInterior2x, gfx::PointF(30.0f, 11.5f)},
+  const auto kTestCases = std::to_array<TransformTestCase>({
+      {kInputPositionTopLeft + kPageContentRectOrigin.OffsetFromOrigin(),
+       kCanonicalPositionBottomLeft + kCanonicalPositionHalfY},
+      {kInputPositionLandscapeBottomRight2x +
+           kPageContentRectOrigin.OffsetFromOrigin(),
+       kCanonicalPositionTopRight + kCanonicalPositionHalfX},
+      {kInputPositionInterior2x, gfx::PointF(30.0f, 11.5f)},
   });
 
-  for (const auto& input_output : kInputsAndOutputs) {
-    EXPECT_EQ(
-        input_output.output_css_pixel,
-        EventPositionToCanonicalPosition(
-            input_output.input_event_position, PageOrientation::kClockwise90,
-            /*page_content_rect=*/
-            gfx::Rect(kPageContentRectOrigin, kPageSizeLandscape2x),
-            kScaleFactor2x));
+  gfx::Transform transform = GetEventToCanonicalTransform(
+      PageOrientation::kClockwise90,
+      gfx::Rect(kPageContentRectOrigin, kPageSizeLandscape2x), kScaleFactor2x);
+  for (const auto& test_case : kTestCases) {
+    EXPECT_EQ(test_case.expected_css_pixel,
+              transform.MapPoint(test_case.input_event_position));
   }
 }
 
@@ -463,213 +453,79 @@ TEST(PdfInkTransformTest, ThumbnailTransformRotateAndZoom) {
   }
 }
 
-TEST(PdfInkTransformTest,
-     CanonicalInkEnvelopeToInvalidationScreenRectIdentity) {
-  // Representation of page contents in screen coordinates without scale or
-  // rotation.
-  constexpr gfx::Rect kPageContentRect(kPageSizePortrait);
+TEST(PdfInkTransformTest, CanonicalInkEnvelopeToInvalidationScreenRect) {
+  static constexpr gfx::Rect kExpectedScreenRect(20, 40, 82, 144);
+  ink::Envelope envelope(ink::Point(10.5f, 20.6f));
+  envelope.Add(ink::Point(50.0f, 90.9f));
 
-  {
-    // Envelope that covers the entire page contents, in canonical coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint(kCanonicalPositionTopLeft));
-    envelope.Add(InkPointFromGfxPoint(kCanonicalPositionBottomRight));
-
-    // Invalidation rectangle for `envelope` should result in the same value as
-    // the entire page contents.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kOriginal, kPageContentRect, kScaleFactor1x);
-    EXPECT_EQ(screen_rect, kPageContentRect);
-  }
-
-  {
-    // Envelope that covers a portion of page contents, in canonical
-    // coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint({20.0f, 35.0f}));
-    envelope.Add(InkPointFromGfxPoint({40.0f, 45.0f}));
-
-    // Invalidation rectangle for `envelope` should result in same value as
-    // input.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kOriginal, kPageContentRect, kScaleFactor1x);
-    EXPECT_EQ(screen_rect, gfx::Rect(20.0f, 35.0f, 21.0f, 11.0f));
-  }
-}
-
-TEST(PdfInkTransformTest,
-     CanonicalInkEnvelopeToInvalidationScreenRectScaledAndRotated90) {
-  // Scaled and rotated representation of page contents in screen coordinates.
-  constexpr gfx::Rect kPageContentRect({0, 0}, kPageSizeLandscape2x);
-
-  {
-    // Envelope that covers the entire page contents, in canonical coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint(kCanonicalPositionTopLeft));
-    envelope.Add(InkPointFromGfxPoint(kCanonicalPositionBottomRight +
-                                      kCanonicalPositionHalf));
-
-    // Invalidation rectangle for `envelope` should be scaled and rotated,
-    // resulting in the same value as the entire page contents.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kClockwise90, kPageContentRect,
-        kScaleFactor2x);
-    EXPECT_EQ(screen_rect, kPageContentRect);
-  }
-
-  {
-    // Envelope that covers a portion of page contents, in canonical
-    // coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint({20.0f, 35.0f}));
-    envelope.Add(InkPointFromGfxPoint({40.0f, 45.0f}));
-
-    // Invalidation rectangle for `envelope` should be scaled and rotated.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kClockwise90, kPageContentRect,
-        kScaleFactor2x);
-    EXPECT_EQ(screen_rect, gfx::Rect(29.0f, 40.0f, 21.0f, 41.0f));
-  }
-}
-
-TEST(PdfInkTransformTest,
-     CanonicalInkEnvelopeToInvalidationScreenRectScaledAndRotated180) {
-  // Scaled and rotated representation of page contents in screen coordinates.
-  constexpr gfx::Rect kPageContentRect({0, 0}, kPageSizePortrait2x);
-
-  {
-    // Envelope that covers the entire page contents, in canonical coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint(kCanonicalPositionTopLeft));
-    envelope.Add(InkPointFromGfxPoint(kCanonicalPositionBottomRight +
-                                      kCanonicalPositionHalf));
-
-    // Invalidation rectangle for `envelope` should be scaled and rotated,
-    // resulting in the same value as the entire page contents.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kClockwise180, kPageContentRect,
-        kScaleFactor2x);
-    EXPECT_EQ(screen_rect, kPageContentRect);
-  }
-
-  {
-    // Envelope that covers a portion of page contents, in canonical
-    // coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint({20.0f, 35.0f}));
-    envelope.Add(InkPointFromGfxPoint({40.0f, 45.0f}));
-
-    // Invalidation rectangle for `envelope` should be scaled and rotated.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kClockwise180, kPageContentRect,
-        kScaleFactor2x);
-    EXPECT_EQ(screen_rect, gfx::Rect(19.0f, 29.0f, 41.0f, 21.0f));
-  }
-}
-
-TEST(PdfInkTransformTest,
-     CanonicalInkEnvelopeToInvalidationScreenRectScaledAndRotated270) {
-  // Scaled and rotated representation of page contents in screen coordinates.
-  constexpr gfx::Rect kPageContentRect({0, 0}, kPageSizeLandscape2x);
-
-  {
-    // Envelope that covers the entire page contents, in canonical coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint(kCanonicalPositionTopLeft));
-    envelope.Add(InkPointFromGfxPoint(kCanonicalPositionBottomRight +
-                                      kCanonicalPositionHalf));
-
-    // Invalidation rectangle for `envelope` should be scaled and rotated,
-    // resulting in the same value as the entire page contents.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kClockwise270, kPageContentRect,
-        kScaleFactor2x);
-    EXPECT_EQ(screen_rect, kPageContentRect);
-  }
-
-  {
-    // Envelope that covers a portion of page contents, in canonical
-    // coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint({20.0f, 35.0f}));
-    envelope.Add(InkPointFromGfxPoint({40.0f, 45.0f}));
-
-    // Invalidation rectangle for `envelope` should be scaled and rotated.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kClockwise270, kPageContentRect,
-        kScaleFactor2x);
-    EXPECT_EQ(screen_rect, gfx::Rect(70.0f, 19.0f, 21.0f, 41.0f));
-  }
-}
-
-TEST(PdfInkTransformTest,
-     CanonicalInkEnvelopeToInvalidationScreenRectScrolled) {
-  // Representation of page contents in screen coordinates without scale or
-  // rotation, but with a scroll.
-  constexpr gfx::Rect kPageContentRect(kPageScrollOffset, kPageSizePortrait);
-
-  {
-    // Envelope that covers the entire page contents, in canonical coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint(kCanonicalPositionTopLeft));
-    envelope.Add(InkPointFromGfxPoint(kCanonicalPositionBottomRight));
-
-    // Invalidation rectangle for `envelope` should result in the same value as
-    // the entire page contents.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kOriginal, kPageContentRect, kScaleFactor1x);
-    EXPECT_EQ(screen_rect, kPageContentRect);
-  }
-
-  {
-    // Envelope that covers a portion of page contents, in canonical
-    // coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint({20.0f, 35.0f}));
-    envelope.Add(InkPointFromGfxPoint({40.0f, 45.0f}));
-
-    // Invalidation rectangle for `envelope` should result in same value as
-    // input but shifted for the scroll amount.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kOriginal, kPageContentRect, kScaleFactor1x);
-    EXPECT_EQ(screen_rect, gfx::Rect(35.0f, 60.0f, 21.0f, 11.0f));
-  }
-}
-
-TEST(PdfInkTransformTest,
-     CanonicalInkEnvelopeToInvalidationScreenRectScrolledScaledAndRotated) {
-  // Scaled and rotated representation of page contents in screen coordinates.
-  constexpr gfx::Rect kPageContentRect(kPageScrollOffset, kPageSizeLandscape2x);
-
-  {
-    // Envelope that covers the entire page contents, in canonical coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint(kCanonicalPositionTopLeft));
-    envelope.Add(InkPointFromGfxPoint(kCanonicalPositionBottomRight +
-                                      kCanonicalPositionHalf));
-
-    // Invalidation rectangle for `envelope` should be scaled and rotated,
-    // resulting in the same value as the entire page contents.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kClockwise90, kPageContentRect,
-        kScaleFactor2x);
-    EXPECT_EQ(screen_rect, kPageContentRect);
-  }
-
-  {
-    // Envelope that covers a portion of page contents, in canonical
-    // coordinates.
-    ink::Envelope envelope(InkPointFromGfxPoint({20.0f, 35.0f}));
-    envelope.Add(InkPointFromGfxPoint({40.0f, 45.0f}));
-
-    // Invalidation rectangle for `envelope` should be scaled and rotated, and
-    // shifted for the scroll amount.
-    gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
-        envelope, PageOrientation::kClockwise90, kPageContentRect,
-        kScaleFactor2x);
-    EXPECT_EQ(screen_rect, gfx::Rect(44.0f, 65.0f, 21.0f, 41.0f));
-  }
+  gfx::Rect screen_rect = CanonicalInkEnvelopeToInvalidationScreenRect(
+      envelope, gfx::Transform::MakeScale(2.0f));
+  EXPECT_EQ(screen_rect, kExpectedScreenRect);
 }
 
 TEST(PdfInkTransformTest, GetCanonicalToPdfTransform) {
+  static constexpr gfx::SizeF kPageSize(300, 600);
+  static constexpr gfx::SizeF kRotated90PageSize(600, 300);
+
+  static constexpr gfx::Vector2dF kNoTranslate;
+  static constexpr gfx::Vector2dF kTranslate(50, 60);
+
   {
-    gfx::AxisTransform2d tr = GetCanonicalToPdfTransform(/*page_height=*/0);
-    EXPECT_EQ(gfx::Vector2dF(0.75f, -0.75f), tr.scale());
-    EXPECT_EQ(gfx::Vector2dF(0, 0), tr.translation());
+    gfx::Transform tr = GetCanonicalToPdfTransform(
+        kPageSize, PageRotation::kRotate0, kNoTranslate);
+    EXPECT_EQ(gfx::PointF(0, 600), tr.MapPoint(gfx::PointF(0, 0)));
+    EXPECT_EQ(gfx::PointF(0, 0), tr.MapPoint(gfx::PointF(0, 800)));
+    EXPECT_EQ(gfx::PointF(300, 600), tr.MapPoint(gfx::PointF(400, 0)));
   }
   {
-    gfx::AxisTransform2d tr = GetCanonicalToPdfTransform(/*page_height=*/712);
-    EXPECT_EQ(gfx::Vector2dF(0.75f, -0.75f), tr.scale());
-    EXPECT_EQ(gfx::Vector2dF(0, 712), tr.translation());
+    gfx::Transform tr = GetCanonicalToPdfTransform(
+        kPageSize, PageRotation::kRotate0, kTranslate);
+    EXPECT_EQ(gfx::PointF(50, 660), tr.MapPoint(gfx::PointF(0, 0)));
+    EXPECT_EQ(gfx::PointF(50, 60), tr.MapPoint(gfx::PointF(0, 800)));
+    EXPECT_EQ(gfx::PointF(350, 660), tr.MapPoint(gfx::PointF(400, 0)));
+  }
+  {
+    gfx::Transform tr = GetCanonicalToPdfTransform(
+        kRotated90PageSize, PageRotation::kRotate90, kNoTranslate);
+    EXPECT_EQ(gfx::PointF(0, 0), tr.MapPoint(gfx::PointF(0, 0)));
+    EXPECT_EQ(gfx::PointF(0, 600), tr.MapPoint(gfx::PointF(800, 0)));
+    EXPECT_EQ(gfx::PointF(300, 0), tr.MapPoint(gfx::PointF(0, 400)));
+  }
+  {
+    gfx::Transform tr = GetCanonicalToPdfTransform(
+        kRotated90PageSize, PageRotation::kRotate90, kTranslate);
+    EXPECT_EQ(gfx::PointF(50, 60), tr.MapPoint(gfx::PointF(0, 0)));
+    EXPECT_EQ(gfx::PointF(50, 660), tr.MapPoint(gfx::PointF(800, 0)));
+    EXPECT_EQ(gfx::PointF(350, 60), tr.MapPoint(gfx::PointF(0, 400)));
+  }
+  {
+    gfx::Transform tr = GetCanonicalToPdfTransform(
+        kPageSize, PageRotation::kRotate180, kTranslate);
+    EXPECT_EQ(gfx::PointF(350, 60), tr.MapPoint(gfx::PointF(0, 0)));
+    EXPECT_EQ(gfx::PointF(350, 660), tr.MapPoint(gfx::PointF(0, 800)));
+    EXPECT_EQ(gfx::PointF(50, 60), tr.MapPoint(gfx::PointF(400, 0)));
+  }
+  {
+    gfx::Transform tr = GetCanonicalToPdfTransform(
+        kPageSize, PageRotation::kRotate180, kNoTranslate);
+    EXPECT_EQ(gfx::PointF(300, 0), tr.MapPoint(gfx::PointF(0, 0)));
+    EXPECT_EQ(gfx::PointF(300, 600), tr.MapPoint(gfx::PointF(0, 800)));
+    EXPECT_EQ(gfx::PointF(0, 0), tr.MapPoint(gfx::PointF(400, 0)));
+  }
+  {
+    gfx::Transform tr = GetCanonicalToPdfTransform(
+        kRotated90PageSize, PageRotation::kRotate270, kTranslate);
+    EXPECT_EQ(gfx::PointF(350, 660), tr.MapPoint(gfx::PointF(0, 0)));
+    EXPECT_EQ(gfx::PointF(350, 60), tr.MapPoint(gfx::PointF(800, 0)));
+    EXPECT_EQ(gfx::PointF(50, 660), tr.MapPoint(gfx::PointF(0, 400)));
+  }
+  {
+    gfx::Transform tr =
+        GetCanonicalToPdfTransform(kRotated90PageSize, PageRotation::kRotate270,
+                                   /*translate=*/gfx::Vector2dF());
+    EXPECT_EQ(gfx::PointF(300, 600), tr.MapPoint(gfx::PointF(0, 0)));
+    EXPECT_EQ(gfx::PointF(300, 0), tr.MapPoint(gfx::PointF(800, 0)));
+    EXPECT_EQ(gfx::PointF(0, 600), tr.MapPoint(gfx::PointF(0, 400)));
   }
 }
 

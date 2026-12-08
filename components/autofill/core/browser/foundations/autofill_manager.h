@@ -9,15 +9,19 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_observation.h"
+#include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
@@ -28,11 +32,11 @@
 #include "components/autofill/core/browser/filling/form_filler.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/foundations/autofill_driver.h"
+#include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/is_required.h"
 #include "components/autofill/core/common/language_code.h"
-#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom.h"
 #include "components/autofill/core/common/signatures.h"
 #include "components/autofill/core/common/unique_ids.h"
@@ -40,13 +44,16 @@
 
 namespace autofill {
 
+struct AutofillServerPrediction;
 class AutofillField;
 class AutofillProfile;
 class CreditCard;
+class CreditCardAccessManager;
 class FormData;
 class FormFieldData;
 class FormStructure;
 class LogManager;
+struct Suggestion;
 
 namespace autofill_metrics {
 class FormInteractionsUkmLogger;
@@ -69,19 +76,19 @@ class AutofillManager
   //
   // For the On{Before,After}Foo() events, the following invariant holds:
   // Every OnBeforeFoo() is followed by an OnAfterFoo(); on OnAfterFoo() may be
-  // called asynchronously (but on the UI thread). The only exceptions where
-  // OnBeforeFoo() may be called without a corresponding OnAfterFoo() call are:
-  // - if the number of cached forms exceeds `kAutofillManagerMaxFormCacheSize`;
-  // - if this AutofillManager has been destroyed or reset in the meantime.
+  // called asynchronously (but on the UI thread). The only exception where
+  // OnBeforeFoo() may be called without a corresponding OnAfterFoo() call is
+  // when this AutofillManager has been destroyed or reset during the
+  // asynchronous parsing.
   //
   // When observing an AutofillManager, make sure to remove the observation
   // before the AutofillManager is destroyed. Pending destruction is signaled
   // by a call to `OnAutofillManagerStateChanged` with current `LifecycleState`
   // `kPendingDeletion`.
-  // If you want to observe all AutofillManagers of a `WebContents`, consider
+  // If you want to observe all AutofillManagers of an AutofillClient, consider
   // using `autofill::ScopedAutofillManagersObservation`, which abstracts away
   // all the boilerplate for adding and removing observers of AutofillManagers
-  // of a `WebContents`.
+  // of an AutofillClient.
   //
   // TODO(crbug.com/40280003): Consider moving events that are specific to BAM
   // to a new BAM::Observer class.
@@ -89,11 +96,19 @@ class AutofillManager
    public:
     virtual void OnAutofillManagerStateChanged(AutofillManager& manager,
                                                LifecycleState previous,
-                                               LifecycleState current) {}
+                                               LifecycleState new_state) {}
 
     virtual void OnBeforeLanguageDetermined(AutofillManager& manager) {}
     virtual void OnAfterLanguageDetermined(AutofillManager& manager) {}
 
+    // Unlike other events, OnFormsSeen() determines both heuristic and server
+    // types. OnAfterFormsSeen() is fired after the heuristic type detection is
+    // complete (if it started at all). Whether the server types have been
+    // determined by then or not is unspecified.
+    //
+    // TODO(crbug.com/470949499): Consider calling OnAfterFormsSeen() after the
+    // heuristics *and* the server predictions have been determined. The main
+    // challenge is likely the server's possibly slow response time.
     virtual void OnBeforeFormsSeen(
         AutofillManager& manager,
         base::span<const FormGlobalId> updated_forms,
@@ -118,12 +133,9 @@ class AutofillManager
                                                FormGlobalId form,
                                                FieldGlobalId field) {}
 
-    // TODO(crbug.com/40227496): Get rid of `text_value`.
-    virtual void OnAfterTextFieldValueChanged(
-        AutofillManager& manager,
-        FormGlobalId form,
-        FieldGlobalId field,
-        const std::u16string& text_value) {}
+    virtual void OnAfterTextFieldValueChanged(AutofillManager& manager,
+                                              FormGlobalId form,
+                                              FieldGlobalId field) {}
 
     virtual void OnBeforeTextFieldDidScroll(AutofillManager& manager,
                                             FormGlobalId form,
@@ -154,10 +166,18 @@ class AutofillManager
                                          FormGlobalId form,
                                          FieldGlobalId field) {}
 
-    virtual void OnBeforeDidFillAutofillFormData(AutofillManager& manager,
-                                                 FormGlobalId form) {}
-    virtual void OnAfterDidFillAutofillFormData(AutofillManager& manager,
-                                                FormGlobalId form) {}
+    virtual void OnBeforeFocusOnNonFormField(AutofillManager& manager) {}
+    virtual void OnAfterFocusOnNonFormField(AutofillManager& manager) {}
+
+    virtual void OnBeforeSelectFieldOptionsDidChange(AutofillManager& manager,
+                                                     FormGlobalId form) {}
+    virtual void OnAfterSelectFieldOptionsDidChange(AutofillManager& manager,
+                                                    FormGlobalId form) {}
+
+    virtual void OnBeforeDidAutofillForm(AutofillManager& manager,
+                                         FormGlobalId form) {}
+    virtual void OnAfterDidAutofillForm(AutofillManager& manager,
+                                        FormGlobalId form) {}
 
     virtual void OnBeforeJavaScriptChangedAutofilledValue(
         AutofillManager& manager,
@@ -174,13 +194,19 @@ class AutofillManager
     // Fired when the field types predictions of a form *may* have changed.
     // At the moment, we cannot distinguish whether autocomplete attributes or
     // local heuristics changed.
-    enum class FieldTypeSource { kHeuristicsOrAutocomplete, kAutofillServer };
+    enum class FieldTypeSource {
+      kHeuristicsOrAutocomplete,
+      kAutofillServer,
+      kAutofillAiModel
+    };
     virtual void OnFieldTypesDetermined(AutofillManager& manager,
                                         FormGlobalId form,
-                                        FieldTypeSource source) {}
+                                        FieldTypeSource source,
+                                        bool small_forms_were_parsed) {}
 
     // Fired when the suggestions are *actually* shown or hidden.
-    virtual void OnSuggestionsShown(AutofillManager& manager) {}
+    virtual void OnSuggestionsShown(AutofillManager& manager,
+                                    base::span<const Suggestion> suggestions) {}
     virtual void OnSuggestionsHidden(AutofillManager& manager) {}
 
     // Fired when a form is filled or previewed with a AutofillProfile or
@@ -189,30 +215,26 @@ class AutofillManager
     // be filled: each `FormFieldData::value` contains the filled or previewed
     // value; the corresponding `AutofillField` contains the field type
     // information. The field values come from `filling_payload`.
-    // TODO(crbug.com/40227496): Get rid of FormFieldData.
     // TODO(crbug.com/40280003): Consider removing the event in favor of
-    // OnAfterDidFillAutofillFormData(), which is fired by the renderer.
-    virtual void OnFillOrPreviewDataModelForm(
+    // OnAfterDidAutofillForm(), which is fired by the renderer.
+    // TODO(crbug.com/40227071): Consider removing `action_persistence` as the
+    // preview signal is only used for testing.
+    virtual void OnFillOrPreviewForm(
         AutofillManager& manager,
-        FormGlobalId form,
+        FormGlobalId form_id,
         mojom::ActionPersistence action_persistence,
-        base::span<const FormFieldData* const> filled_fields,
+        const base::flat_set<FieldGlobalId>& filled_field_ids,
         const FillingPayload& filling_payload) {}
 
     // Fired when a form is submitted. A `FormData` is passed instead of a
     // `FormGlobalId` because the form structure cached inside `AutofillManager`
     // is not updated at this point yet and thus does not contain, e.g., the
     // submitted values, that an observer may wish to analyze.
-    virtual void OnFormSubmitted(AutofillManager& manager,
-                                 const FormData& form) {}
+    virtual void OnBeforeFormSubmitted(AutofillManager& manager,
+                                       const FormData& form) {}
+    virtual void OnAfterFormSubmitted(AutofillManager& manager,
+                                      const FormData& form) {}
   };
-
-  // TODO(crbug.com/40733066): Move to anonymous namespace once
-  // BrowserAutofillManager::OnLoadedServerPredictions() moves to
-  // AutofillManager.
-  static void LogTypePredictionsAvailable(
-      LogManager* log_manager,
-      const std::vector<raw_ptr<FormStructure, VectorExperimental>>& forms);
 
   AutofillManager(const AutofillManager&) = delete;
   AutofillManager& operator=(const AutofillManager&) = delete;
@@ -235,18 +257,19 @@ class AutofillManager
   // See autofill_driver.mojom for documentation.
   // Some functions are virtual for testing.
   virtual void OnFormsSeen(const std::vector<FormData>& updated_forms,
-                           const std::vector<FormGlobalId>& removed_forms);
+                           const std::vector<FormGlobalId>& removed_form_ids);
   virtual void OnFormSubmitted(const FormData& form,
                                mojom::SubmissionSource source);
   virtual void OnTextFieldValueChanged(const FormData& form,
                                        const FieldGlobalId& field_id,
                                        const base::TimeTicks timestamp);
-  void OnDidEndTextFieldEditing();
+  virtual void OnDidEndTextFieldEditing();
   virtual void OnTextFieldDidScroll(const FormData& form,
                                     const FieldGlobalId& field_id);
   virtual void OnSelectControlSelectionChanged(const FormData& form,
                                                const FieldGlobalId& field_id);
-  void OnSelectFieldOptionsDidChange(const FormData& form);
+  virtual void OnSelectFieldOptionsDidChange(const FormData& form,
+                                             const FieldGlobalId& field_id);
   virtual void OnFocusOnFormField(const FormData& form,
                                   const FieldGlobalId& field_id);
   void OnFocusOnNonFormField();
@@ -254,13 +277,15 @@ class AutofillManager
       const FormData& form,
       const FieldGlobalId& field_id,
       const gfx::Rect& caret_bounds,
-      AutofillSuggestionTriggerSource trigger_source);
+      AutofillSuggestionTriggerSource trigger_source,
+      std::optional<PasswordSuggestionRequest> password_request);
   void OnHidePopup();
   virtual void OnCaretMovedInFormField(const FormData& form,
                                        const FieldGlobalId& field_id,
                                        const gfx::Rect& caret_bounds);
-  virtual void OnDidFillAutofillFormData(const FormData& form,
-                                         const base::TimeTicks timestamp);
+  virtual void OnDidAutofillForm(const FormData& form);
+  void SuppressAutomaticRefills(const FillId& fill_id);
+  void RequestRefill(const FillId& fill_id);
   virtual void OnJavaScriptChangedAutofilledValue(
       const FormData& form,
       const FieldGlobalId& field_id,
@@ -268,6 +293,17 @@ class AutofillManager
 
   // Invoked when the suggestions are actually hidden.
   void OnSuggestionsHidden();
+
+  // Routes calls from external components to FormFiller::FillOrPreviewField.
+  // Virtual for testing.
+  // TODO(crbug.com/40227496): Replace FormFieldData parameter by FieldGlobalId.
+  virtual void FillOrPreviewField(mojom::ActionPersistence action_persistence,
+                                  mojom::FieldActionType action_type,
+                                  const FormData& form,
+                                  const FormFieldData& field,
+                                  const std::u16string& value,
+                                  SuggestionType type,
+                                  std::optional<FieldType> field_type_used) = 0;
 
   // Other events.
 
@@ -284,25 +320,29 @@ class AutofillManager
   void OnLanguageDetermined(
       const translate::LanguageDetectionDetails& details) override;
 
-  // Fills `form_structure` and `autofill_field` with the cached elements
-  // corresponding to `form_id` and `field_id`.  This might have the side-effect
-  // of updating the cache.  Returns false if the form is not autofillable, or
-  // if either the form or the field cannot be found.
-  [[nodiscard]] bool GetCachedFormAndField(
-      const FormGlobalId& form_id,
-      const FieldGlobalId& field_id,
-      FormStructure** form_structure,
-      AutofillField** autofill_field) const;
+  class FormMutationPassKey {
+   private:
+    FormMutationPassKey() = default;
+    friend class AutofillManager;
+    friend class AutofillManagerTestApi;
+    friend class BrowserAutofillManager;
+    friend class FormFiller;
+  };
+
+  FormStructure* FindCachedFormById(const FormGlobalId& form_id,
+                                    const FormMutationPassKey& pass_key);
 
   // Returns nullptr if no cached form structure is found with a matching
   // `form_id`. Runs in logarithmic time.
-  FormStructure* FindCachedFormById(FormGlobalId form_id) const;
+  const FormStructure* FindCachedFormById(const FormGlobalId& form_id) const;
 
   // Searches for any cached form that contains a field with `field_id`.
-  FormStructure* FindCachedFormById(FieldGlobalId field_id) const;
+  // Runs in linear time.
+  const FormStructure* FindCachedFormById(const FieldGlobalId& field_id) const;
 
-  // Returns the number of forms this Autofill handler is aware of.
-  size_t NumFormsDetected() const { return form_structures_.size(); }
+  // Calls `fun` for each cached FormStructure.
+  void ForEachCachedForm(
+      base::FunctionRef<void(const FormStructure&)> fun) const;
 
   // Forwards call to the same-named `AutofillDriver` function.
   virtual bool CanShowAutofillUi() const;
@@ -315,18 +355,22 @@ class AutofillManager
   // identified by `form_id`. If the manager has no data about the form with
   // `form_id`, returns an empty map. If the form does not contain data about
   // fields with `field_ids`, NO_SERVER_DATA type is returned for them.
-  base::flat_map<FieldGlobalId, AutofillType::ServerPrediction>
-  GetServerPredictionsForForm(
-      FormGlobalId form_id,
-      const std::vector<FieldGlobalId>& field_ids) const;
+  base::flat_map<FieldGlobalId, AutofillServerPrediction>
+  GetServerPredictionsForForm(FormGlobalId form_id,
+                              base::span<const FieldGlobalId> field_ids) const;
 
   // Returns predictions from a heuristic source for fields identified by
   // `field_ids` in a form identified by `form_id`. Returns an empty map if the
   // manager has no data about the form.
-  base::flat_map<FieldGlobalId, FieldType> GetHeursticPredictionForForm(
+  base::flat_map<FieldGlobalId, FieldType> GetHeuristicPredictionForForm(
       HeuristicSource source,
       FormGlobalId form_id,
-      const std::vector<FieldGlobalId>& field_ids) const;
+      base::span<const FieldGlobalId> field_ids) const;
+
+  // Returns the `CreditCardAccessManager` associated with `this`. Null only
+  // for Android (i.e., platform) Autofill.
+  virtual CreditCardAccessManager* GetCreditCardAccessManager() = 0;
+  virtual const CreditCardAccessManager* GetCreditCardAccessManager() const = 0;
 
   void AddObserver(Observer* observer) { observers_.AddObserver(observer); }
 
@@ -341,13 +385,15 @@ class AutofillManager
     }
   }
 
-  // Returns the present form structures seen by Autofill handler.
-  const std::map<FormGlobalId, std::unique_ptr<FormStructure>>&
-  form_structures() const {
-    return form_structures_;
-  }
-
   AutofillDriver& driver() { return *driver_; }
+
+  // Reparses all known forms.
+  void ReparseKnownForms();
+
+  // After subscribing, FieldClassificationModelHandler::OnModelUpdated() will
+  // trigger ReparseKnownForms(). There may be a handler for Autofill and/or
+  // Password Manager.
+  void SubscribeToMlModelChanges(FieldClassificationModelHandler& handler);
 
  protected:
   explicit AutofillManager(AutofillDriver* driver);
@@ -377,7 +423,9 @@ class AutofillManager
   virtual void OnSelectControlSelectionChangedImpl(
       const FormData& form,
       const FieldGlobalId& field_id) = 0;
-  virtual void OnSelectFieldOptionsDidChangeImpl(const FormData& form) = 0;
+  virtual void OnSelectFieldOptionsDidChangeImpl(
+      const FormData& form,
+      const FieldGlobalId& field_id) = 0;
   virtual void OnFocusOnFormFieldImpl(const FormData& form,
                                       const FieldGlobalId& field_id) = 0;
   virtual void OnFocusOnNonFormFieldImpl() = 0;
@@ -385,15 +433,18 @@ class AutofillManager
       const FormData& form,
       const FieldGlobalId& field_id,
       const gfx::Rect& caret_bounds,
-      AutofillSuggestionTriggerSource trigger_source) = 0;
-  virtual void OnDidFillAutofillFormDataImpl(
-      const FormData& form,
-      const base::TimeTicks timestamp) = 0;
+      AutofillSuggestionTriggerSource trigger_source,
+      std::optional<PasswordSuggestionRequest> password_request) = 0;
+  virtual void OnDidAutofillFormImpl(const FormData& form) = 0;
+  virtual void SuppressAutomaticRefillsImpl(const FillId& fill_id) = 0;
+  virtual void RequestRefillImpl(const FillId& fill_id) = 0;
   virtual void OnHidePopupImpl() = 0;
   virtual void OnJavaScriptChangedAutofilledValueImpl(
       const FormData& form,
       const FieldGlobalId& field_id,
       const std::u16string& old_value) = 0;
+  virtual void OnLoadedServerPredictionsImpl(
+      base::span<const raw_ref<FormStructure>> forms) = 0;
 
   // Return whether the |forms| from OnFormSeen() should be parsed to
   // form_structures.
@@ -409,25 +460,39 @@ class AutofillManager
   virtual void OnFormProcessed(const FormData& form_data,
                                const FormStructure& form_structure) = 0;
 
-  // Returns the number of FormStructures with the given |form_signature| and
-  // appends them to |form_structures|. Runs in linear time.
-  size_t FindCachedFormsBySignature(
-      FormSignature form_signature,
-      std::vector<raw_ptr<FormStructure, VectorExperimental>>* form_structures)
-      const;
+  // Returns true only if the previewed form should be cleared.
+  virtual bool ShouldClearPreviewedForm() = 0;
 
-  // Parses multiple forms in one go. The function proceeds in four stages:
+  // Logs the field types of `form` to chrome://autofill-internals and the
+  // autofill-information attribute (if
+  // `features::debug::kAutofillShowTypePredictions` is enabled).
+  void LogCurrentFieldTypes(
+      std::variant<const FormData*, const FormStructure*> form);
+
+ private:
+  friend class AutofillManagerTestApi;
+
+  struct AsyncContext;
+
+  // Parses multiple forms in one go. The function proceeds in five stages:
   //
   // 1. Turn (almost) every FormData into a FormStructure.
-  // 2. Runs ML models on all FormStructures, if the necessary features are
+  // 2. Potentially query server predictions if the
+  //    `kAutofillServerQueryPredictionsEarly` feature is enabled. When the
+  //    feature is disabled, this step does nothing as server predictions are
+  //    queried in a separate call to OnFormsParsed() normally as part of the
+  //    passed in callback.
+  // 3. Runs ML models on all FormStructures, if the necessary features are
   //    enabled.
-  // 3. Run DetermineHeuristicTypes() on all FormStructures.
-  // 4. Update the cache member variable `form_structures_` and call `callback`.
+  // 4. Run DetermineHeuristicTypes() on all FormStructures.
+  // 5. Update the cache member variable `form_structures_` and call `callback`.
   //
   // Step 1 runs synchronously on the main thread.
-  // Step 2 and 3 run sequentially, but asynchronously on (different) worker
+  // Step 2 runs asynchronous in parallel on a different worker task for the
+  // server request then on the main thread to process the response.
+  // Step 3 and 4 run sequentially, but asynchronously on (different) worker
   // tasks.
-  // Step 4 runs again on the main thread.
+  // Step 5 runs again on the main thread.
   //
   // There are two conditions under which a FormData is skipped in Step 1:
   // - if the overall number exceeds `kAutofillManagerMaxFormCacheSize`;
@@ -447,48 +512,71 @@ class AutofillManager
   // Steps 2-4 described above ParseFormsAsync(), which are shared with
   // ParseFormAsync().
   void ParseFormsAsyncCommon(
-      std::vector<std::unique_ptr<FormStructure>> form_structures,
-      base::OnceCallback<void(AutofillManager&)> callback);
+      bool preserve_signatures,
+      std::vector<FormData> forms,
+      base::OnceCallback<void(AutofillManager&, const std::vector<FormData>&)>
+          callback);
 
-  // Returns true only if the previewed form should be cleared.
-  virtual bool ShouldClearPreviewedForm() = 0;
+  // Step 2 described above ParseFormsAsync().
+  void RunMlModels(AsyncContext context,
+                   base::OnceCallback<void(AsyncContext)> done_callback);
 
-  std::map<FormGlobalId, std::unique_ptr<FormStructure>>*
-  mutable_form_structures() {
-    return &form_structures_;
-  }
+  // Triggers the server predictions query for all `forms` that
+  // `ShouldBeQueried()`. This is used when kAutofillServerQueryPredictionsEarly
+  // is enabled.
+  void QueryServerPredictions(base::span<const FormData> forms,
+                              base::TimeTicks form_seen_timestamp);
 
- private:
-  friend class AutofillManagerTestApi;
+  // Populates the form cache with the queried form signatures from `response`
+  // if the feature kAutofillServerQueryPredictionsEarly is enabled.
+  void PopulateCacheForQueryResponse(
+      base::span<const FormData> forms,
+      const AutofillCrowdsourcingManager::QueryResponse& response);
 
   // Invoked by `AutofillCrowdsourcingManager`.
   void OnLoadedServerPredictions(
+      base::span<const FormData> forms,
+      base::TimeTicks form_seen_timestamp,
       std::optional<AutofillCrowdsourcingManager::QueryResponse> response);
+
+  // Emits the metrics that result from a server query response in
+  // `OnLoadedServerPredictions()`.
+  void LogServerQueryResponseMetrics(
+      const std::vector<raw_ref<FormStructure>>& forms);
 
   // Invoked when forms from OnFormsSeen() have been parsed to
   // |form_structures|.
-  void OnFormsParsed(const std::vector<FormData>& forms);
+  void OnFormsParsed(const std::vector<FormData>& forms,
+                     base::TimeTicks form_seen_timestamp);
+
+  // Updates `form_structures_` with the information in `forms` and `context`,
+  // if available. `context` is available when this function is called as a
+  // result of a parsing operation, `reason` is an indicator of that.
+  // If `preserve_signatures` is true, credit card forms have their
+  // `FormSignature`s preserved. `forms` might contain forms that are not in the
+  // cache (on pageload for example). In that case, the function creates and
+  // adds a `FormStructure` to the cache (`context` should not be `std::nullopt`
+  // in that case).
+  void UpdateFormCache(base::span<const FormData> forms,
+                       base::optional_ref<const AsyncContext> context,
+                       FormStructure::RetrieveFromCacheReason reason,
+                       bool preserve_signatures);
 
   std::unique_ptr<autofill_metrics::FormInteractionsUkmLogger>
   CreateFormInteractionsUkmLogger();
 
+  // If `kAutofillSynchronousAfterParsing` is disabled:
   // Returns a callback that runs `callback` on the main thread after all
   // ongoing async parsing operations have finished.
+  //
+  // If `kAutofillSynchronousAfterParsing` is enabled (default behavior):
+  // Just returns callback; enforces no asynchronicity.
+  //
+  // TODO(crbug.com/448144129): Remove once `kAutofillSynchronousAfterParsing`
+  // can be cleaned up.
   template <typename... Args>
-  base::OnceCallback<void(Args...)> AfterParsingFinishes(
-      base::OnceCallback<void(Args...)> callback) {
-    return base::BindOnce(
-        [](base::WeakPtr<AutofillManager> self,
-           base::OnceCallback<void(Args...)> callback, Args... args) {
-          if (self) {
-            self->parsing_task_runner_->PostTaskAndReply(
-                FROM_HERE, base::DoNothing(),
-                base::BindOnce(std::move(callback),
-                               std::forward<Args>(args)...));
-          }
-        },
-        GetWeakPtr(), std::move(callback));
-  }
+  base::OnceCallback<void(Args...)> AfterParsingFinishesDeprecated(
+      base::OnceCallback<void(Args...)> callback);
 
   // Provides driver-level context to the shared code of the component.
   // `*driver_` owns this object.
@@ -505,6 +593,10 @@ class AutofillManager
   // Observers that listen to updates of this instance.
   base::ObserverList<Observer> observers_;
 
+  // Set by SubscribeToMlModelChanges().
+  base::CallbackListSubscription autofill_model_change_subscription_;
+  base::CallbackListSubscription password_manager_model_change_subscription_;
+
   // DetermineHeuristicTypes() should only be run on the `parsing_task_runner_`.
   // The reply will be called on the main thread and should be a no-op if this
   // AutofillManager has been destroyed or reset; to detect this, the reply
@@ -512,6 +604,9 @@ class AutofillManager
   scoped_refptr<base::SequencedTaskRunner> parsing_task_runner_ =
       base::ThreadPool::CreateSequencedTaskRunner(
           {base::TaskPriority::USER_VISIBLE});
+
+  SEQUENCE_CHECKER(sequence_checker_);
+
   base::WeakPtrFactory<AutofillManager> parsing_weak_ptr_factory_{this};
 };
 

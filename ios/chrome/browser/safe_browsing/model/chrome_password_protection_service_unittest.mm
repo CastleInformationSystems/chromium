@@ -32,6 +32,7 @@
 #import "ios/chrome/browser/safe_browsing/model/safe_browsing_metrics_collector_factory.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/sync/model/ios_user_event_service_factory.h"
+#import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/components/security_interstitials/safe_browsing/fake_safe_browsing_service.h"
 #import "ios/web/public/navigation/referrer.h"
 #import "ios/web/public/test/fakes/fake_navigation_manager.h"
@@ -87,8 +88,7 @@ constexpr struct {
      PasswordReuseLookup::REQUEST_FAILURE}};
 
 // A test factory to create a FakeUserEventService.
-std::unique_ptr<KeyedService> CreateFakeUserEventService(
-    web::BrowserState* browser_state) {
+std::unique_ptr<KeyedService> CreateFakeUserEventService(ProfileIOS* profile) {
   return std::make_unique<syncer::FakeUserEventService>();
 }
 }  // namespace
@@ -149,9 +149,9 @@ class ChromePasswordProtectionServiceTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         IOSChromeProfilePasswordStoreFactory::GetInstance(),
-        base::BindRepeating(&password_manager::BuildPasswordStoreInterface<
-                            web::BrowserState,
-                            password_manager::MockPasswordStoreInterface>));
+        base::BindOnce(
+            &password_manager::BuildPasswordStoreInterface<
+                ProfileIOS, password_manager::MockPasswordStoreInterface>));
     builder.AddTestingFactory(IOSUserEventServiceFactory::GetInstance(),
                               base::BindRepeating(&CreateFakeUserEventService));
     profile_ = std::move(builder).Build();
@@ -237,6 +237,7 @@ class ChromePasswordProtectionServiceTest : public PlatformTest {
   web::WebState* web_state() { return web_state_.get(); }
 
   web::WebTaskEnvironment task_environment_;
+  IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   std::unique_ptr<TestProfileIOS> profile_;
   std::unique_ptr<web::WebState> web_state_;
 
@@ -332,6 +333,21 @@ TEST_F(ChromePasswordProtectionServiceTest,
   EXPECT_FALSE(service_->IsPingingEnabled(trigger_type, reused_password_type));
 }
 
+// OTP pinging is disabled on iOS because OTP integration on iOS is not yet
+// supported.
+TEST_F(ChromePasswordProtectionServiceTest, VerifyUserPopulationForOtpPing) {
+  LoginReputationClientRequest::TriggerType trigger_type =
+      LoginReputationClientRequest::ONE_TIME_PASSWORD_FIELD_DETECTED;
+  ReusedPasswordAccountType reused_password_type;
+  reused_password_type.set_account_type(ReusedPasswordAccountType::UNKNOWN);
+
+  service_->SetIsIncognito(false);
+  EXPECT_FALSE(service_->IsPingingEnabled(trigger_type, reused_password_type));
+
+  service_->SetIsIncognito(true);
+  EXPECT_FALSE(service_->IsPingingEnabled(trigger_type, reused_password_type));
+}
+
 // Sync password entry pinging is not yet enabled for iOS.
 TEST_F(ChromePasswordProtectionServiceTest,
        VerifyUserPopulationForSyncPasswordEntryPing) {
@@ -375,7 +391,7 @@ TEST_F(ChromePasswordProtectionServiceTest,
       GURL("https://www.mydomain.com")));
 
   // Verify URL is allowed after setting allowlist in prefs.
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append("mydomain.com");
   allowlist.Append("mydomain.net");
   profile_->GetPrefs()->SetList(prefs::kSafeBrowsingAllowlistDomains,
@@ -399,7 +415,7 @@ TEST_F(ChromePasswordProtectionServiceTest,
   profile_->GetPrefs()->ClearPref(prefs::kPasswordProtectionChangePasswordURL);
   EXPECT_FALSE(service_->IsURLAllowlistedForPasswordEntry(
       GURL("https://www.mydomain.com")));
-  base::Value::List login_urls;
+  base::ListValue login_urls;
   login_urls.Append("https://mydomain.com/login.html");
   profile_->GetPrefs()->SetList(prefs::kPasswordProtectionLoginURLs,
                                 std::move(login_urls));
@@ -556,7 +572,7 @@ TEST_F(ChromePasswordProtectionServiceTest, VerifyGetPingNotSentReason) {
     reused_password_type.set_account_type(ReusedPasswordAccountType::GSUITE);
     profile_->GetPrefs()->SetInteger(prefs::kPasswordProtectionWarningTrigger,
                                      safe_browsing::PHISHING_REUSE);
-    base::Value::List allowlist;
+    base::ListValue allowlist;
     allowlist.Append("mydomain.com");
     allowlist.Append("mydomain.net");
     profile_->GetPrefs()->SetList(prefs::kSafeBrowsingAllowlistDomains,

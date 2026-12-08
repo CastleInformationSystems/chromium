@@ -4,8 +4,8 @@
 
 #include "ui/linux/fake_linux_ui.h"
 
-#include "base/time/time.h"
 #include "ui/base/ime/linux/linux_input_method_context.h"
+#include "ui/base/ime/text_edit_commands.h"
 #include "ui/gfx/color_palette.h"
 #include "ui/gfx/font_render_params.h"
 #include "ui/gfx/geometry/size.h"
@@ -73,10 +73,6 @@ void FakeLinuxUi::GetInactiveSelectionFgColor(SkColor* color) const {
   *color = gfx::kPlaceholderColor;
 }
 
-base::TimeDelta FakeLinuxUi::GetCursorBlinkInterval() const {
-  return base::TimeDelta();
-}
-
 gfx::Image FakeLinuxUi::GetIconForContentType(const std::string& content_type,
                                               int size,
                                               float scale) const {
@@ -86,6 +82,18 @@ gfx::Image FakeLinuxUi::GetIconForContentType(const std::string& content_type,
 LinuxUi::WindowFrameAction FakeLinuxUi::GetWindowFrameAction(
     WindowFrameActionSource source) {
   return WindowFrameAction::kNone;
+}
+
+bool FakeLinuxUi::PrimaryPasteEnabled() const {
+  return true;
+}
+
+int FakeLinuxUi::GetWindowDragThresholdPx() const {
+  return kDefaultWindowDragThreshold;
+}
+
+std::vector<std::string> FakeLinuxUi::GetCmdLineFlagsForCopy() const {
+  return {};
 }
 
 bool FakeLinuxUi::PreferDarkTheme() const {
@@ -132,16 +140,15 @@ ui::NativeTheme* FakeLinuxUi::GetNativeTheme() const {
   return nullptr;
 }
 
-bool FakeLinuxUi::GetTextEditCommandsForEvent(
+ui::TextEditCommand FakeLinuxUi::GetTextEditCommandForEvent(
     const ui::Event& event,
-    int text_falgs,
-    std::vector<ui::TextEditCommandAuraLinux>* commands) {
-  return false;
+    int text_falgs) {
+  return ui::TextEditCommand::INVALID_COMMAND;
 }
 
 #if BUILDFLAG(ENABLE_PRINTING)
-printing::PrintDialogLinuxInterface* FakeLinuxUi::CreatePrintDialog(
-    printing::PrintingContextLinux* context) {
+std::unique_ptr<printing::PrintDialogLinuxInterface>
+FakeLinuxUi::CreatePrintDialog(printing::PrintingContextLinux* context) {
   return nullptr;
 }
 

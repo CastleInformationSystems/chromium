@@ -8,17 +8,33 @@ for more details on the presubmit API built into depot_tools.
 
 PRESUBMIT_VERSION = '2.0.0'
 
-from enum import Enum
+import enum
 import os
-from pathlib import Path
-import sys
+import pathlib
 import tempfile
 from typing import Any, Callable, List, Type
 
+import sys
+
+# PRESUBMIT infrastructure doesn't guarantee that the cwd() will be on
+# path requiring manual path manipulation to call setup_modules.
+# TODO(crbug.com/488351821): Consider using subprocesses to run actual
+#                            test as recommended by presubmit docs:
+# https://www.chromium.org/developers/how-tos/depottools/presubmit-scripts/
+sys.path.append('.')
+import setup_modules
+
+sys.path.remove('.')
+
+import chromium_src.tools.metrics.histograms.histogram_paths as histogram_paths
+import chromium_src.tools.metrics.histograms.histograms_allowlist_check as histograms_allowlist_check
+import chromium_src.components.segmentation_platform.tools.generate_histogram_list as generate_histogram_list
+import chromium_src.tools.metrics.histograms.presubmit_caching_support as presubmit_caching_support
+import chromium_src.tools.metrics.histograms.print_histogram_names as print_histogram_names
 
 # Cannot be called CheckType because by convention PRESUBMIT will try to call
 # anything with a Check prefix as a function.
-class HistogramsPresubmitCheckType(Enum):
+class HistogramsPresubmitCheckType(enum.Enum):
   """Unique identifiers for the checks in this files.
 
   As this file contains multiple checks, we need to have unique identifiers for
@@ -30,8 +46,8 @@ class HistogramsPresubmitCheckType(Enum):
   FORMATTING_VALIDATION = 3
 
 
-_CACHE_FILE_PATH = os.path.join(tempfile.gettempdir(),
-                                'histograms_presubmit_cache.json')
+_CACHE_DIR_PATH = os.path.join(tempfile.gettempdir(),
+                               'histograms_presubmit_cache')
 
 
 def _RunCheckWithCache(check_method: Callable[[Type, Type, Any], List[Any]],
@@ -51,16 +67,12 @@ def _RunCheckWithCache(check_method: Callable[[Type, Type, Any], List[Any]],
     *args: The extra args to pass to the check method (see: check_method).
     **kwargs: The extra kwargs to pass to the check method (see: check_method).
   """
-  # As the path for import is relative to InputApi importing is done within
-  # the function that already has a reference to the InputApi.
-  sys.path.append(input_api.PresubmitLocalPath())
-  import presubmit_caching_support
   cache = presubmit_caching_support.PresubmitCache(
       cache_file_path, input_api.PresubmitLocalPath())
   cached_result = cache.RetrieveResultFromCache(check_id)
 
   if cached_result is not None:
-    sys.stdout.write(f'Using cached result for {check_id}\n')
+    print(f'Using cached result for {check_id}\n')
     return cached_result
 
   new_result = check_method(input_api, output_api, *args, **kwargs)
@@ -78,31 +90,39 @@ def GetPrettyPrintErrors(input_api, output_api, cwd, rel_path, results):
   exit_code = input_api.subprocess.call(args, cwd=cwd)
 
   if exit_code != 0:
-    error_msg = ('%s is not formatted correctly; run `git cl format` to fix.' %
-                 rel_path)
+    xml_path = os.path.join(cwd, rel_path)
+    error_msg = (f'{xml_path} is not formatted correctly; '
+                 f'run `git cl format` to fix.')
     results.append(output_api.PresubmitError(error_msg))
 
 
 def GetTokenErrors(input_api, output_api, cwd, rel_path, results):
   """Validates histogram tokens in specified file."""
-  exit_code = input_api.subprocess.call([
+  args = [
       input_api.python3_executable,
       os.path.join(input_api.PresubmitLocalPath(), 'validate_token.py'),
       rel_path
-  ],
-                                        cwd=cwd)
+  ]
+  exit_code = input_api.subprocess.call(args, cwd=cwd)
 
   if exit_code != 0:
+    validate_token_py_path = os.path.join(cwd, 'validate_token.py')
+    xml_path = os.path.join(cwd, rel_path)
     error_msg = (
-        '%s contains histogram(s) using <variants> not defined in the file, '
-        'please run validate_token.py %s to fix.' % (rel_path, rel_path))
+        f'{xml_path} contains histogram(s) using <variants> not defined in the '
+        f'file, please run {validate_token_py_path} {xml_path} to fix.')
     results.append(output_api.PresubmitError(error_msg))
 
 
 def GetValidateHistogramsError(input_api: Type, output_api: Type, cwd: str,
                                xml_paths_override: List[str],
                                results: List[Any]):
-  """Validates histograms format and index file.
+  """Validates histograms format using validate_format.py tool.
+
+  This validates things like:
+  - Histograms files are valid XMLs.
+  - Histograms namespaces only span one file
+  - Tokens used in histograms are registered.
 
   Args:
     input_api: An input_api instance that contains information about changes.
@@ -123,21 +143,34 @@ def GetValidateHistogramsError(input_api: Type, output_api: Type, cwd: str,
 
   exit_code = input_api.subprocess.call(validate_format_argv, cwd=cwd)
   if exit_code != 0:
-    error_msg = (
-        'Histograms are not well-formatted; please run %s/validate_format.py '
-        'and fix the reported errors.' % cwd)
+    validate_format_py_path = os.path.join(cwd, 'validate_format.py')
+    error_msg = ('Histograms are not well-formatted; please run '
+                 f'{validate_format_py_path} and fix the reported errors.')
     results.append(output_api.PresubmitError(error_msg))
 
-  exit_code = input_api.subprocess.call([
+
+def _GetValidateHistogramsIndexError(input_api: Type, output_api: Type,
+                                     cwd: str, results: List[Any]):
+  """Validates if index file is up-to-date with current state of the tree using
+  validate_histograms_index.py tool.
+
+  Args:
+    input_api: An input_api instance that contains information about changes.
+    output_api: An output_api instance to create results of the PRESUBMIT check.
+    cwd: Work directory to run the python process in.
+    results: The list of output_api objects to append the check warnings to.
+  """
+  args = [
       input_api.python3_executable,
       os.path.join(input_api.PresubmitLocalPath(),
-                   'validate_histograms_index.py')
-  ],
-                                        cwd=cwd)
+                   'validate_histograms_index.py'),
+  ]
+  exit_code = input_api.subprocess.call(args, cwd=cwd)
 
   if exit_code != 0:
+    histogram_paths_py_path = os.path.join(cwd, 'histogram_paths.py')
     error_msg = ('Histograms index file is not up-to-date. Please run '
-                 '%s/histogram_paths.py to update it' % cwd)
+                 f'{histogram_paths_py_path} to update it.')
     results.append(output_api.PresubmitError(error_msg))
 
 
@@ -189,7 +222,7 @@ def ValidateSingleFile(input_api, output_api, file_obj, cwd, results,
 
 def CheckHistogramFormatting(input_api,
                              output_api,
-                             cache_file_path=_CACHE_FILE_PATH,
+                             cache_file_path=_CACHE_DIR_PATH,
                              allow_test_paths=False,
                              xml_paths_override=None):
   """Checks that histograms.xml is pretty-printed and well-formatted.
@@ -221,26 +254,30 @@ def ExecuteCheckHistogramFormatting(input_api, output_api, allow_test_paths,
 
   # Only for changed files, do corresponding checks if the file is
   # histograms.xml or enums.xml.
-  for file_obj in input_api.AffectedFiles():
+  for file_obj in input_api.AffectedFiles(include_deletes=False):
     is_changed = ValidateSingleFile(input_api, output_api, file_obj, cwd,
                                     results, allow_test_paths)
     xml_changed = xml_changed or is_changed
 
-  # Run validate_format.py and validate_histograms_index.py, if changed files
-  # contain histograms.xml or enums.xml.
+  # Run validate_format.py if there were modified xml files.
   if xml_changed:
     GetValidateHistogramsError(input_api, output_api, cwd, xml_paths_override,
                                results)
+
+  # Always run validate_histograms_index.py the condiditon when we need it is
+  # relatively complex and given that this is a fast check (<100ms) it's easier
+  # to just always make that check.
+  _GetValidateHistogramsIndexError(input_api, output_api, cwd, results)
 
   return results
 
 
 def CheckWebViewHistogramsAllowlistOnUpload(input_api,
                                             output_api,
-                                            cache_file_path=_CACHE_FILE_PATH,
+                                            cache_file_path=_CACHE_DIR_PATH,
                                             allowlist_path_override=None,
                                             xml_paths_override=None):
-  """Checks that histograms_allowlist.txt contains valid histograms.
+  """Checks that HistogramsAllowlist.java contains valid histograms.
 
   This function is a wrapper around
   ExecuteCheckWebViewHistogramsAllowlistOnUpload that adds caching support.
@@ -258,18 +295,14 @@ def CheckWebViewHistogramsAllowlistOnUpload(input_api,
 def ExecuteCheckWebViewHistogramsAllowlistOnUpload(input_api, output_api,
                                                    allowlist_path_override,
                                                    xml_paths_override):
-  """Checks that histograms_allowlist.txt contains valid histograms."""
-  xml_filter = lambda f: Path(f.LocalPath()).suffix == '.xml'
-  xml_files = input_api.AffectedFiles(file_filter=xml_filter)
+  """Checks that HistogramsAllowlist.java contains valid histograms."""
+  xml_filter = lambda f: pathlib.Path(f.LocalPath()).suffix == '.xml'
+  xml_files = input_api.AffectedFiles(include_deletes=False,
+                                      file_filter=xml_filter)
   if not xml_files:
     return []
 
-  sys.path.append(input_api.PresubmitLocalPath())
-  from histogram_paths import ALL_XMLS
-  from histograms_allowlist_check import check_histograms_allowlist
-  from histograms_allowlist_check import WellKnownAllowlistPath
-
-  xml_files_paths = ALL_XMLS
+  xml_files_paths = histogram_paths.ALL_XMLS
   if xml_paths_override is not None:
     xml_files_paths = xml_paths_override
 
@@ -277,12 +310,15 @@ def ExecuteCheckWebViewHistogramsAllowlistOnUpload(input_api, output_api,
   src_path = os.path.join(input_api.PresubmitLocalPath(), '..', '..', '..')
 
   allowlist_path = os.path.join(
-      src_path, WellKnownAllowlistPath.ANDROID_WEBVIEW.relative_path())
+      src_path,
+      histograms_allowlist_check.WellKnownAllowlistPath.ANDROID_WEBVIEW.
+      relative_path())
 
   if allowlist_path_override is not None:
     allowlist_path = allowlist_path_override
 
-  result = check_histograms_allowlist(output_api, allowlist_path, xml_files)
+  result = histograms_allowlist_check.check_histograms_allowlist(
+      output_api, allowlist_path, xml_files)
   for f in xml_files:
     f.close()
   return result
@@ -290,7 +326,7 @@ def ExecuteCheckWebViewHistogramsAllowlistOnUpload(input_api, output_api,
 
 def CheckBooleansAreEnums(input_api,
                           output_api,
-                          cache_file_path=_CACHE_FILE_PATH):
+                          cache_file_path=_CACHE_DIR_PATH):
   """Checks that histograms that use Booleans do not use units.
 
   This function is a wrapper around ExecuteCheckBooleansAreEnums that adds
@@ -316,7 +352,7 @@ def ExecuteCheckBooleansAreEnums(input_api, output_api):
 
   # Only for changed files, do corresponding checks if the file is
   # histograms.xml or enums.xml.
-  for affected_file in input_api.AffectedFiles():
+  for affected_file in input_api.AffectedFiles(include_deletes=False):
     filepath = input_api.os_path.relpath(affected_file.AbsoluteLocalPath(), cwd)
     if 'histograms.xml' in filepath:
       for line_number, line in affected_file.ChangedContents():
@@ -327,3 +363,51 @@ def ExecuteCheckBooleansAreEnums(input_api, output_api):
   if results:
     return [output_api.PresubmitPromptOrNotify(units_warning, results)]
   return results
+
+
+def CheckRemovedSegmentationHistograms(input_api, output_api):
+  """Checks if any histogram used by segmentation platform is removed."""
+  affected_xml_files = [
+      f for f in input_api.AffectedFiles(include_deletes=True)
+      if 'histograms.xml' in f.LocalPath()
+  ]
+  if not affected_xml_files:
+    return []
+
+  removed_histograms = set()
+  for f in affected_xml_files:
+    old_histograms = set()
+    if f.Action() != 'A':
+      old_histograms = print_histogram_names.get_names_from_contents(
+          f.OldContents())
+
+    new_histograms = set()
+    if f.Action() != 'D':
+      new_histograms = print_histogram_names.get_names_from_contents(
+          f.NewContents())
+
+    removed_histograms.update(old_histograms - new_histograms)
+
+  if not removed_histograms:
+    return []
+
+  # Load the list of all histograms required by segmentation models.
+  segmentation_histograms = generate_histogram_list.GetActualHistogramNames()
+
+  if not segmentation_histograms:
+    # If the file is empty or doesn't exist, there's nothing to check.
+    return []
+
+  removed_segmentation_histograms = removed_histograms.intersection(
+      segmentation_histograms)
+
+  if removed_segmentation_histograms:
+    return [
+        output_api.PresubmitError(
+            'The following histograms are used by segmentation platform and '
+            'should not be removed without a migration plan. Please reach out '
+            'to chrome-segmentation-platform@google.com for questions.',
+            items=sorted(list(removed_segmentation_histograms)))
+    ]
+
+  return []

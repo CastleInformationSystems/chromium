@@ -10,7 +10,6 @@
 #import "base/apple/foundation_util.h"
 #import "base/auto_reset.h"
 #import "base/check_op.h"
-#import "base/containers/contains.h"
 #import "base/containers/enum_set.h"
 #import "base/containers/fixed_flat_map.h"
 #import "base/i18n/message_formatter.h"
@@ -28,8 +27,8 @@
 #import "components/sync/service/local_data_description.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_user_settings.h"
+#import "ios/chrome/browser/authentication/history_sync/model/history_sync_utils.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/central_account_view.h"
-#import "ios/chrome/browser/authentication/ui_bundled/history_sync/history_sync_utils.h"
 #import "ios/chrome/browser/net/model/crurl.h"
 #import "ios/chrome/browser/policy/ui_bundled/management_util.h"
 #import "ios/chrome/browser/settings/model/sync/utils/account_error_ui_info.h"
@@ -37,11 +36,12 @@
 #import "ios/chrome/browser/settings/model/sync/utils/sync_util.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/settings_image_detail_text_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/sync_switch_item.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/features.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/manage_sync_settings_command_handler.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/manage_sync_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/manage_sync_settings_consumer.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/sync_error_settings_command_handler.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
+#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/list_model/list_model.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
@@ -53,8 +53,9 @@
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_item.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
+#import "ios/chrome/browser/signin/model/authentication_service_observer_bridge.h"
+#import "ios/chrome/browser/signin/model/avatar/avatar_provider.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service_observer_bridge.h"
 #import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/sync/model/enterprise_utils.h"
 #import "ios/chrome/browser/sync/model/sync_observer_bridge.h"
@@ -78,15 +79,16 @@ static const syncer::UserSelectableType kAccountSwitchItems[] = {
     syncer::UserSelectableType::kAutofill,
     syncer::UserSelectableType::kPasswords,
     syncer::UserSelectableType::kPayments,
-    syncer::UserSelectableType::kPreferences};
+    syncer::UserSelectableType::kPreferences,
+    syncer::UserSelectableType::kThemes};
 
 constexpr CGFloat kErrorSymbolPointSize = 22.;
 constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
 
 }  // namespace
 
-@interface ManageSyncSettingsMediator () <IdentityManagerObserverBridgeDelegate,
-                                          ChromeAccountManagerServiceObserver>
+@interface ManageSyncSettingsMediator () <AuthenticationServiceObserving,
+                                          IdentityManagerObserverBridgeDelegate>
 
 // Model item for each data types.
 @property(nonatomic, strong) NSArray<TableViewItem*>* syncSwitchItems;
@@ -117,13 +119,13 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   // Observer for `IdentityManager`.
   std::unique_ptr<signin::IdentityManagerObserverBridge>
       _identityManagerObserver;
+  // Observer for `AuthenticationService`.
+  std::unique_ptr<AuthenticationServiceObserverBridge>
+      _authServiceObserverBridge;
   // Authentication service.
   raw_ptr<AuthenticationService> _authenticationService;
   // Account manager service to retrieve Chrome identities.
   raw_ptr<ChromeAccountManagerService> _chromeAccountManagerService;
-  // Chrome account manager service observer bridge.
-  std::unique_ptr<ChromeAccountManagerServiceObserverBridge>
-      _accountManagerServiceObserver;
   // The pref service.
   raw_ptr<PrefService> _prefService;
   // Signed-in identity. Note: may be nil while signing out.
@@ -140,17 +142,18 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   if (self) {
     DCHECK(syncService);
     CHECK(authenticationService);
+    CHECK(authenticationService->SigninEnabled(), base::NotFatalUntil::M144);
     _syncService = syncService;
     _syncObserver = std::make_unique<SyncObserverBridge>(self, syncService);
     _identityManager = identityManager;
     _identityManagerObserver =
         std::make_unique<signin::IdentityManagerObserverBridge>(identityManager,
                                                                 self);
+    _authServiceObserverBridge =
+        std::make_unique<AuthenticationServiceObserverBridge>(
+            authenticationService, self);
     _authenticationService = authenticationService;
     _chromeAccountManagerService = accountManagerService;
-    _accountManagerServiceObserver =
-        std::make_unique<ChromeAccountManagerServiceObserverBridge>(
-            self, _chromeAccountManagerService);
     _signedInIdentity = _authenticationService->GetPrimaryIdentity(
         signin::ConsentLevel::kSignin);
     _prefService = prefService;
@@ -164,14 +167,21 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   return self;
 }
 
+- (void)dealloc {
+  CHECK(!_authenticationService, base::NotFatalUntil::M152);
+}
+
 - (void)disconnect {
   _syncObserver.reset();
   _syncService = nullptr;
+  _consumer = nullptr;
   _identityManager = nullptr;
   _identityManagerObserver.reset();
+  _authServiceObserverBridge.reset();
   _authenticationService = nullptr;
+  self.commandHandler = nullptr;
+  self.syncErrorHandler = nullptr;
   _chromeAccountManagerService = nullptr;
-  _accountManagerServiceObserver.reset();
   _prefService = nullptr;
   _signedInIdentity = nil;
   [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -216,7 +226,12 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   [model setFooter:footerItem
       forSectionWithIdentifier:SyncDataTypeSectionIdentifier];
   NSMutableArray* syncSwitchItems = [[NSMutableArray alloc] init];
+  syncer::UserSelectableTypeSet registeredTypes =
+      _syncService->GetUserSettings()->GetRegisteredSelectableTypes();
   for (syncer::UserSelectableType dataType : kAccountSwitchItems) {
+    if (!registeredTypes.Has(dataType)) {
+      continue;
+    }
     TableViewItem* switchItem = [self tableViewItemWithDataType:dataType];
     [syncSwitchItems addObject:switchItem];
     [model addItem:switchItem
@@ -238,13 +253,16 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   if (!self.accountStateSignedIn) {
     return;
   }
-      [self.consumer
-          updatePrimaryAccountWithAvatarImage:
-              _chromeAccountManagerService->GetIdentityAvatarWithIdentity(
-                  _signedInIdentity, IdentityAvatarSize::Large)
-                                         name:_signedInIdentity.userFullName
-                                        email:_signedInIdentity.userEmail
-                              managementState:self.managementState];
+  UIImage* avatarImage =
+      GetApplicationContext()->GetIdentityAvatarProvider()->GetIdentityAvatar(
+          _signedInIdentity, IdentityAvatarSize::Large);
+  NSString* managementDescription =
+      GetManagementDescription([self managementState]);
+  [self.consumer
+      updatePrimaryAccountWithAvatarImage:avatarImage
+                                     name:_signedInIdentity.userFullName
+                                    email:_signedInIdentity.userEmail
+                    managementDescription:managementDescription];
 }
 
 // Updates all the sync data type items, and notify the consumer if
@@ -338,52 +356,33 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   [model addItem:self.encryptionItem
       toSectionWithIdentifier:AdvancedSettingsSectionIdentifier];
 
-  if (IsLinkedServicesSettingIosEnabled()) {
-    // PersonalizeGoogleServicesItemType.
-    TableViewImageItem* personalizeGoogleServicesItem =
-        [[TableViewImageItem alloc]
-            initWithType:PersonalizeGoogleServicesItemType];
-    if (self.isEEAAccount) {
-      personalizeGoogleServicesItem.title = GetNSString(
-          IDS_IOS_MANAGE_SYNC_PERSONALIZE_GOOGLE_SERVICES_TITLE_EEA);
-      personalizeGoogleServicesItem.accessoryView = [[UIImageView alloc]
-          initWithImage:DefaultAccessorySymbolConfigurationWithRegularWeight(
-                            kChevronForwardSymbol)];
-    } else {
-      personalizeGoogleServicesItem.title =
-          GetNSString(IDS_IOS_MANAGE_SYNC_PERSONALIZE_GOOGLE_SERVICES_TITLE);
-      personalizeGoogleServicesItem.accessoryView = [[UIImageView alloc]
-          initWithImage:DefaultAccessorySymbolConfigurationWithRegularWeight(
-                            kExternalLinkSymbol)];
-    }
-    personalizeGoogleServicesItem.accessoryView.tintColor =
-        [UIColor colorNamed:kTextQuaternaryColor];
-    personalizeGoogleServicesItem.detailText = GetNSString(
-        IDS_IOS_MANAGE_SYNC_PERSONALIZE_GOOGLE_SERVICES_DESCRIPTION);
-    personalizeGoogleServicesItem.accessibilityIdentifier =
-        kPersonalizeGoogleServicesIdentifier;
-    personalizeGoogleServicesItem.accessibilityTraits |=
-        UIAccessibilityTraitButton;
-    [model addItem:personalizeGoogleServicesItem
-        toSectionWithIdentifier:AdvancedSettingsSectionIdentifier];
+  // PersonalizeGoogleServicesItemType.
+  TableViewImageItem* personalizeGoogleServicesItem =
+      [[TableViewImageItem alloc]
+          initWithType:PersonalizeGoogleServicesItemType];
+  if (self.isEEAAccount) {
+    personalizeGoogleServicesItem.title =
+        GetNSString(IDS_IOS_MANAGE_SYNC_PERSONALIZE_GOOGLE_SERVICES_TITLE_EEA);
+    personalizeGoogleServicesItem.accessoryView = [[UIImageView alloc]
+        initWithImage:DefaultAccessorySymbolConfigurationWithRegularWeight(
+                          kChevronForwardSymbol)];
   } else {
-    // GoogleActivityControlsItemType.
-    TableViewImageItem* googleActivityControlsItem = [[TableViewImageItem alloc]
-        initWithType:GoogleActivityControlsItemType];
-    googleActivityControlsItem.accessoryView = [[UIImageView alloc]
+    personalizeGoogleServicesItem.title =
+        GetNSString(IDS_IOS_MANAGE_SYNC_PERSONALIZE_GOOGLE_SERVICES_TITLE);
+    personalizeGoogleServicesItem.accessoryView = [[UIImageView alloc]
         initWithImage:DefaultAccessorySymbolConfigurationWithRegularWeight(
                           kExternalLinkSymbol)];
-    googleActivityControlsItem.accessoryView.tintColor =
-        [UIColor colorNamed:kTextQuaternaryColor];
-    googleActivityControlsItem.title =
-        GetNSString(IDS_IOS_MANAGE_SYNC_GOOGLE_ACTIVITY_CONTROLS_TITLE);
-    googleActivityControlsItem.detailText =
-        GetNSString(IDS_IOS_MANAGE_SYNC_GOOGLE_ACTIVITY_CONTROLS_DESCRIPTION);
-    googleActivityControlsItem.accessibilityTraits |=
-        UIAccessibilityTraitButton;
-    [model addItem:googleActivityControlsItem
-        toSectionWithIdentifier:AdvancedSettingsSectionIdentifier];
   }
+  personalizeGoogleServicesItem.accessoryView.tintColor =
+      [UIColor colorNamed:kTextQuaternaryColor];
+  personalizeGoogleServicesItem.detailText =
+      GetNSString(IDS_IOS_MANAGE_SYNC_PERSONALIZE_GOOGLE_SERVICES_DESCRIPTION);
+  personalizeGoogleServicesItem.accessibilityIdentifier =
+      kPersonalizeGoogleServicesIdentifier;
+  personalizeGoogleServicesItem.accessibilityTraits |=
+      UIAccessibilityTraitButton;
+  [model addItem:personalizeGoogleServicesItem
+      toSectionWithIdentifier:AdvancedSettingsSectionIdentifier];
 
   // AdvancedSettingsSectionIdentifier.
   TableViewImageItem* dataFromChromeSyncItem =
@@ -461,7 +460,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   }
   // There should be a sign-out section. Load it if it's not there yet.
   if (!hasSignOutSection) {
-    [self loadSignOutAndManageAccountsSection];
+    [self loadManageAccountsSection];
     [self loadSwitchAccountAndSignOutSection];
     NSUInteger sectionIndex =
         [model sectionForSectionIdentifier:ManageAndSignOutSectionIdentifier];
@@ -470,15 +469,15 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   }
 }
 
-- (void)loadSignOutAndManageAccountsSection {
+- (void)loadManageAccountsSection {
   if (!self.accountStateSignedIn) {
     return;
   }
 
-  // Creates the manage accounts and sign-out section.
+  // Creates the manage accounts section.
   TableViewModel* model = self.consumer.tableViewModel;
   // The AdvancedSettingsSectionIdentifier does not exist when sync is disabled
-  // by administrator for a signed-in not syncing account.
+  // by administrator for a signed-in account.
   NSInteger previousSection =
       [model hasSectionForSectionIdentifier:AdvancedSettingsSectionIdentifier]
           ? [model
@@ -488,53 +487,36 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   [model insertSectionWithIdentifier:ManageAndSignOutSectionIdentifier
                              atIndex:previousSection + 1];
 
-  // Creates items in the manage accounts and sign-out section.
+  // Creates items in the manage accounts section.
   // Manage Google Account item.
   TableViewTextItem* item =
       [[TableViewTextItem alloc] initWithType:ManageGoogleAccountItemType];
   item.text =
       GetNSString(IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_MANAGE_GOOGLE_ACCOUNT_ITEM);
   item.textColor = [UIColor colorNamed:kBlueColor];
+  item.accessibilityTraits |= UIAccessibilityTraitButton;
   [model addItem:item
       toSectionWithIdentifier:ManageAndSignOutSectionIdentifier];
 
-  if (base::FeatureList::IsEnabled(kIOSManageAccountStorage)) {
-    // Manage account storage item.
-    item = [[TableViewTextItem alloc] initWithType:ManageAccountStorageType];
-    item.text =
-        GetNSString(IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_MANAGE_STORAGE_ITEM);
-    item.textColor = [UIColor colorNamed:kBlueColor];
-    [model addItem:item
-        toSectionWithIdentifier:ManageAndSignOutSectionIdentifier];
-  }
+  // Manage account storage item.
+  item = [[TableViewTextItem alloc] initWithType:ManageAccountStorageType];
+  item.text = GetNSString(IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_MANAGE_STORAGE_ITEM);
+  item.textColor = [UIColor colorNamed:kBlueColor];
+  item.accessibilityTraits |= UIAccessibilityTraitButton;
+  [model addItem:item
+      toSectionWithIdentifier:ManageAndSignOutSectionIdentifier];
 
   // Manage accounts on this device item.
   item = [[TableViewTextItem alloc] initWithType:ManageAccountsItemType];
   item.text = GetNSString(IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_MANAGE_ACCOUNTS_ITEM);
   item.textColor = [UIColor colorNamed:kBlueColor];
+  item.accessibilityTraits |= UIAccessibilityTraitButton;
   [model addItem:item
       toSectionWithIdentifier:ManageAndSignOutSectionIdentifier];
-
-  // If kSeparateProfilesForManagedAccounts is disabled, the signout button
-  // exists in the ManageAndSignOutSection.
-  if (!AreSeparateProfilesForManagedAccountsEnabled()) {
-    // Sign out item.
-    item = [[TableViewTextItem alloc] initWithType:SignOutItemType];
-    item.text = GetNSString(IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_SIGN_OUT_ITEM);
-    item.textColor = [UIColor colorNamed:kBlueColor];
-    [model addItem:item
-        toSectionWithIdentifier:ManageAndSignOutSectionIdentifier];
-
-    if (self.forcedSigninEnabled) {
-      [model setFooter:[self createForcedSigninFooterItem]
-          forSectionWithIdentifier:ManageAndSignOutSectionIdentifier];
-    }
-  }
 }
 
 - (void)loadSwitchAccountAndSignOutSection {
-  if (!self.accountStateSignedIn ||
-      !AreSeparateProfilesForManagedAccountsEnabled()) {
+  if (!self.accountStateSignedIn) {
     return;
   }
 
@@ -545,9 +527,6 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   [model insertSectionWithIdentifier:SwitchAccountAndSignOutSectionIdentifier
                              atIndex:previousSection + 1];
 
-  // If kSeparateProfilesForManagedAccounts is enabled, the signout button
-  // exists in its own section along with the switch profile item.
-
   // Creates items in the switch account and sign-out section.
   // Switch Account item.
   TableViewTextItem* item =
@@ -555,6 +534,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   item.text = l10n_util::GetNSString(
       IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_SWITCH_ACCOUNT_ITEM);
   item.textColor = [UIColor colorNamed:kBlueColor];
+  item.accessibilityTraits |= UIAccessibilityTraitButton;
   [model addItem:item
       toSectionWithIdentifier:SwitchAccountAndSignOutSectionIdentifier];
 
@@ -562,6 +542,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   item = [[TableViewTextItem alloc] initWithType:SignOutItemType];
   item.text = GetNSString(IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_SIGN_OUT_ITEM);
   item.textColor = [UIColor colorNamed:kBlueColor];
+  item.accessibilityTraits |= UIAccessibilityTraitButton;
   [model addItem:item
       toSectionWithIdentifier:SwitchAccountAndSignOutSectionIdentifier];
   if (self.forcedSigninEnabled) {
@@ -620,6 +601,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
 - (SettingsImageDetailTextItem*)batchUploadRecommendationItem {
   SettingsImageDetailTextItem* item = [[SettingsImageDetailTextItem alloc]
       initWithType:BatchUploadRecommendationItemType];
+  item.selectionStyle = UITableViewCellSelectionStyleNone;
   item.detailText = [self itemsToUploadRecommendationString];
   item.image = CustomSymbolWithPointSize(kCloudAndArrowUpSymbol,
                                          kBatchUploadSymbolPointSize);
@@ -647,8 +629,11 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
 
   // Types that are disabled by policy will be ignored.
   syncer::DataTypeSet requestedTypes;
+  syncer::UserSelectableTypeSet registeredTypes =
+      _syncService->GetUserSettings()->GetRegisteredSelectableTypes();
   for (syncer::UserSelectableType userSelectableType : kAccountSwitchItems) {
-    if (![self isManagedSyncSettingsDataType:userSelectableType]) {
+    if (registeredTypes.Has(userSelectableType) &&
+        ![self isManagedSyncSettingsDataType:userSelectableType]) {
       requestedTypes.Put(
           syncer::UserSelectableTypeToCanonicalDataType(userSelectableType));
     }
@@ -754,17 +739,6 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
 
 #pragma mark - Private
 
-- (void)handleIdentityUpdated:(id<SystemIdentity>)identity {
-  if ([_signedInIdentity isEqual:identity]) {
-    [self updatePrimaryAccountDetails];
-    [self updateSyncItemsNotifyConsumer:YES];
-    [self updateSyncErrorsSection:YES];
-    [self updateBatchUploadSectionWithNotifyConsumer:YES firstLoad:NO];
-    [self updateEncryptionItem:YES];
-    [self fetchLocalDataDescriptionsForBatchUploadWithFirstLoad:NO];
-  }
-}
-
 // Creates a SyncSwitchItem or TableViewInfoButtonItem instance if the item is
 // managed.
 - (TableViewItem*)tableViewItemWithDataType:
@@ -785,9 +759,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
       break;
     case syncer::UserSelectableType::kPasswords:
       itemType = PasswordsDataTypeItemType;
-      textStringID = IOSPasskeysM2Enabled()
-                         ? IDS_SYNC_DATATYPE_PASSWORDS_AND_PASSKEYS
-                         : IDS_SYNC_DATATYPE_PASSWORDS;
+      textStringID = IDS_SYNC_DATATYPE_PASSWORDS_AND_PASSKEYS;
       accessibilityIdentifier = kSyncPasswordsIdentifier;
       break;
     case syncer::UserSelectableType::kTabs:
@@ -802,7 +774,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
       break;
     case syncer::UserSelectableType::kPayments:
       itemType = PaymentsDataTypeItemType;
-      textStringID = IDS_SYNC_DATATYPE_PAYMENTS;
+      textStringID = IDS_SYNC_DATATYPE_PAYMENTS_AND_INFO;
       accessibilityIdentifier = kSyncPaymentsIdentifier;
       break;
     case syncer::UserSelectableType::kPreferences:
@@ -816,10 +788,13 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
       accessibilityIdentifier = kSyncReadingListIdentifier;
       break;
     case syncer::UserSelectableType::kThemes:
+      itemType = ThemesDataTypeItemType;
+      textStringID = IDS_IOS_SYNC_DATATYPE_IOS_THEME;
+      accessibilityIdentifier = kSyncThemesIdentifier;
+      break;
     case syncer::UserSelectableType::kExtensions:
     case syncer::UserSelectableType::kApps:
     case syncer::UserSelectableType::kSavedTabGroups:
-    case syncer::UserSelectableType::kSharedTabGroupData:
     case syncer::UserSelectableType::kProductComparison:
     case syncer::UserSelectableType::kCookies:
       NOTREACHED();
@@ -844,14 +819,22 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
     SyncSwitchItem* switchItem = [[SyncSwitchItem alloc] initWithType:itemType];
     switchItem.text = GetNSString(textStringID);
     switchItem.dataType = static_cast<NSInteger>(dataType);
+    switchItem.target = self;
+    switchItem.selector = @selector(itemSwitchToggled:);
+    switchItem.tag = itemType;
+    switchItem.accessibilityTraits = UIAccessibilityTraitToggleButton;
     switchItem.accessibilityIdentifier = accessibilityIdentifier;
     return switchItem;
   } else {
     TableViewInfoButtonItem* button =
         [[TableViewInfoButtonItem alloc] initWithType:itemType];
     button.text = GetNSString(textStringID);
+    button.textColor = [UIColor colorNamed:kTextSecondaryColor];
     button.statusText = GetNSString(IDS_IOS_SETTING_OFF);
     button.accessibilityIdentifier = accessibilityIdentifier;
+    button.accessibilityTraits = UIAccessibilityTraitButton;
+    button.target = self;
+    button.selector = @selector(itemButtonTapped:);
     return button;
   }
 }
@@ -859,6 +842,102 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
 // Updates the consumer when the content size is updated.
 - (void)preferredContentSizeChanged:(NSNotification*)notification {
   [self updatePrimaryAccountDetails];
+}
+
+// Called when the user taps on the button of an info cell.
+- (void)itemButtonTapped:(UIButton*)button {
+  [self.consumer showManagedUIInfoForButton:button];
+}
+
+// Called when the user toggle the switch of a switch cell.
+- (void)itemSwitchToggled:(UISwitch*)sender {
+  TableViewItem* item;
+  for (TableViewItem* dataItem in self.syncSwitchItems) {
+    if (dataItem.type == sender.tag) {
+      item = dataItem;
+      break;
+    }
+  }
+  BOOL value = sender.on;
+  SyncSwitchItem* syncSwitchItem = base::apple::ObjCCast<SyncSwitchItem>(item);
+  syncSwitchItem.on = value;
+  if (value &&
+      static_cast<syncer::UserSelectableType>(syncSwitchItem.dataType) ==
+          syncer::UserSelectableType::kAutofill &&
+      _syncService->GetUserSettings()->IsUsingExplicitPassphrase()) {
+    [self.commandHandler showAdressesNotEncryptedDialog];
+    return;
+  }
+
+  // The notifications should be ignored to get smooth switch animations.
+  // Notifications are sent by SyncObserverModelBridge while changing
+  // settings.
+  base::AutoReset<BOOL> autoReset(&_ignoreSyncStateChanges, YES);
+  SyncSettingsItemType itemType = static_cast<SyncSettingsItemType>(item.type);
+  switch (itemType) {
+    case HistoryDataTypeItemType: {
+      DCHECK(syncSwitchItem);
+      // Update History Sync decline prefs.
+      value ? history_sync::ResetDeclinePrefs(_prefService)
+            : history_sync::RecordDeclinePrefs(_prefService);
+      // Don't try to toggle the managed item.
+      if (![self isManagedSyncSettingsDataType:syncer::UserSelectableType::
+                                                   kHistory]) {
+        _syncService->GetUserSettings()->SetSelectedType(
+            syncer::UserSelectableType::kHistory, value);
+      }
+      // The kTabs toggle does not exist. Instead it's
+      // controlled by the history toggle.
+      if (![self isManagedSyncSettingsDataType:syncer::UserSelectableType::
+                                                   kTabs]) {
+        _syncService->GetUserSettings()->SetSelectedType(
+            syncer::UserSelectableType::kTabs, value);
+      }
+      break;
+    }
+    case PaymentsDataTypeItemType:
+    case AutofillDataTypeItemType:
+    case BookmarksDataTypeItemType:
+    case OpenTabsDataTypeItemType:
+    case PasswordsDataTypeItemType:
+    case ReadingListDataTypeItemType:
+    case SettingsDataTypeItemType:
+    case ThemesDataTypeItemType: {
+      // Don't try to toggle if item is managed.
+      DCHECK(syncSwitchItem);
+      syncer::UserSelectableType dataType =
+          static_cast<syncer::UserSelectableType>(syncSwitchItem.dataType);
+      if ([self isManagedSyncSettingsDataType:dataType]) {
+        break;
+      }
+
+      _syncService->GetUserSettings()->SetSelectedType(dataType, value);
+      break;
+    }
+    case ManageGoogleAccountItemType:
+    case ManageAccountsItemType:
+    case SwitchAccountItemType:
+    case SignOutItemType:
+    case EncryptionItemType:
+    case DataFromChromeSync:
+    case PersonalizeGoogleServicesItemType:
+    case PrimaryAccountReauthErrorItemType:
+    case ShowPassphraseDialogErrorItemType:
+    case SyncNeedsTrustedVaultKeyErrorItemType:
+    case SyncTrustedVaultRecoverabilityDegradedErrorItemType:
+    case SyncDisabledByAdministratorErrorItemType:
+    case BookmarksLimitExceededErrorItemType:
+    case SignOutItemFooterType:
+    case TypesListHeaderOrFooterType:
+    case AccountErrorMessageItemType:
+    case BatchUploadButtonItemType:
+    case BatchUploadRecommendationItemType:
+    case ManageAccountStorageType:
+      NOTREACHED();
+  }
+  [self updateSyncItemsNotifyConsumer:YES];
+  // Switching toggles might affect the batch upload recommendation.
+  [self fetchLocalDataDescriptionsForBatchUploadWithFirstLoad:NO];
 }
 
 #pragma mark - Properties
@@ -875,16 +954,13 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   return !self.disabledBecauseOfSyncError;
 }
 
-// Only requires Sync-the-feature to not be disabled because of a sync error and
-// to not need a trusted vault key.
 - (BOOL)shouldEncryptionItemBeEnabled {
+  // Note, that it is not enough to check whether UserActionableError is
+  // kNeedsTrustedVaultKeyForPasswords or kNeedsTrustedVaultKeyForEverything
+  // because sync might currently attempt to silently fetch the trusted vault
+  // keys.
   return !self.disabledBecauseOfSyncError &&
-         _syncService->GetUserActionableError() !=
-             syncer::SyncService::UserActionableError::
-                 kNeedsTrustedVaultKeyForPasswords &&
-         _syncService->GetUserActionableError() !=
-             syncer::SyncService::UserActionableError::
-                 kNeedsTrustedVaultKeyForEverything &&
+         !_syncService->GetUserSettings()->IsTrustedVaultKeyRequired() &&
          _syncService->GetUserSettings()->IsCustomPassphraseAllowed();
 }
 
@@ -904,6 +980,14 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   return YES;
 }
 
+#pragma mark - AuthenticationServiceObserving
+
+- (void)onServiceStatusChanged {
+  if (!_authenticationService->SigninEnabled()) {
+    [self.commandHandler closeManageSyncSettings];
+  }
+}
+
 #pragma mark - ManageSyncSettingsTableViewControllerModelDelegate
 
 - (void)manageSyncSettingsTableViewControllerLoadModel:
@@ -919,7 +1003,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   [self loadBatchUploadSection];
   [self loadSyncDataTypeSection];
   [self loadAdvancedSettingsSection];
-  [self loadSignOutAndManageAccountsSection];
+  [self loadManageAccountsSection];
   [self loadSwitchAccountAndSignOutSection];
   [self fetchLocalDataDescriptionsForBatchUploadWithFirstLoad:YES];
   // Loading the header asks the consumer to reload the data, so it should be
@@ -930,8 +1014,13 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
 #pragma mark - SyncObserverModelBridge
 
 - (void)onSyncStateChanged {
-  if (_ignoreSyncStateChanges) {
+  if (_ignoreSyncStateChanges || self.signOutFlowInProgress ||
+      _identityManager->IsBatchOfPrimaryAccountChangesInProgress()) {
     // The UI should not updated so the switch animations can run smoothly.
+    return;
+  }
+  if (!_syncService->GetDisableReasons().empty()) {
+    [self.commandHandler closeManageSyncSettings];
     return;
   }
   [self updateSyncErrorsSection:YES];
@@ -945,132 +1034,34 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
 #pragma mark - IdentityManagerObserverBridgeDelegate
 
 - (void)onExtendedAccountInfoUpdated:(const AccountInfo&)info {
-  if (!IsUseAccountListFromIdentityManagerEnabled()) {
-    // Listening to `identityUpdated` instead.
-    return;
-  }
   id<SystemIdentity> identity =
       _chromeAccountManagerService->GetIdentityOnDeviceWithGaiaID(info.gaia);
-  [self handleIdentityUpdated:identity];
-}
-
-- (void)onPrimaryAccountChanged:
-    (const signin::PrimaryAccountChangeEvent&)event {
-  switch (event.GetEventTypeFor(signin::ConsentLevel::kSignin)) {
-    case signin::PrimaryAccountChangeEvent::Type::kSet:
-      _signedInIdentity = _authenticationService->GetPrimaryIdentity(
-          signin::ConsentLevel::kSignin);
-      [self updatePrimaryAccountDetails];
-      break;
-    case signin::PrimaryAccountChangeEvent::Type::kCleared:
-      // Temporary state, we can ignore this event, until the UI is signed out.
-    case signin::PrimaryAccountChangeEvent::Type::kNone:
-      break;
+  if ([_signedInIdentity isEqual:identity]) {
+    [self updatePrimaryAccountDetails];
+    [self updateSyncItemsNotifyConsumer:YES];
+    [self updateSyncErrorsSection:YES];
+    [self updateBatchUploadSectionWithNotifyConsumer:YES firstLoad:NO];
+    [self updateEncryptionItem:YES];
+    [self fetchLocalDataDescriptionsForBatchUploadWithFirstLoad:NO];
   }
 }
 
-#pragma mark - ChromeAccountManagerServiceObserver
-
-- (void)identityUpdated:(id<SystemIdentity>)identity {
-  if (IsUseAccountListFromIdentityManagerEnabled()) {
-    // Listening to `onExtendedAccountInfoUpdated` instead.
+- (void)onEndBatchOfPrimaryAccountChanges {
+  if (!_authenticationService->HasPrimaryIdentity(
+          signin::ConsentLevel::kSignin)) {
     return;
   }
-  [self handleIdentityUpdated:identity];
-}
-
-- (void)onChromeAccountManagerServiceShutdown:
-    (ChromeAccountManagerService*)accountManagerService {
-  // TODO(crbug.com/40284086): Remove `[self disconnect]`.
-  [self disconnect];
+  id<SystemIdentity> signedInIdentity =
+      _authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+  if ([signedInIdentity isEqual:_signedInIdentity]) {
+    // Identity is the same, nothing to do.
+    return;
+  }
+  _signedInIdentity = signedInIdentity;
+  [self updatePrimaryAccountDetails];
 }
 
 #pragma mark - ManageSyncSettingsServiceDelegate
-
-- (void)toggleSwitchItem:(TableViewItem*)item withValue:(BOOL)value {
-  {
-    SyncSwitchItem* syncSwitchItem =
-        base::apple::ObjCCast<SyncSwitchItem>(item);
-    syncSwitchItem.on = value;
-    if (value &&
-        static_cast<syncer::UserSelectableType>(syncSwitchItem.dataType) ==
-            syncer::UserSelectableType::kAutofill &&
-        _syncService->GetUserSettings()->IsUsingExplicitPassphrase()) {
-      [self.commandHandler showAdressesNotEncryptedDialog];
-      return;
-    }
-
-    // The notifications should be ignored to get smooth switch animations.
-    // Notifications are sent by SyncObserverModelBridge while changing
-    // settings.
-    base::AutoReset<BOOL> autoReset(&_ignoreSyncStateChanges, YES);
-    SyncSettingsItemType itemType =
-        static_cast<SyncSettingsItemType>(item.type);
-    switch (itemType) {
-      case HistoryDataTypeItemType: {
-        DCHECK(syncSwitchItem);
-        // Update History Sync decline prefs.
-        value ? history_sync::ResetDeclinePrefs(_prefService)
-              : history_sync::RecordDeclinePrefs(_prefService);
-        // Don't try to toggle the managed item.
-        if (![self isManagedSyncSettingsDataType:syncer::UserSelectableType::
-                                                     kHistory]) {
-          _syncService->GetUserSettings()->SetSelectedType(
-              syncer::UserSelectableType::kHistory, value);
-        }
-        // The kTabs toggle does not exist. Instead it's
-        // controlled by the history toggle.
-        if (![self isManagedSyncSettingsDataType:syncer::UserSelectableType::
-                                                     kTabs]) {
-          _syncService->GetUserSettings()->SetSelectedType(
-              syncer::UserSelectableType::kTabs, value);
-        }
-        break;
-      }
-      case PaymentsDataTypeItemType:
-      case AutofillDataTypeItemType:
-      case BookmarksDataTypeItemType:
-      case OpenTabsDataTypeItemType:
-      case PasswordsDataTypeItemType:
-      case ReadingListDataTypeItemType:
-      case SettingsDataTypeItemType: {
-        // Don't try to toggle if item is managed.
-        DCHECK(syncSwitchItem);
-        syncer::UserSelectableType dataType =
-            static_cast<syncer::UserSelectableType>(syncSwitchItem.dataType);
-        if ([self isManagedSyncSettingsDataType:dataType]) {
-          break;
-        }
-
-        _syncService->GetUserSettings()->SetSelectedType(dataType, value);
-        break;
-      }
-      case ManageGoogleAccountItemType:
-      case ManageAccountsItemType:
-      case SwitchAccountItemType:
-      case SignOutItemType:
-      case EncryptionItemType:
-      case GoogleActivityControlsItemType:
-      case DataFromChromeSync:
-      case PersonalizeGoogleServicesItemType:
-      case PrimaryAccountReauthErrorItemType:
-      case ShowPassphraseDialogErrorItemType:
-      case SyncNeedsTrustedVaultKeyErrorItemType:
-      case SyncTrustedVaultRecoverabilityDegradedErrorItemType:
-      case SyncDisabledByAdministratorErrorItemType:
-      case SignOutItemFooterType:
-      case TypesListHeaderOrFooterType:
-      case AccountErrorMessageItemType:
-      case BatchUploadButtonItemType:
-      case BatchUploadRecommendationItemType:
-      case ManageAccountStorageType:
-        NOTREACHED();
-    }
-  }
-  [self updateSyncItemsNotifyConsumer:YES];
-  // Switching toggles might affect the batch upload recommendation.
-  [self fetchLocalDataDescriptionsForBatchUploadWithFirstLoad:NO];
-}
 
 - (void)didSelectItem:(TableViewItem*)item cellRect:(CGRect)cellRect {
   SyncSettingsItemType itemType = static_cast<SyncSettingsItemType>(item.type);
@@ -1088,9 +1079,6 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
       [self.syncErrorHandler openPassphraseDialogWithModalPresentation:NO];
       break;
     }
-    case GoogleActivityControlsItemType:
-      [self.commandHandler openWebAppActivityDialog];
-      break;
     case DataFromChromeSync:
       [self.commandHandler openDataFromChromeSyncWebPage];
       break;
@@ -1120,6 +1108,9 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
     case SyncTrustedVaultRecoverabilityDegradedErrorItemType:
       [self.syncErrorHandler openTrustedVaultReauthForDegradedRecoverability];
       break;
+    case BookmarksLimitExceededErrorItemType:
+      [self.syncErrorHandler openBookmarksLimitExceededHelp];
+      break;
     case SignOutItemType:
       [self.commandHandler signOutFromTargetRect:cellRect];
       break;
@@ -1130,7 +1121,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
       [self.commandHandler showAccountsPage];
       break;
     case SwitchAccountItemType:
-      // TODO(crbug.com/336719357): Open the account menu.
+      [self.commandHandler openAccountMenu];
       break;
     case BatchUploadButtonItemType:
       [self.commandHandler openBulkUpload];
@@ -1151,6 +1142,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
     case TypesListHeaderOrFooterType:
     case AccountErrorMessageItemType:
     case BatchUploadRecommendationItemType:
+    case ThemesDataTypeItemType:
       // Nothing to do.
       break;
   }
@@ -1163,6 +1155,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   SettingsImageDetailTextItem* syncErrorItem =
       [[SettingsImageDetailTextItem alloc]
           initWithType:AccountErrorMessageItemType];
+  syncErrorItem.selectionStyle = UITableViewCellSelectionStyleNone;
   syncErrorItem.detailText = l10n_util::GetNSString(messageID);
   syncErrorItem.image =
       DefaultSymbolWithPointSize(kErrorCircleFillSymbol, kErrorSymbolPointSize);
@@ -1172,14 +1165,15 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
 }
 
 // Creates an error action button item to handle the indicated sync error type
-// for signed in not syncing users.
+// for signed in users.
 - (TableViewItem*)createSyncErrorButtonItemWithItemType:(NSInteger)itemType
                                           buttonLabelID:(int)buttonLabelID
                                               messageID:(int)messageID {
   CHECK((itemType == PrimaryAccountReauthErrorItemType) ||
         (itemType == ShowPassphraseDialogErrorItemType) ||
         (itemType == SyncNeedsTrustedVaultKeyErrorItemType) ||
-        (itemType == SyncTrustedVaultRecoverabilityDegradedErrorItemType))
+        (itemType == SyncTrustedVaultRecoverabilityDegradedErrorItemType) ||
+        (itemType == BookmarksLimitExceededErrorItemType))
       << "itemType: " << itemType;
   CHECK(self.accountStateSignedIn);
   TableViewTextItem* item = [[TableViewTextItem alloc] initWithType:itemType];
@@ -1261,8 +1255,7 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   if (type.value() == SyncDisabledByAdministratorErrorItemType) {
     self.syncErrorItem = [self createSyncDisabledByAdministratorErrorItem];
   } else {
-    // For signed in not syncing users, the sync error item will be displayed as
-    // a button.
+    // For signed in users, the sync error item will be displayed as a button.
     self.syncErrorItem =
         [self createSyncErrorButtonItemWithItemType:type.value()
                                       buttonLabelID:GetAccountErrorUIInfo(
@@ -1278,8 +1271,8 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
     if (type.value() != SyncDisabledByAdministratorErrorItemType) {
       [model insertSectionWithIdentifier:SyncErrorsSectionIdentifier
                                  atIndex:syncErrorSectionIndex];
-      // For signed in not syncing users, the sync error item will be preceded
-      // by a descriptive message item.
+      // For signed in users, the sync error item will be preceded by a
+      // descriptive message item.
       [model addItem:[self createSyncErrorMessageItem:GetAccountErrorUIInfo(
                                                           _syncService)
                                                           .messageID]
@@ -1320,7 +1313,11 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
     case syncer::SyncService::UserActionableError::
         kTrustedVaultRecoverabilityDegradedForEverything:
       return SyncTrustedVaultRecoverabilityDegradedErrorItemType;
+    case syncer::SyncService::UserActionableError::kBookmarksLimitExceeded:
+      return BookmarksLimitExceededErrorItemType;
     case syncer::SyncService::UserActionableError::kNone:
+    // UI not implemented for this case.
+    case syncer::SyncService::UserActionableError::kNeedsClientUpgrade:
       return std::nullopt;
   }
   NOTREACHED();
@@ -1361,6 +1358,5 @@ constexpr CGFloat kBatchUploadSymbolPointSize = 22.;
   return _syncService->HasDisableReason(
       syncer::SyncService::DISABLE_REASON_ENTERPRISE_POLICY);
 }
-
 
 @end

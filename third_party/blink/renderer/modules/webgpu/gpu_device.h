@@ -100,15 +100,15 @@ class GPUDevice final : public EventTarget,
 
   void Trace(Visitor* visitor) const override;
 
-  // gpu_device.idl
+  // gpu_device.idl {{{
   GPUAdapter* adapter() const;
   GPUSupportedFeatures* features() const;
   GPUSupportedLimits* limits() const { return limits_.Get(); }
   GPUAdapterInfo* adapterInfo() const;
   ScriptPromise<GPUDeviceLostInfo> lost(ScriptState* script_state);
+  // }}} End of WebIDL binding implementation.
 
   GPUQueue* queue();
-  bool destroyed() const;
 
   void destroy(v8::Isolate* isolate);
 
@@ -164,6 +164,8 @@ class GPUDevice final : public EventTarget,
   const AtomicString& InterfaceName() const override;
   ExecutionContext* GetExecutionContext() const override;
 
+  bool IsDestroyed() const;
+  std::string GetFormattedLabel() const;
   void InjectError(wgpu::ErrorType type, const char* message);
   void AddConsoleWarning(const String& message);
   void AddConsoleWarning(const char* message);
@@ -173,12 +175,13 @@ class GPUDevice final : public EventTarget,
   void TrackTextureWithMailbox(GPUTexture* texture);
   void UntrackTextureWithMailbox(GPUTexture* texture);
 
+  void TrackBufferWithMailbox(GPUBuffer* buffer);
+  void UntrackBufferWithMailbox(GPUBuffer* buffer);
+
   bool ValidateTextureFormatUsage(V8GPUTextureFormat format,
                                   ExceptionState& exception_state);
   bool ValidateBlendFactor(V8GPUBlendFactor blend_factor,
                            ExceptionState& exception_state);
-
-  std::string formattedLabel() const;
 
   // Store the buffer in a weak hash set so we can unmap it when the
   // device is destroyed.
@@ -200,10 +203,22 @@ class GPUDevice final : public EventTarget,
   void DissociateMailboxes();
   void UnmapAllMappableBuffers(v8::Isolate* isolate);
 
-  void OnUncapturedError(const wgpu::Device& device,
+  // Both the uncaptured error callbacks and the logging callbacks run
+  // spontaneously (unlike other callbacks that run via ProcessEvents). When
+  // running on the main thread, they can run inline as usual, but when running
+  // off the main thread, i.e. on the IO thread, the StringView needs to be
+  // copied at the callsite, then proxied over to the main thread to actually
+  // run the callbacks. The complexity of the function signatures is a result of
+  // the restrictions when using blink's callbacks which implicitly wraps
+  // sequence checking. Further explanation of the callbacks are included at the
+  // implementation sites.
+  void OnUncapturedError(const wgpu::Device&,
                          wgpu::ErrorType errorType,
                          wgpu::StringView message);
+  void OnUncapturedErrorImpl(wgpu::ErrorType errorType, const String& message);
   void OnLogging(wgpu::LoggingType loggingType, wgpu::StringView message);
+  void OnLoggingImpl(wgpu::LoggingType loggingType, const String& message);
+
   void OnDeviceLost(
       std::unique_ptr<
           WGPURepeatingCallback<wgpu::UncapturedErrorCallback<void>>>,
@@ -230,7 +245,7 @@ class GPUDevice final : public EventTarget,
       wgpu::ComputePipeline compute_pipeline,
       wgpu::StringView message);
 
-  void setLabelImpl(const String& value) override {
+  void SetLabelImpl(const String& value) override {
     std::string utf8_label = value.Utf8();
     GetHandle().SetLabel(utf8_label.c_str());
   }
@@ -249,6 +264,9 @@ class GPUDevice final : public EventTarget,
 
   // Textures with mailboxes that should be dissociated before device.destroy().
   HeapHashSet<WeakMember<GPUTexture>> textures_with_mailbox_;
+
+  // Buffers with mailboxes that should be dissociated before device.destroy().
+  HeapHashSet<WeakMember<GPUBuffer>> buffers_with_mailbox_;
 
   HeapHashSet<WeakMember<GPUBuffer>> mappable_buffers_;
 

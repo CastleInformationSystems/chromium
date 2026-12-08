@@ -1,12 +1,6 @@
 {
     "0": {
         "benchmarks": {
-            "speedometer": {
-                "abridged": false
-            },
-            "speedometer2": {
-                "abridged": false
-            },
             "speedometer3": {
                 "abridged": false
             },
@@ -17,7 +11,7 @@
                 "sections": [
                     {
                         "begin": 0,
-                        "end": 3
+                        "end": 37
                     },
                     {
                         "begin": 42,
@@ -37,17 +31,10 @@
                         "end": 1
                     },
                     {
-                        "begin": 3,
-                        "end": 18
-                    },
-                    {
-                        "begin": 42,
-                        "end": 43
+                        "begin": 37,
+                        "end": 72
                     }
                 ],
-                "abridged": false
-            },
-            "speedometer2": {
                 "abridged": false
             },
             "speedometer3": {
@@ -64,17 +51,18 @@
                         "end": 1
                     },
                     {
-                        "begin": 18,
-                        "end": 33
-                    },
-                    {
                         "begin": 42,
                         "end": 43
+                    },
+                    {
+                        "begin": 72,
+                        "end": 76
                     }
                 ],
                 "abridged": false
             },
-            "speedometer2": {
+            "system_health.memory_mobile": {
+                "end": 8,
                 "abridged": false
             },
             "speedometer3": {
@@ -84,6 +72,11 @@
     },
     "3": {
         "benchmarks": {
+            "system_health.memory_mobile": {
+                "begin": 8,
+                "end": 15,
+                "abridged": false
+            },
             "system_health.common_mobile": {
                 "sections": [
                     {
@@ -91,13 +84,10 @@
                         "end": 1
                     },
                     {
-                        "begin": 33,
-                        "end": 58
+                        "begin": 42,
+                        "end": 43
                     }
                 ],
-                "abridged": false
-            },
-            "speedometer2": {
                 "abridged": false
             },
             "speedometer3": {
@@ -107,122 +97,8 @@
     },
     "4": {
         "benchmarks": {
-            "system_health.common_mobile": {
-                "sections": [
-                    {
-                        "begin": 0,
-                        "end": 1
-                    },
-                    {
-                        "begin": 42,
-                        "end": 43
-                    },
-                    {
-                        "begin": 58,
-                        "end": 74
-                    }
-                ],
-                "abridged": false
-            },
-            "speedometer2": {
-                "abridged": false
-            },
-            "speedometer3": {
-                "abridged": false
-            }
-        }
-    },
-    "5": {
-        "benchmarks": {
-            "system_health.common_mobile": {
-                "sections": [
-                    {
-                        "begin": 0,
-                        "end": 1
-                    },
-                    {
-                        "begin": 42,
-                        "end": 43
-                    },
-                    {
-                        "begin": 74,
-                        "end": 76
-                    }
-                ],
-                "abridged": false
-            },
             "system_health.memory_mobile": {
-                "end": 9,
-                "abridged": false
-            },
-            "speedometer2": {
-                "abridged": false
-            },
-            "speedometer3": {
-                "abridged": false
-            }
-        }
-    },
-    "6": {
-        "benchmarks": {
-            "system_health.memory_mobile": {
-                "begin": 9,
-                "end": 12,
-                "abridged": false
-            },
-            "system_health.common_mobile": {
-                "sections": [
-                    {
-                        "begin": 0,
-                        "end": 1
-                    },
-                    {
-                        "begin": 42,
-                        "end": 43
-                    }
-                ],
-                "abridged": false
-            },
-            "speedometer2": {
-                "abridged": false
-            },
-            "speedometer3": {
-                "abridged": false
-            }
-        }
-    },
-    "7": {
-        "benchmarks": {
-            "system_health.memory_mobile": {
-                "begin": 12,
-                "end": 19,
-                "abridged": false
-            },
-            "system_health.common_mobile": {
-                "sections": [
-                    {
-                        "begin": 0,
-                        "end": 1
-                    },
-                    {
-                        "begin": 42,
-                        "end": 43
-                    }
-                ],
-                "abridged": false
-            },
-            "speedometer2": {
-                "abridged": false
-            },
-            "speedometer3": {
-                "abridged": false
-            }
-        }
-    },
-    "8": {
-        "benchmarks": {
-            "system_health.memory_mobile": {
-                "begin": 19,
+                "begin": 15,
                 "end": 23,
                 "abridged": false
             },
@@ -239,19 +115,16 @@
                 ],
                 "abridged": false
             },
-            "speedometer2": {
-                "abridged": false
-            },
             "speedometer3": {
                 "abridged": false
             }
         }
     },
-    "9": {
+    "5": {
         "benchmarks": {
             "system_health.memory_mobile": {
                 "begin": 23,
-                "end": 26,
+                "end": 29,
                 "abridged": false
             },
             "system_health.common_mobile": {
@@ -267,7 +140,104 @@
                 ],
                 "abridged": false
             },
-            "speedometer2": {
+            "speedometer3": {
+                "abridged": false
+            }
+        }
+    },
+    "6": {
+        "benchmarks": {
+            "system_health.memory_mobile": {
+                "begin": 29,
+                "end": 41,
+                "abridged": false
+            },
+            "system_health.common_mobile": {
+                "sections": [
+                    {
+                        "begin": 0,
+                        "end": 1
+                    },
+                    {
+                        "begin": 42,
+                        "end": 43
+                    }
+                ],
+                "abridged": false
+            },
+            "speedometer3": {
+                "abridged": false
+            }
+        }
+    },
+    "7": {
+        "benchmarks": {
+            "system_health.memory_mobile": {
+                "begin": 41,
+                "end": 53,
+                "abridged": false
+            },
+            "system_health.common_mobile": {
+                "sections": [
+                    {
+                        "begin": 0,
+                        "end": 1
+                    },
+                    {
+                        "begin": 42,
+                        "end": 43
+                    }
+                ],
+                "abridged": false
+            },
+            "speedometer3": {
+                "abridged": false
+            }
+        }
+    },
+    "8": {
+        "benchmarks": {
+            "system_health.memory_mobile": {
+                "begin": 53,
+                "end": 66,
+                "abridged": false
+            },
+            "system_health.common_mobile": {
+                "sections": [
+                    {
+                        "begin": 0,
+                        "end": 1
+                    },
+                    {
+                        "begin": 42,
+                        "end": 43
+                    }
+                ],
+                "abridged": false
+            },
+            "speedometer3": {
+                "abridged": false
+            }
+        }
+    },
+    "9": {
+        "benchmarks": {
+            "system_health.memory_mobile": {
+                "begin": 66,
+                "end": 74,
+                "abridged": false
+            },
+            "system_health.common_mobile": {
+                "sections": [
+                    {
+                        "begin": 0,
+                        "end": 1
+                    },
+                    {
+                        "begin": 42,
+                        "end": 43
+                    }
+                ],
                 "abridged": false
             },
             "speedometer3": {
@@ -278,73 +248,33 @@
     "10": {
         "benchmarks": {
             "system_health.memory_mobile": {
-                "begin": 26,
-                "end": 43,
-                "abridged": false
-            }
-        }
-    },
-    "11": {
-        "benchmarks": {
-            "system_health.memory_mobile": {
-                "begin": 43,
-                "end": 58,
-                "abridged": false
-            }
-        }
-    },
-    "12": {
-        "benchmarks": {
-            "system_health.memory_mobile": {
-                "begin": 58,
-                "end": 72,
-                "abridged": false
-            }
-        }
-    },
-    "13": {
-        "benchmarks": {
-            "system_health.memory_mobile": {
-                "begin": 72,
+                "begin": 74,
                 "abridged": false
             },
             "system_health.webview_startup": {
                 "abridged": false
             },
             "v8.browsing_mobile": {
-                "end": 11,
-                "abridged": false
-            }
-        }
-    },
-    "14": {
-        "benchmarks": {
-            "v8.browsing_mobile": {
-                "begin": 11,
                 "abridged": false
             }
         }
     },
     "extra_infos": {
-        "num_stories": 227,
-        "predicted_min_shard_time": 1211.0,
-        "predicted_min_shard_index": 13,
-        "predicted_max_shard_time": 1436.0,
-        "predicted_max_shard_index": 9,
-        "shard #0": 1314.0,
-        "shard #1": 1297.0,
-        "shard #2": 1296.0,
-        "shard #3": 1289.0,
-        "shard #4": 1271.0,
-        "shard #5": 1288.0,
-        "shard #6": 1349.0,
-        "shard #7": 1265.0,
-        "shard #8": 1253.0,
-        "shard #9": 1436.0,
-        "shard #10": 1317.0,
-        "shard #11": 1291.0,
-        "shard #12": 1378.0,
-        "shard #13": 1211.0,
-        "shard #14": 1260.0
+        "num_stories": 216,
+        "predicted_min_shard_time": 1405.0,
+        "predicted_min_shard_index": 10,
+        "predicted_max_shard_time": 1593.0,
+        "predicted_max_shard_index": 2,
+        "shard #0": 1496.0,
+        "shard #1": 1503.0,
+        "shard #2": 1593.0,
+        "shard #3": 1520.0,
+        "shard #4": 1559.0,
+        "shard #5": 1533.0,
+        "shard #6": 1439.0,
+        "shard #7": 1488.0,
+        "shard #8": 1538.0,
+        "shard #9": 1475.0,
+        "shard #10": 1405.0
     }
 }

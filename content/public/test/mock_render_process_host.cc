@@ -9,12 +9,11 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/lazy_instance.h"
 #include "base/location.h"
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/process/process_handle.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -48,7 +47,8 @@ StoragePartitionConfig GetOrCreateStoragePartitionConfig(
   if (site_instance) {
     SiteInstanceImpl* site_instance_impl =
         static_cast<SiteInstanceImpl*>(site_instance);
-    return site_instance_impl->GetSiteInfo().storage_partition_config();
+    return site_instance_impl->GetSecurityPrincipal()
+        .GetStoragePartitionConfig();
   }
   return StoragePartitionConfig::CreateDefault(browser_context);
 }
@@ -193,6 +193,10 @@ bool MockRenderProcessHost::GetIntersectsViewport() {
   return true;
 }
 
+bool MockRenderProcessHost::IsForTopChromeWebUI() const {
+  return is_for_top_chrome_web_ui_;
+}
+
 bool MockRenderProcessHost::IsForGuestsOnly() {
   return is_for_guests_only_;
 }
@@ -249,10 +253,13 @@ bool MockRenderProcessHost::ShutdownRequested() {
   return shutdown_requested_;
 }
 
-bool MockRenderProcessHost::FastShutdownIfPossible(size_t page_count,
-                                                   bool skip_unload_handlers,
-                                                   bool ignore_workers,
-                                                   bool ignore_keep_alive) {
+bool MockRenderProcessHost::FastShutdownIfPossible(
+    size_t page_count,
+    bool skip_unload_handlers,
+    bool ignore_workers,
+    bool ignore_keep_alive,
+    bool ignore_pending_reuse,
+    bool use_outermost_main_frame_check) {
   if (GetActiveViewCount() != page_count)
     return false;
   // We aren't actually going to do anything, but set |fast_shutdown_started_|
@@ -266,8 +273,6 @@ bool MockRenderProcessHost::FastShutdownStarted() {
 }
 
 const base::Process& MockRenderProcessHost::GetProcess() {
-  // Return the current-process handle for the IPC::GetPlatformFileForTransit
-  // function.
   if (process.IsValid())
     return process;
 
@@ -277,13 +282,6 @@ const base::Process& MockRenderProcessHost::GetProcess() {
 
 bool MockRenderProcessHost::IsReady() {
   return is_ready_;
-}
-
-bool MockRenderProcessHost::Send(IPC::Message* msg) {
-  // Save the message in the sink.
-  sink_.OnMessageReceived(*msg);
-  delete msg;
-  return true;
 }
 
 ChildProcessId MockRenderProcessHost::GetID() const {
@@ -324,6 +322,10 @@ void MockRenderProcessHost::Cleanup() {
     return;
   }
   delayed_cleanup_ = false;
+
+  if (pending_reuse_ref_count_ > 0) {
+    return;
+  }
 
   if (listeners_.IsEmpty() && !deletion_callback_called_ &&
       !pending_view_count_) {
@@ -378,6 +380,13 @@ void MockRenderProcessHost::ClearPriorityOverride() {}
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_ANDROID)
+void MockRenderProcessHost::GraduateSpareToNormalRendererPriority() {}
+
+bool MockRenderProcessHost::
+    ShouldThrottleNavigationForSpareRendererGraduation() {
+  return false;
+}
+
 ChildProcessImportance MockRenderProcessHost::GetEffectiveImportance() {
   NOTIMPLEMENTED();
   return ChildProcessImportance::NORMAL;
@@ -394,10 +403,6 @@ void MockRenderProcessHost::DumpProcessStack() {}
 
 void MockRenderProcessHost::SetSuddenTerminationAllowed(bool allowed) {}
 
-bool MockRenderProcessHost::SuddenTerminationAllowed() {
-  return true;
-}
-
 BrowserContext* MockRenderProcessHost::GetBrowserContext() {
   return browser_context_;
 }
@@ -410,10 +415,6 @@ bool MockRenderProcessHost::InSameStoragePartition(
 IPC::ChannelProxy* MockRenderProcessHost::GetChannel() {
   return nullptr;
 }
-
-#if BUILDFLAG(CONTENT_ENABLE_LEGACY_IPC)
-void MockRenderProcessHost::AddFilter(BrowserMessageFilter* filter) {}
-#endif
 
 base::TimeDelta MockRenderProcessHost::GetChildProcessIdleTime() {
   return base::Milliseconds(0);
@@ -434,6 +435,10 @@ MockRenderProcessHost::TakeMetricsAllocator() {
 const base::TimeTicks& MockRenderProcessHost::GetLastInitTime() {
   static base::TimeTicks dummy_time = base::TimeTicks::Now();
   return dummy_time;
+}
+
+base::TimeTicks MockRenderProcessHost::GetProcessLaunchedTime() const {
+  return process_launched_time_;
 }
 
 base::Process::Priority MockRenderProcessHost::GetPriority() const {
@@ -560,15 +565,15 @@ bool MockRenderProcessHost::HostHasNotBeenUsed() {
 }
 
 bool MockRenderProcessHost::IsSpare() const {
-  return base::Contains(SpareRenderProcessHostManagerImpl::Get().GetSpares(),
-                        this);
+  return std::ranges::contains(
+      SpareRenderProcessHostManagerImpl::Get().GetSpares(), this);
 }
 
 void MockRenderProcessHost::SetProcessLock(
     const IsolationContext& isolation_context,
     const ProcessLock& process_lock) {
   ChildProcessSecurityPolicyImpl::GetInstance()->LockProcess(
-      isolation_context, GetDeprecatedID(), !IsUnused(), process_lock);
+      isolation_context, GetID(), !IsUnused(), process_lock);
   if (process_lock.IsASiteOrOrigin())
     is_renderer_locked_to_site_ = true;
 }
@@ -579,7 +584,7 @@ ProcessLock MockRenderProcessHost::GetProcessLock() const {
 }
 
 bool MockRenderProcessHost::IsProcessLockedToSiteForTesting() {
-  return GetProcessLock().is_locked_to_site();
+  return GetProcessLock().IsLockedToSite();
 }
 
 void MockRenderProcessHost::BindCacheStorage(
@@ -647,13 +652,6 @@ MockRenderProcessHost::StartRtpDump(bool incoming,
   return base::NullCallback();
 }
 
-bool MockRenderProcessHost::OnMessageReceived(const IPC::Message& msg) {
-  IPC::Listener* listener = listeners_.Lookup(msg.routing_id());
-  if (listener)
-    return listener->OnMessageReceived(msg);
-  return false;
-}
-
 void MockRenderProcessHost::OnChannelConnected(int32_t peer_pid) {}
 
 void MockRenderProcessHost::OverrideBinderForTesting(
@@ -675,13 +673,7 @@ MockRenderProcessHostFactory::~MockRenderProcessHostFactory() = default;
 RenderProcessHost* MockRenderProcessHostFactory::CreateRenderProcessHost(
     BrowserContext* browser_context,
     SiteInstance* site_instance) {
-  const bool is_for_guests_only = site_instance && site_instance->IsGuest();
-  StoragePartitionConfig storage_partition_config =
-      GetOrCreateStoragePartitionConfig(browser_context, site_instance);
-  std::unique_ptr<MockRenderProcessHost> host =
-      std::make_unique<MockRenderProcessHost>(
-          browser_context, storage_partition_config, is_for_guests_only);
-  processes_.push_back(std::move(host));
+  processes_.push_back(BuildRenderProcessHost(browser_context, site_instance));
   return processes_.back().get();
 }
 
@@ -692,6 +684,31 @@ void MockRenderProcessHostFactory::Remove(MockRenderProcessHost* host) const {
       break;
     }
   }
+}
+
+std::unique_ptr<MockRenderProcessHost>
+MockRenderProcessHostFactory::BuildRenderProcessHost(
+    BrowserContext* browser_context,
+    SiteInstance* site_instance) {
+  const bool is_for_guests_only =
+      site_instance && site_instance->GetSecurityPrincipal().IsGuest();
+  StoragePartitionConfig storage_partition_config =
+      GetOrCreateStoragePartitionConfig(browser_context, site_instance);
+  return std::make_unique<MockRenderProcessHost>(
+      browser_context, storage_partition_config, is_for_guests_only);
+}
+
+base::ScopedClosureRunner MockRenderProcessHost::DelayProcessShutdown(
+    const base::TimeDelta& subframe_shutdown_timeout,
+    const base::TimeDelta& unload_handler_timeout,
+    const SiteInfo& site_info) {
+  return base::ScopedClosureRunner();
+}
+
+void MockRenderProcessHost::StopTrackingProcessForShutdownDelay() {}
+
+bool MockRenderProcessHost::IsOnlyHostingPrerenderedFramesOrEmpty() {
+  return false;
 }
 
 }  // namespace content

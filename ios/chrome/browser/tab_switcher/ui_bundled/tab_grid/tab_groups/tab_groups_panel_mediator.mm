@@ -19,18 +19,23 @@
 #import "components/data_sharing/public/data_sharing_service.h"
 #import "components/saved_tab_groups/public/saved_tab_group.h"
 #import "components/saved_tab_groups/public/string_utils.h"
+#import "components/saved_tab_groups/public/versioning_message_controller.h"
 #import "components/tab_groups/tab_group_color.h"
 #import "ios/chrome/browser/collaboration/model/features.h"
 #import "ios/chrome/browser/collaboration/model/messaging/messaging_backend_service_bridge.h"
 #import "ios/chrome/browser/data_sharing/model/data_sharing_service_observer_bridge.h"
 #import "ios/chrome/browser/saved_tab_groups/favicon/coordinator/tab_group_favicons_grid_configurator.h"
 #import "ios/chrome/browser/saved_tab_groups/model/ios_tab_group_sync_util.h"
-#import "ios/chrome/browser/share_kit/model/share_kit_face_pile_configuration.h"
+#import "ios/chrome/browser/saved_tab_groups/ui/tab_group_utils.h"
 #import "ios/chrome/browser/share_kit/model/share_kit_service.h"
 #import "ios/chrome/browser/share_kit/model/sharing_state.h"
 #import "ios/chrome/browser/shared/model/web_state_list/tab_group.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/tab_grid_commands.h"
+#import "ios/chrome/browser/shared/public/commands/tab_groups_commands.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/ui/util/color_palette/tab_group_color_palette.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/grid/grid_toolbars_mutator.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_groups/tab_group_sync_service_observer_bridge.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_groups/tab_groups_panel_cell.h"
@@ -55,13 +60,11 @@ using ScopedDataSharingSyncObservation =
 
 using collaboration::messaging::TabGroupMessageMetadata;
 using tab_groups::SharingState;
+using tab_groups::VersioningMessageController;
 using tab_groups::utils::GetLocalTabGroupInfo;
 using tab_groups::utils::LocalTabGroupInfo;
 
 namespace {
-
-// The preferred size in points for the avatar icons.
-constexpr CGFloat kFacePileAvatarSize = 24;
 
 using ScopedTabGroupSyncObservation =
     base::ScopedObservation<tab_groups::TabGroupSyncService,
@@ -70,8 +73,7 @@ using ScopedTabGroupSyncObservation =
 // Comparator for groups by creation date.
 bool CompareGroupByCreationDate(const tab_groups::SavedTabGroup& a,
                                 const tab_groups::SavedTabGroup& b) {
-  return a.creation_time_windows_epoch_micros() >
-         b.creation_time_windows_epoch_micros();
+  return a.creation_time() > b.creation_time();
 }
 
 // Converts deletion notifications from the messaging service into a
@@ -113,6 +115,9 @@ NSString* CreationText(base::Time creation_date) {
   raw_ptr<collaboration::messaging::MessagingBackendService> _messagingService;
   // The data sharing service for shared tab groups.
   raw_ptr<data_sharing::DataSharingService> _dataSharingService;
+  // The versioning message controller to know whether to show an out-of-date
+  // message.
+  raw_ptr<tab_groups::VersioningMessageController> _versioningMessageController;
   // The bridge between the service C++ observer and this Objective-C class.
   std::unique_ptr<TabGroupSyncServiceObserverBridge> _syncServiceObserver;
   std::unique_ptr<ScopedTabGroupSyncObservation> _scopedSyncServiceObservation;
@@ -157,6 +162,8 @@ NSString* CreationText(base::Time creation_date) {
   self = [super init];
   if (self) {
     _tabGroupSyncService = tabGroupSyncService;
+    _versioningMessageController =
+        _tabGroupSyncService->GetVersioningMessageController();
     _shareKitService = shareKitService;
     _collaborationService = collaborationService;
     _messagingService = messagingService;
@@ -211,22 +218,12 @@ NSString* CreationText(base::Time creation_date) {
     // the tab group sync service.
     CloseAllWebStatesInGroup(*tabGroupInfo.web_state_list,
                              tabGroupInfo.tab_group,
-                             WebStateList::CLOSE_USER_ACTION);
+                             WebStateList::ClosingReason::kUserAction);
   } else {
     // The group doesn't exist locally. Delete the group from the tab group
     // sync service.
     _tabGroupSyncService->RemoveGroup(syncID);
   }
-}
-
-- (void)deleteSharedTabGroup:(const base::Uuid&)syncID {
-  [self takeActionForActionType:TabGroupActionType::kDeleteSharedTabGroup
-                 sharedTabGroup:syncID];
-}
-
-- (void)leaveSharedTabGroup:(const base::Uuid&)syncID {
-  [self takeActionForActionType:TabGroupActionType::kLeaveSharedTabGroup
-                 sharedTabGroup:syncID];
 }
 
 - (void)disconnect {
@@ -245,6 +242,7 @@ NSString* CreationText(base::Time creation_date) {
   _shareKitService = nullptr;
   _collaborationService = nullptr;
   _dataSharingService = nullptr;
+  _versioningMessageController = nullptr;
   _regularWebStateList = nullptr;
   _faviconsGridConfigurator = nullptr;
 }
@@ -315,13 +313,24 @@ NSString* CreationText(base::Time creation_date) {
   NOTREACHED() << "Should not be called in Tab Groups.";
 }
 
+- (void)closeOtherTabsButtonTapped:(id)sender {
+  NOTREACHED() << "Should not be called in Tab Groups.";
+}
+
 - (void)doneButtonTapped:(id)sender {
   base::RecordAction(base::UserMetricsAction("MobileTabGridDone"));
   [self.tabGridHandler exitTabGrid];
 }
 
 - (void)newTabButtonTapped:(id)sender {
-  NOTREACHED() << "Should not be called in Tab Groups.";
+  CHECK(!IsChromeNextIaEnabled());
+  if (base::FeatureList::IsEnabled(kTabRecallNewTabGroupButton)) {
+    // Start the tab group creation.
+    [self.tabGroupsCommands showTabGroupCreationWithoutTabs];
+    base::RecordAction(base::UserMetricsAction("MobileTabGridCreateTabGroup"));
+  } else {
+    NOTREACHED() << "Should not be called in Tab Groups.";
+  }
 }
 
 - (void)selectAllButtonTapped:(id)sender {
@@ -348,6 +357,17 @@ NSString* CreationText(base::Time creation_date) {
   NOTREACHED() << "Should not be called in Tab Groups.";
 }
 
+- (void)pageActionMenuEntrypointTapped:(id)sender {
+  NOTREACHED() << "Should not be called in Tab Groups.";
+}
+- (void)createNewTabGroupButtonTapped:(id)sender {
+  NOTREACHED() << "Should not be called in Tab Groups.";
+}
+
+- (void)deleteBrowsingDataButtonTapped:(id)sender {
+  NOTREACHED() << "Should not be called in Tab Groups.";
+}
+
 #pragma mark TabGroupsPanelItemDataSource
 
 - (TabGroupsPanelItemData*)dataForItem:(TabGroupsPanelItem*)item {
@@ -367,9 +387,12 @@ NSString* CreationText(base::Time creation_date) {
     itemData.title = l10n_util::GetPluralNSStringF(
         IDS_IOS_TAB_GROUP_TABS_NUMBER, numberOfTabs);
   }
-  itemData.color = TabGroup::ColorForTabGroupColorId(group->color());
-  itemData.creationText =
-      CreationText(group->creation_time_windows_epoch_micros());
+  if (IsTabGroupColorOnSurfaceEnabled()) {
+    itemData.color = [TabGroupColorPalette commonColor:group->color()];
+  } else {
+    itemData.color = tab_groups::ColorForTabGroupColorId(group->color());
+  }
+  itemData.creationText = CreationText(group->creation_time());
   itemData.numberOfTabs = static_cast<NSUInteger>(numberOfTabs);
 
   return itemData;
@@ -380,7 +403,7 @@ NSString* CreationText(base::Time creation_date) {
                                                    cell.item.savedTabGroupID);
 }
 
-- (UIViewController*)facePileViewControllerForItem:(TabGroupsPanelItem*)item {
+- (id<FacePileProviding>)facePileProviderForItem:(TabGroupsPanelItem*)item {
   if (!_shareKitService || !_shareKitService->IsSupported() ||
       !_collaborationService || !_tabGroupSyncService) {
     return nil;
@@ -391,17 +414,9 @@ NSString* CreationText(base::Time creation_date) {
   if (!group.has_value() || !group->collaboration_id().has_value()) {
     return nil;
   }
-  NSString* savedCollabID =
-      base::SysUTF8ToNSString(group->collaboration_id()->value());
 
-  // Configure the face pile.
-  ShareKitFacePileConfiguration* config =
-      [[ShareKitFacePileConfiguration alloc] init];
-  config.collabID = savedCollabID;
-  config.showsEmptyState = NO;
-  config.avatarSize = kFacePileAvatarSize;
-
-  return _shareKitService->FacePile(config);
+  return [self.delegate
+      facePileProviderForGroupID:group->collaboration_id()->value()];
 }
 
 #pragma mark TabGroupsPanelMutator
@@ -425,11 +440,14 @@ NSString* CreationText(base::Time creation_date) {
   if (!group) {
     return;
   }
+
   [self.delegate tabGroupsPanelMediator:self
-      showLeaveSharedGroupConfirmationWithSyncID:item.savedTabGroupID
-                                      groupTitle:base::SysUTF16ToNSString(
-                                                     group->title())
-                                      sourceView:sourceView];
+      startLeaveOrDeleteSharedGroupWithSyncID:item.savedTabGroupID
+                                   groupTitle:base::SysUTF16ToNSString(
+                                                  group->title())
+                                    forAction:TabGroupActionType::
+                                                  kLeaveSharedTabGroup
+                                   sourceView:sourceView];
 }
 
 - (void)deleteSharedTabGroupsPanelItem:(TabGroupsPanelItem*)item
@@ -439,11 +457,25 @@ NSString* CreationText(base::Time creation_date) {
   if (!group) {
     return;
   }
+
   [self.delegate tabGroupsPanelMediator:self
-      showDeleteSharedGroupConfirmationWithSyncID:item.savedTabGroupID
-                                       groupTitle:base::SysUTF16ToNSString(
-                                                      group->title())
-                                       sourceView:sourceView];
+      startLeaveOrDeleteSharedGroupWithSyncID:item.savedTabGroupID
+                                   groupTitle:base::SysUTF16ToNSString(
+                                                  group->title())
+                                    forAction:TabGroupActionType::
+                                                  kDeleteSharedTabGroup
+                                   sourceView:sourceView];
+}
+
+- (void)updateAppWithOutOfDateMessageItem:(TabGroupsPanelItem*)item {
+  [_sceneHandler showAppStorePage];
+}
+
+- (void)deleteOutOfDateMessageItem:(TabGroupsPanelItem*)item {
+  _versioningMessageController->OnMessageUiDismissed(
+      VersioningMessageController::MessageType::
+          VERSION_OUT_OF_DATE_PERSISTENT_MESSAGE);
+  [self populateItemsFromServices];
 }
 
 - (void)deleteNotificationItem:(TabGroupsPanelItem*)item {
@@ -536,22 +568,45 @@ NSString* CreationText(base::Time creation_date) {
   // Done button is enabled if there is at least one Regular tab.
   toolbarsConfiguration.doneButton =
       _regularWebStateList && !_regularWebStateList->empty();
+
+  if (base::FeatureList::IsEnabled(kTabRecallNewTabGroupButton)) {
+    toolbarsConfiguration.newTabButton = YES;
+  }
+
   [self.toolbarsMutator setToolbarConfiguration:toolbarsConfiguration];
 }
 
-// Reads the TabGroupSyncService data, prepares it, and feeds it to the
-// consumer.
+// Reads the services data, prepares it, and feeds it to the consumer.
 - (void)populateItemsFromServices {
-  if (_tabGroupSyncServiceInitialized) {
-    std::vector<collaboration::messaging::PersistentMessage> messages;
-    if (_messagingService && _messagingService->IsInitialized()) {
-      messages = _messagingService->GetMessages(
-          collaboration::messaging::PersistentNotificationType::TOMBSTONED);
-    }
-    NSArray<TabGroupsPanelItem*>* tabGroupItems = [self createTabGroupItems];
-    [_consumer populateNotificationItem:CreateNotificationItem(messages)
-                          tabGroupItems:tabGroupItems];
+  if (!_tabGroupSyncServiceInitialized) {
+    return;
   }
+
+  // The potential out-of-date message.
+  TabGroupsPanelItem* outOfDateMessageItem;
+  if (_versioningMessageController &&
+      _versioningMessageController->ShouldShowMessageUi(
+          VersioningMessageController::MessageType::
+              VERSION_OUT_OF_DATE_PERSISTENT_MESSAGE)) {
+    outOfDateMessageItem =
+        [[TabGroupsPanelItem alloc] initWithOutOfDateMessage];
+  }
+
+  // The potential notification about closed groups.
+  TabGroupsPanelItem* notificationItem;
+  if (_messagingService && _messagingService->IsInitialized()) {
+    std::vector<collaboration::messaging::PersistentMessage> messages =
+        _messagingService->GetMessages(
+            collaboration::messaging::PersistentNotificationType::TOMBSTONED);
+    notificationItem = CreateNotificationItem(messages);
+  }
+
+  // The groups.
+  NSArray<TabGroupsPanelItem*>* tabGroupItems = [self createTabGroupItems];
+
+  [_consumer populateOutOfDateMessageItem:outOfDateMessageItem
+                         notificationItem:notificationItem
+                            tabGroupItems:tabGroupItems];
 }
 
 // Tells the consumer to reconfigure the group that matches the given `groupId`.
@@ -560,8 +615,8 @@ NSString* CreationText(base::Time creation_date) {
     return;
   }
 
-  tab_groups::CollaborationId collaborationId =
-      tab_groups::CollaborationId(groupId.value());
+  syncer::CollaborationId collaborationId =
+      syncer::CollaborationId(groupId.value());
   std::vector<tab_groups::SavedTabGroup> groups =
       _tabGroupSyncService->GetAllGroups();
 
@@ -589,6 +644,9 @@ NSString* CreationText(base::Time creation_date) {
 
 // Returns an array of `TabGroupsPanelItem`.
 - (NSArray<TabGroupsPanelItem*>*)createTabGroupItems {
+  if (!_tabGroupSyncServiceInitialized) {
+    return @[];
+  }
   std::vector<tab_groups::SavedTabGroup> groups =
       _tabGroupSyncService->GetAllGroups();
   // Sort groups by creation date.
@@ -620,51 +678,6 @@ NSString* CreationText(base::Time creation_date) {
   return userRole == data_sharing::MemberRole::kOwner
              ? SharingState::kSharedAndOwned
              : SharingState::kShared;
-}
-
-// Takes the corresponded action to `actionType` for the shared `groupSyncID`.
-// TabGroupActionType must be kLeaveSharedTabGroup or kDeleteSharedTabGroup.
-- (void)takeActionForActionType:(TabGroupActionType)actionType
-                 sharedTabGroup:(const base::Uuid&)groupSyncID {
-  std::optional<tab_groups::SavedTabGroup> group =
-      _tabGroupSyncService->GetGroup(groupSyncID);
-  if (!group || !group.has_value() || !group->collaboration_id().has_value()) {
-    return;
-  }
-
-  const tab_groups::CollaborationId collabId =
-      group->collaboration_id().value();
-  const data_sharing::GroupId groupId = data_sharing::GroupId(collabId.value());
-
-  __weak TabGroupsPanelMediator* weakSelf = self;
-  auto callback = base::BindOnce(^(bool success) {
-    [weakSelf handleTakeActionForActionTypeOutcome:success];
-  });
-
-  // TODO(crbug.com/393073658): Block the screen.
-
-  // Asynchronously call on the server.
-  switch (actionType) {
-    case TabGroupActionType::kLeaveSharedTabGroup:
-      _collaborationService->LeaveGroup(groupId, std::move(callback));
-      break;
-    case TabGroupActionType::kDeleteSharedTabGroup:
-      _collaborationService->DeleteGroup(groupId, std::move(callback));
-      break;
-    case TabGroupActionType::kUngroupTabGroup:
-    case TabGroupActionType::kDeleteTabGroup:
-    case TabGroupActionType::kLeaveOrKeepSharedTabGroup:
-    case TabGroupActionType::kDeleteOrKeepSharedTabGroup:
-      NOTREACHED();
-  }
-}
-
-// Called when `takeActionForActionType:forSharedTabGroup:` server's call
-// returned.
-- (void)handleTakeActionForActionTypeOutcome:(BOOL)success {
-  // TODO(crbug.com/393073658):
-  // - Unblock the screen.
-  // - Show an error if needed.
 }
 
 @end

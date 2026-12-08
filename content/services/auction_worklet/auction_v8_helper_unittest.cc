@@ -31,6 +31,7 @@
 #include "url/gurl.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-forward.h"
+#include "v8/include/v8-initialization.h"
 #include "v8/include/v8-wasm.h"
 
 using testing::ElementsAre;
@@ -84,6 +85,7 @@ class DebugConnector : public auction_worklet::mojom::BidderWorklet {
       base::Time auction_start_time,
       const std::optional<blink::AdSize>& requested_ad_size,
       uint16_t multi_bid_limit,
+      uint64_t group_by_origin_id,
       uint64_t trace_id,
       mojo::PendingAssociatedRemote<mojom::GenerateBidClient>
           generate_bid_client,
@@ -107,8 +109,7 @@ class DebugConnector : public auction_worklet::mojom::BidderWorklet {
       const std::optional<std::string>&
           direct_from_seller_auction_signals_header_ad_slot,
       const std::string& seller_signals_json,
-      mojom::KAnonymityBidMode kanon_mode,
-      bool bid_is_kanon,
+      mojom::KAnonymityStatus kanon_status,
       const GURL& browser_signal_render_url,
       double browser_signal_bid,
       const std::optional<blink::AdCurrency>& browser_signal_bid_currency,
@@ -542,6 +543,43 @@ TEST_F(AuctionV8HelperTest, NoTime) {
   EXPECT_THAT(error_msgs[0], HasSubstr("Date"));
 }
 
+// Make sure the when CreateContext() is used, there's no access to the time,
+// which mitigates Specter-style attacks.
+TEST_F(AuctionV8HelperTest, NoTemporal) {
+  // Force on Temporal support in V8 to avoid false negative test result.
+  v8::V8::SetFlagsFromString("--harmony_temporal");
+  v8::Local<v8::Context> context = helper_->CreateContext();
+  v8::Context::Scope context_scope(context);
+
+  // Make sure Date() is not accessible.
+  v8::Local<v8::UnboundScript> script;
+  std::optional<std::string> compile_error;
+  ASSERT_TRUE(helper_
+                  ->Compile("function foo() { return Temporal.Now.instant();}",
+                            GURL("https://foo.test/"),
+                            /*debug_id=*/nullptr, /*cached_data=*/nullptr,
+                            compile_error)
+                  .ToLocal(&script));
+  EXPECT_FALSE(compile_error.has_value());
+  std::vector<std::string> error_msgs;
+  v8::MaybeLocal<v8::Value> maybe_result;
+  ASSERT_EQ(helper_->RunScript(context, script,
+                               /*debug_id=*/nullptr,
+                               /*script_timeout=*/nullptr, error_msgs),
+            AuctionV8Helper::Result::kSuccess);
+  ASSERT_EQ(helper_->CallFunction(context, /*debug_id=*/nullptr,
+                                  helper_->FormatScriptName(script), "foo",
+                                  base::span<v8::Local<v8::Value>>(),
+                                  /*script_timeout=*/nullptr, maybe_result,
+                                  error_msgs),
+            AuctionV8Helper::Result::kFailure);
+  EXPECT_TRUE(maybe_result.IsEmpty());
+  ASSERT_EQ(1u, error_msgs.size());
+  EXPECT_THAT(error_msgs[0], StartsWith("https://foo.test/:1"));
+  EXPECT_THAT(error_msgs[0], HasSubstr("ReferenceError"));
+  EXPECT_THAT(error_msgs[0], HasSubstr("Temporal"));
+}
+
 // A script that doesn't compile.
 TEST_F(AuctionV8HelperTest, CompileError) {
   v8::Local<v8::UnboundScript> script;
@@ -698,20 +736,20 @@ TEST_F(AuctionV8HelperTest, ConsoleLog) {
         message.value.GetDict().FindStringByDottedPath("params.type");
     ASSERT_TRUE(type);
     EXPECT_EQ("debug", *type);
-    const base::Value::List* args =
+    const base::ListValue* args =
         message.value.GetDict().FindListByDottedPath("params.args");
     ASSERT_TRUE(args);
     ASSERT_EQ(1u, args->size());
-    const base::Value::Dict* args_dict = (*args)[0].GetIfDict();
+    const base::DictValue* args_dict = (*args)[0].GetIfDict();
     ASSERT_TRUE(args_dict);
     EXPECT_EQ("string", *args_dict->FindString("type"));
     EXPECT_EQ("debug is there", *args_dict->FindString("value"));
-    const base::Value::List* stack_trace =
+    const base::ListValue* stack_trace =
         message.value.GetDict().FindListByDottedPath(
             "params.stackTrace.callFrames");
     ASSERT_TRUE(stack_trace);
     ASSERT_EQ(1u, stack_trace->size());
-    const base::Value::Dict* trace_dict = (*stack_trace)[0].GetIfDict();
+    const base::DictValue* trace_dict = (*stack_trace)[0].GetIfDict();
     ASSERT_TRUE(trace_dict);
     EXPECT_EQ("", *trace_dict->FindString("functionName"));
     EXPECT_EQ("https://foo.test/", *trace_dict->FindString("url"));
@@ -725,7 +763,7 @@ TEST_F(AuctionV8HelperTest, ConsoleLog) {
         message.value.GetDict().FindStringByDottedPath("params.type");
     ASSERT_TRUE(type);
     EXPECT_EQ("log", *type);
-    const base::Value::List* args =
+    const base::ListValue* args =
         message.value.GetDict().FindListByDottedPath("params.args");
     ASSERT_TRUE(args);
     ASSERT_EQ(5u, args->size());
@@ -740,12 +778,12 @@ TEST_F(AuctionV8HelperTest, ConsoleLog) {
     EXPECT_EQ("boolean", *(*args)[4].GetDict().FindString("type"));
     EXPECT_EQ(true, (*args)[4].GetDict().FindBool("value"));
 
-    const base::Value::List* stack_trace =
+    const base::ListValue* stack_trace =
         message.value.GetDict().FindListByDottedPath(
             "params.stackTrace.callFrames");
     ASSERT_TRUE(stack_trace);
     ASSERT_EQ(1u, stack_trace->size());
-    const base::Value::Dict* stack_trace_dict = (*stack_trace)[0].GetIfDict();
+    const base::DictValue* stack_trace_dict = (*stack_trace)[0].GetIfDict();
     ASSERT_TRUE(stack_trace_dict);
     EXPECT_EQ("foo", *stack_trace_dict->FindString("functionName"));
     EXPECT_EQ("https://foo.test/", *stack_trace_dict->FindString("url"));
@@ -759,20 +797,20 @@ TEST_F(AuctionV8HelperTest, ConsoleLog) {
         message.value.GetDict().FindStringByDottedPath("params.type");
     ASSERT_TRUE(type);
     EXPECT_EQ("table", *type);
-    const base::Value::List* args =
+    const base::ListValue* args =
         message.value.GetDict().FindListByDottedPath("params.args");
     ASSERT_TRUE(args);
     ASSERT_EQ(1u, args->size());
-    const base::Value::Dict* args_dict = (*args)[0].GetIfDict();
+    const base::DictValue* args_dict = (*args)[0].GetIfDict();
     ASSERT_TRUE(args_dict);
     EXPECT_EQ("string", *args_dict->FindString("type"));
     EXPECT_EQ("even table!", *args_dict->FindString("value"));
-    const base::Value::List* stack_trace =
+    const base::ListValue* stack_trace =
         message.value.GetDict().FindListByDottedPath(
             "params.stackTrace.callFrames");
     ASSERT_TRUE(stack_trace);
     ASSERT_EQ(1u, stack_trace->size());
-    const base::Value::Dict* stack_trace_dict = (*stack_trace)[0].GetIfDict();
+    const base::DictValue* stack_trace_dict = (*stack_trace)[0].GetIfDict();
     ASSERT_TRUE(stack_trace_dict);
     EXPECT_EQ("foo", *stack_trace_dict->FindString("functionName"));
     EXPECT_EQ("https://foo.test/", *stack_trace_dict->FindString("url"));
@@ -1054,7 +1092,7 @@ TEST_F(AuctionV8HelperTest, DevToolsDebuggerBasics) {
     TestDevToolsAgentClient::Event breakpoint_hit =
         debug_client.WaitForMethodNotification("Debugger.paused");
 
-    const base::Value::List* hit_breakpoints =
+    const base::ListValue* hit_breakpoints =
         breakpoint_hit.value.GetDict().FindListByDottedPath(
             "params.hitBreakpoints");
     ASSERT_TRUE(hit_breakpoints);
@@ -1175,7 +1213,7 @@ TEST_F(AuctionV8HelperTest, DevToolsAgentDebuggerInstrumentationBreakpoint) {
         ASSERT_TRUE(reason);
         EXPECT_EQ("ambiguous", *reason);
 
-        const base::Value::List* reasons =
+        const base::ListValue* reasons =
             breakpoint_hit.value.GetDict().FindListByDottedPath(
                 "params.data.reasons");
         ASSERT_TRUE(reasons);

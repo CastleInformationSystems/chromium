@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chrome/browser/optimization_guide/optimization_guide_internals_ui.h"
 
 #include <cstdint>
@@ -22,10 +17,10 @@
 #include "chrome/browser/profiles/profile.h"
 #include "components/grit/optimization_guide_internals_resources.h"
 #include "components/grit/optimization_guide_internals_resources_map.h"
+#include "components/optimization_guide/core/delivery/prediction_manager.h"
 #include "components/optimization_guide/core/model_execution/feature_keys.h"
 #include "components/optimization_guide/core/model_quality/model_quality_util.h"
 #include "components/optimization_guide/core/optimization_guide_prefs.h"
-#include "components/optimization_guide/core/prediction_manager.h"
 #include "components/optimization_guide/optimization_guide_internals/webui/optimization_guide_internals.mojom.h"
 #include "components/optimization_guide/optimization_guide_internals/webui/optimization_guide_internals_page_handler_impl.h"
 #include "components/optimization_guide/proto/model_execution.pb.h"
@@ -104,7 +99,6 @@ void OptimizationGuideInternalsUI::RequestLoggedModelQualityClientIds(
 
   // Get the client ids for the compose and tab organization feature for the
   // past 28 days to show on chrome://optimization-guide-internals.
-  // TODO(b/308642692): Add other features client id as requested.
   std::vector<optimization_guide_internals::mojom::LoggedClientIdsPtr>
       logged_client_ids;
   // Initialize time outside to have it change when generating the client ids
@@ -137,6 +131,28 @@ void OptimizationGuideInternalsUI::RequestLoggedModelQualityClientIds(
   }
 
   std::move(callback).Run(std::move(logged_client_ids));
+}
+
+void OptimizationGuideInternalsUI::RequestMqlsLogs(
+    RequestMqlsLogsCallback callback) {
+  Profile* profile = Profile::FromWebUI(web_ui());
+  auto* service = OptimizationGuideKeyedServiceFactory::GetForProfile(profile);
+  if (!service) {
+    std::move(callback).Run({});
+    return;
+  }
+
+  optimization_guide::ModelQualityLogsUploaderService*
+      model_quality_logs_uploader_service =
+          service->GetModelQualityLogsUploaderService();
+  if (!model_quality_logs_uploader_service) {
+    std::move(callback).Run({});
+    return;
+  }
+
+  std::vector<optimization_guide_internals::mojom::MqlsLogPtr> mqls_logs =
+      model_quality_logs_uploader_service->GetMqlsLogsForWebUI();
+  std::move(callback).Run(std::move(mqls_logs));
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(OptimizationGuideInternalsUI)

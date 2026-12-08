@@ -10,10 +10,11 @@
 
 #include "base/containers/map_util.h"
 #include "base/debug/alias.h"
-#include "base/lazy_instance.h"
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/no_destructor.h"
 #include "base/strings/span_printf.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -31,8 +32,8 @@ namespace {
 // The prefix "e::" is used so that the crash can be quickly located.
 //
 // This is provided in feature_util because for some reason features are prone
-// to mysterious crashes in named map lookups. For example see crbug.com/365192
-// and crbug.com/461915.
+// to mysterious crashes in named map lookups. For example see
+// crbug.com/40361738 and crbug.com/40407279.
 #define CRASH_WITH_MINIDUMP(message)                                  \
   {                                                                   \
     std::string message_copy(message);                                \
@@ -72,15 +73,17 @@ class FeatureProviderStatic {
   std::map<std::string, std::unique_ptr<FeatureProvider>> feature_providers_;
 };
 
-base::LazyInstance<FeatureProviderStatic>::Leaky g_feature_provider_static =
-    LAZY_INSTANCE_INITIALIZER;
+const FeatureProviderStatic& GetFeatureProviderStatic() {
+  static base::NoDestructor<FeatureProviderStatic> instance;
+  return *instance;
+}
 
 const Feature* GetFeatureFromProviderByName(const std::string& provider_name,
                                             const std::string& feature_name) {
   const Feature* feature =
       FeatureProvider::GetByName(provider_name)->GetFeature(feature_name);
   // We should always refer to existing features, but we can't CHECK here
-  // due to flaky JSONReader fails, see: crbug.com/176381, crbug.com/602936
+  // due to flaky JSONReader fails, see: crbug.com/40302033, crbug.com/41248827
   DCHECK(feature) << "Feature \"" << feature_name << "\" not found in "
                   << "FeatureProvider \"" << provider_name << "\"";
   return feature;
@@ -93,7 +96,7 @@ FeatureProvider::~FeatureProvider() = default;
 
 // static
 const FeatureProvider* FeatureProvider::GetByName(const std::string& name) {
-  return g_feature_provider_static.Get().GetFeatures(name);
+  return GetFeatureProviderStatic().GetFeatures(name);
 }
 
 // static

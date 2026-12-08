@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <string_view>
+#include <variant>
 
+#include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
+#include "base/strings/strcat.h"
 #include "base/time/tick_clock.h"
 #include "base/types/optional_util.h"
 #include "net/base/features.h"
@@ -23,9 +25,11 @@
 #include "net/dns/host_resolver_cache.h"
 #include "net/dns/host_resolver_internal_result.h"
 #include "net/dns/public/util.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 
 namespace net {
+
+// When enabled, query HTTPS RR first.
+BASE_FEATURE(kPrioritizeHttpsResourceRecord, base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
@@ -40,24 +44,24 @@ DnsResponse CreateFakeEmptyResponse(std::string_view hostname,
       DnsQueryTypeToQtype(query_type));
 }
 
-base::Value::Dict NetLogDnsTaskExtractionFailureParams(
+base::DictValue NetLogDnsTaskExtractionFailureParams(
     DnsResponseResultExtractor::ExtractionError extraction_error,
     DnsQueryType dns_query_type) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("extraction_error", base::strict_cast<int>(extraction_error));
   dict.Set("dns_query_type", kDnsQueryTypes.at(dns_query_type));
   return dict;
 }
 
 // Creates NetLog parameters when the DnsTask failed.
-base::Value::Dict NetLogDnsTaskFailedParams(
+base::DictValue NetLogDnsTaskFailedParams(
     const HostResolverInternalErrorResult& failure_result,
     const HostResolverDnsTask::Results& saved_results) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("failure_result", failure_result.ToValue());
 
   if (!saved_results.empty()) {
-    base::Value::List list;
+    base::ListValue list;
     for (const std::unique_ptr<HostResolverInternalResult>& result :
          saved_results) {
       list.Append(result->ToValue());
@@ -68,24 +72,15 @@ base::Value::Dict NetLogDnsTaskFailedParams(
   return dict;
 }
 
-base::Value::Dict NetLogResults(const HostResolverDnsTask::Results& results) {
-  base::Value::List list;
+base::DictValue NetLogResults(const HostResolverDnsTask::Results& results) {
+  base::ListValue list;
   for (const std::unique_ptr<HostResolverInternalResult>& result : results) {
     list.Append(result->ToValue());
   }
 
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("results", std::move(list));
   return dict;
-}
-
-void RecordResolveTimeDiffForBucket(const char* histogram_variant,
-                                    const char* histogram_bucket,
-                                    base::TimeDelta diff) {
-  base::UmaHistogramTimes(
-      base::StrCat({"Net.Dns.ResolveTimeDiff.", histogram_variant,
-                    ".FirstRecord", histogram_bucket}),
-      diff);
 }
 
 void RecordResolveTimeDiff(const char* histogram_variant,
@@ -94,26 +89,10 @@ void RecordResolveTimeDiff(const char* histogram_variant,
                            base::TimeTicks second_record_end_time) {
   CHECK_LE(start_time, first_record_end_time);
   CHECK_LE(first_record_end_time, second_record_end_time);
-  base::TimeDelta first_elapsed = first_record_end_time - start_time;
   base::TimeDelta diff = second_record_end_time - first_record_end_time;
 
-  if (first_elapsed < base::Milliseconds(10)) {
-    RecordResolveTimeDiffForBucket(histogram_variant, "FasterThan10ms", diff);
-  } else if (first_elapsed < base::Milliseconds(25)) {
-    RecordResolveTimeDiffForBucket(histogram_variant, "10msTo25ms", diff);
-  } else if (first_elapsed < base::Milliseconds(50)) {
-    RecordResolveTimeDiffForBucket(histogram_variant, "25msTo50ms", diff);
-  } else if (first_elapsed < base::Milliseconds(100)) {
-    RecordResolveTimeDiffForBucket(histogram_variant, "50msTo100ms", diff);
-  } else if (first_elapsed < base::Milliseconds(250)) {
-    RecordResolveTimeDiffForBucket(histogram_variant, "100msTo250ms", diff);
-  } else if (first_elapsed < base::Milliseconds(500)) {
-    RecordResolveTimeDiffForBucket(histogram_variant, "250msTo500ms", diff);
-  } else if (first_elapsed < base::Seconds(1)) {
-    RecordResolveTimeDiffForBucket(histogram_variant, "500msTo1s", diff);
-  } else {
-    RecordResolveTimeDiffForBucket(histogram_variant, "SlowerThan1s", diff);
-  }
+  base::UmaHistogramTimes(
+      base::StrCat({"Net.Dns.ResolveTimeDiff2.", histogram_variant}), diff);
 }
 
 // Gets endpoints for sort and prepares `results` to add sorted and merged
@@ -128,9 +107,10 @@ void RecordResolveTimeDiff(const char* histogram_variant,
 // TODO(crbug.com/40269419): Delete once results are always sorted as individual
 // transactions complete.
 std::vector<IPEndPoint> ExtractAddressResultsForSort(
-    HostResolverDnsTask::Results& results) {
+    HostResolverDnsTask::Results& results,
+    bool is_happy_eyeballs_v3_enabled) {
   CHECK(!base::FeatureList::IsEnabled(features::kUseHostResolverCache) &&
-        !base::FeatureList::IsEnabled(features::kHappyEyeballsV3));
+        !is_happy_eyeballs_v3_enabled);
 
   // To simplify processing, assume no more than one result per address query
   // type.
@@ -331,13 +311,13 @@ void HostResolverDnsTask::StartNextTransaction() {
   CreateAndStartTransaction(std::move(transaction_info));
 }
 
-base::Value::Dict HostResolverDnsTask::NetLogDnsTaskCreationParams() {
-  base::Value::Dict dict;
+base::DictValue HostResolverDnsTask::NetLogDnsTaskCreationParams() {
+  base::DictValue dict;
   dict.Set("secure", secure());
 
-  base::Value::List transactions_needed_value;
+  base::ListValue transactions_needed_value;
   for (const TransactionInfo& info : transactions_needed_) {
-    base::Value::Dict transaction_dict;
+    base::DictValue transaction_dict;
     transaction_dict.Set("dns_query_type", kDnsQueryTypes.at(info.type));
     transactions_needed_value.Append(std::move(transaction_dict));
   }
@@ -346,13 +326,13 @@ base::Value::Dict HostResolverDnsTask::NetLogDnsTaskCreationParams() {
   return dict;
 }
 
-base::Value::Dict HostResolverDnsTask::NetLogDnsTaskTimeoutParams() {
-  base::Value::Dict dict;
+base::DictValue HostResolverDnsTask::NetLogDnsTaskTimeoutParams() {
+  base::DictValue dict;
 
   if (!transactions_in_progress_.empty()) {
-    base::Value::List list;
+    base::ListValue list;
     for (const TransactionInfo& info : transactions_in_progress_) {
-      base::Value::Dict transaction_dict;
+      base::DictValue transaction_dict;
       transaction_dict.Set("dns_query_type", kDnsQueryTypes.at(info.type));
       list.Append(std::move(transaction_dict));
     }
@@ -360,9 +340,9 @@ base::Value::Dict HostResolverDnsTask::NetLogDnsTaskTimeoutParams() {
   }
 
   if (!transactions_needed_.empty()) {
-    base::Value::List list;
+    base::ListValue list;
     for (const TransactionInfo& info : transactions_needed_) {
-      base::Value::Dict transaction_dict;
+      base::DictValue transaction_dict;
       transaction_dict.Set("dns_query_type", kDnsQueryTypes.at(info.type));
       list.Append(std::move(transaction_dict));
     }
@@ -384,6 +364,7 @@ DnsQueryTypeSet HostResolverDnsTask::MaybeDisableAdditionalQueries(
 
   if (types.Has(DnsQueryType::HTTPS)) {
     if (!secure_ && !client_->CanQueryAdditionalTypesViaInsecureDns()) {
+      https_disabled_ = true;
       types.Remove(DnsQueryType::HTTPS);
     } else {
       DCHECK(!httpssvc_metrics_);
@@ -404,25 +385,38 @@ void HostResolverDnsTask::PushTransactionsNeeded(DnsQueryTypeSet query_types) {
                                       TransactionErrorBehavior::kFatalOrEmpty);
   }
 
-  // Give AAAA/A queries a head start by pushing them to the queue first.
-  constexpr DnsQueryType kHighPriorityQueries[] = {DnsQueryType::AAAA,
-                                                   DnsQueryType::A};
-  for (DnsQueryType high_priority_query : kHighPriorityQueries) {
-    if (query_types.Has(high_priority_query)) {
-      query_types.Remove(high_priority_query);
-      transactions_needed_.emplace_back(high_priority_query);
-    }
-  }
-  for (DnsQueryType remaining_query : query_types) {
-    if (remaining_query == DnsQueryType::HTTPS) {
+  auto add_transaction = [&](DnsQueryType query) {
+    if (query == DnsQueryType::HTTPS) {
       // Ignore errors for these types. In most cases treating them normally
       // would only result in fallback to resolution without querying the
       // type. Instead, synthesize empty results.
       transactions_needed_.emplace_back(
-          remaining_query, TransactionErrorBehavior::kSynthesizeEmpty);
+          query, TransactionErrorBehavior::kSynthesizeEmpty);
     } else {
-      transactions_needed_.emplace_back(remaining_query);
+      transactions_needed_.emplace_back(query);
     }
+  };
+
+  if (query_types.Has(DnsQueryType::HTTPS) &&
+      (base::FeatureList::IsEnabled(kPrioritizeHttpsResourceRecord) ||
+       base::FeatureList::IsEnabled(features::kHappyEyeballsV3))) {
+    query_types.Remove(DnsQueryType::HTTPS);
+    add_transaction(DnsQueryType::HTTPS);
+  }
+
+  // Give AAAA/A queries a head start by pushing them to the queue first.
+  constexpr DnsQueryType kHighPriorityQueries[] = {DnsQueryType::AAAA,
+                                                   DnsQueryType::A};
+  for (DnsQueryType high_priority_query : kHighPriorityQueries) {
+    if (!query_types.Has(high_priority_query)) {
+      continue;
+    }
+    query_types.Remove(high_priority_query);
+    add_transaction(high_priority_query);
+  }
+
+  for (DnsQueryType remaining_query : query_types) {
+    add_transaction(remaining_query);
   }
 }
 
@@ -444,7 +438,7 @@ void HostResolverDnsTask::CreateAndStartTransaction(
   transaction_info.transaction =
       client_->GetTransactionFactory()->CreateTransaction(
           std::move(transaction_hostname),
-          DnsQueryTypeToQtype(transaction_info.type), net_log_, secure_,
+          DnsQueryTypeToQtype(transaction_info.type), net_log_, secure_ ? DnsTransactionFactory::AttemptMode::kHttp : DnsTransactionFactory::AttemptMode::kClassic,
           secure_dns_mode_, &*resolve_context_,
           fallback_available_ /* fast_timeout */);
   transaction_info.transaction->SetRequestPriority(delegate_->priority());
@@ -503,9 +497,8 @@ void HostResolverDnsTask::OnDnsTransactionComplete(
     uint16_t request_port,
     int net_error,
     const DnsResponse* response) {
-  CHECK(transaction_info_it != transactions_in_progress_.end(),
-        base::NotFatalUntil::M130);
-  DCHECK(base::Contains(transactions_in_progress_, *transaction_info_it));
+  CHECK(transaction_info_it != transactions_in_progress_.end());
+  DCHECK(transactions_in_progress_.contains(*transaction_info_it));
 
   // Pull the TransactionInfo out of `transactions_in_progress_` now, so it
   // and its underlying DnsTransaction will be deleted on completion of
@@ -595,12 +588,12 @@ void HostResolverDnsTask::OnDnsTransactionComplete(
   CHECK(results.has_value());
   net_log_.AddEvent(NetLogEventType::HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS,
                     [&] {
-                      base::Value::List list;
+                      base::ListValue list;
                       list.reserve(results.value().size());
                       for (const auto& result : results.value()) {
                         list.Append(result->ToValue());
                       }
-                      base::Value::Dict dict;
+                      base::DictValue dict;
                       dict.Set("results", std::move(list));
                       return dict;
                     });
@@ -654,7 +647,7 @@ void HostResolverDnsTask::OnDnsTransactionComplete(
   }
 
   if (base::FeatureList::IsEnabled(features::kUseHostResolverCache) ||
-      base::FeatureList::IsEnabled(features::kHappyEyeballsV3)) {
+      delegate_->IsHappyEyeballsV3Enabled()) {
     SortTransactionAndHandleResults(std::move(transaction_info),
                                     std::move(results).value());
   } else {
@@ -694,8 +687,10 @@ bool HostResolverDnsTask::IsFatalTransactionFailure(
     DCHECK(transaction_info.error_behavior !=
            TransactionErrorBehavior::kFatalOrEmpty);
     error = HttpsTransactionError::kInsecureError;
-  } else if (transaction_error == ERR_DNS_SERVER_FAILED && response &&
-             response->rcode() != dns_protocol::kRcodeSERVFAIL) {
+  } else if (transaction_error == ERR_DNS_FORMAT_ERROR ||
+             transaction_error == ERR_DNS_NOT_IMPLEMENTED ||
+             transaction_error == ERR_DNS_REFUSED ||
+             transaction_error == ERR_DNS_OTHER_FAILURE) {
     // For server failures, only SERVFAIL is fatal.
     error = HttpsTransactionError::kNonFatalError;
   } else if (features::kUseDnsHttpsSvcbEnforceSecureResponse.Get()) {
@@ -901,9 +896,9 @@ void HostResolverDnsTask::OnTransactionsFinished(
   // If using HostResolverCache or Happy Eyeballs v3, transactions are already
   // invidvidually sorted on completion.
   if (!base::FeatureList::IsEnabled(features::kUseHostResolverCache) &&
-      !base::FeatureList::IsEnabled(features::kHappyEyeballsV3)) {
-    std::vector<IPEndPoint> endpoints_to_sort =
-        ExtractAddressResultsForSort(saved_results_);
+      !delegate_->IsHappyEyeballsV3Enabled()) {
+    std::vector<IPEndPoint> endpoints_to_sort = ExtractAddressResultsForSort(
+        saved_results_, delegate_->IsHappyEyeballsV3Enabled());
 
     // Need to sort if results contain at least one IPv6 address.
     if (!endpoints_to_sort.empty()) {
@@ -927,7 +922,7 @@ void HostResolverDnsTask::OnSortComplete(base::TimeTicks sort_start_time,
                                          bool success,
                                          std::vector<IPEndPoint> sorted) {
   CHECK(!base::FeatureList::IsEnabled(features::kUseHostResolverCache));
-  CHECK(!base::FeatureList::IsEnabled(features::kHappyEyeballsV3));
+  CHECK(!delegate_->IsHappyEyeballsV3Enabled());
 
   if (!success) {
     OnFailure(ERR_DNS_SORT_ERROR, /*allow_fallback=*/true, &results);
@@ -1087,7 +1082,7 @@ void HostResolverDnsTask::MaybeStartTimeoutTimer() {
   base::TimeDelta timeout_min;
 
   if (AnyOfTypeTransactionsRemain({DnsQueryType::HTTPS})) {
-    DCHECK(https_svcb_options_.enable);
+    DCHECK(base::FeatureList::IsEnabled(features::kUseDnsHttpsSvcb));
 
     if (secure_) {
       timeout_max = https_svcb_options_.secure_extra_time_max;

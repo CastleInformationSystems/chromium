@@ -9,9 +9,7 @@
 #include <string>
 
 #include "base/functional/callback.h"
-#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/weak_ptr.h"
 #include "components/gcm_driver/instance_id/instance_id.h"
 #include "components/sync/protocol/device_info_specifics.pb.h"
 #include "components/sync_device_info/device_info.h"
@@ -49,6 +47,10 @@ class SharingDeviceRegistration {
   // Returns if device can handle receiving of optimization guide push
   // notification.
   virtual bool IsOptimizationGuidePushNotificationSupported() const = 0;
+
+  // Returns if device can handle receiving notifications about new one time
+  // tokens.
+  virtual bool IsOneTimeTokenBackendNotificationSupported() const = 0;
 
   // For testing
   virtual void SetEnabledFeaturesForTesting(

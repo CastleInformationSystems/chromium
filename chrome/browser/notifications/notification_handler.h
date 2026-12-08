@@ -39,7 +39,8 @@ class NotificationHandler {
     NEARBY_SHARE = 8,
     NOTIFICATIONS_MUTED = 9,
     TAILORED_SECURITY = 10,
-    MAX = TAILORED_SECURITY,
+    DEFAULT_BROWSER_CHANGED = 11,
+    MAX = DEFAULT_BROWSER_CHANGED,
   };
 
   virtual ~NotificationHandler();
@@ -65,11 +66,41 @@ class NotificationHandler {
                        const std::optional<std::u16string>& reply,
                        base::OnceClosure completed_closure);
 
-  // Called when notifications of the given origin have to be disabled.
-  virtual void DisableNotifications(Profile* profile, const GURL& origin);
+  // Called when notifications of the given origin have to be disabled. The
+  // |notification_id| is included on Android and indicates the notification
+  // that led to further notifications being disabled. The |is_suspicious|
+  // parameter is used for logging metrics.
+  virtual void DisableNotifications(
+      Profile* profile,
+      const GURL& origin,
+      const std::optional<std::string>& notification_id,
+      const std::optional<bool>& is_suspicious);
 
   // Called when the settings page for the given origin has to be opened.
   virtual void OpenSettings(Profile* profile, const GURL& origin);
+
+  // Called when a user clicks to report a notification as safe.
+  virtual void ReportNotificationAsSafe(const std::string& notification_id,
+                                        const GURL& url,
+                                        Profile* profile);
+
+  // Called when a user clicks to report a warned notification as spam.
+  virtual void ReportWarnedNotificationAsSpam(
+      const std::string& notification_id,
+      const GURL& url,
+      Profile* profile);
+
+  // Called when a user clicks to report an unwarned notification as spam.
+  virtual void ReportUnwarnedNotificationAsSpam(
+      const std::string& notification_id,
+      const GURL& url,
+      Profile* profile);
+
+  // Called when a user taps to show the original contents of a notification
+  // after being shown a suspicious notification warning.
+  virtual void OnShowOriginalNotification(const GURL& url,
+                                          const std::string& notification_id,
+                                          Profile* profile);
 };
 
 #endif  // CHROME_BROWSER_NOTIFICATIONS_NOTIFICATION_HANDLER_H_

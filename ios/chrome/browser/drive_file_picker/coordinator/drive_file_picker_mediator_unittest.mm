@@ -4,31 +4,48 @@
 
 #import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_mediator.h"
 
+#import "base/memory/raw_ptr.h"
+#import "base/strings/sys_string_conversions.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
-#import "base/test/task_environment.h"
 #import "components/image_fetcher/core/cached_image_fetcher.h"
 #import "components/image_fetcher/core/image_data_fetcher.h"
+#import "components/signin/public/base/signin_pref_names.h"
+#import "components/signin/public/identity_manager/identity_test_utils.h"
+#import "components/signin/public/identity_manager/primary_account_mutator.h"
 #import "ios/chrome/browser/drive/model/drive_list.h"
 #import "ios/chrome/browser/drive/model/drive_service_factory.h"
 #import "ios/chrome/browser/drive/model/test_drive_file_downloader.h"
 #import "ios/chrome/browser/drive/model/test_drive_list.h"
 #import "ios/chrome/browser/drive/model/test_drive_service.h"
+#import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_collection.h"
+#import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_image_fetcher.h"
 #import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_mediator_delegate.h"
 #import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_metrics_helper.h"
 #import "ios/chrome/browser/drive_file_picker/ui/drive_file_picker_constants.h"
 #import "ios/chrome/browser/drive_file_picker/ui/drive_file_picker_consumer.h"
 #import "ios/chrome/browser/drive_file_picker/ui/drive_file_picker_item.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
+#import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/public/commands/drive_file_picker_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/signin/model/authentication_service.h"
+#import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
+#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
+#import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
+#import "ios/chrome/browser/signin/model/identity_test_environment_browser_state_adaptor.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/web/model/choose_file/choose_file_tab_helper.h"
 #import "ios/chrome/browser/web/model/choose_file/fake_choose_file_controller.h"
+#import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
+#import "ios/web/public/test/web_task_environment.h"
 #import "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #import "services/network/test/test_url_loader_factory.h"
 #import "testing/gtest_mac.h"
@@ -48,10 +65,7 @@ constexpr char kFakeIconURL[] = "http://www.example.com/image";
 @property(nonatomic, copy) NSString* titleOfBrowsedCollection;
 @property(nonatomic, assign) DriveFilePickerCollectionType collectionType;
 @property(nonatomic, copy) NSString* folderIdentifier;
-@property(nonatomic, assign) DriveFilePickerFilter filter;
-@property(nonatomic, assign) BOOL ignoreAcceptedTypes;
-@property(nonatomic, assign) DriveItemsSortingType sortingCriteria;
-@property(nonatomic, assign) DriveItemsSortingOrder sortingDirection;
+@property(nonatomic, assign) DriveFilePickerOptions options;
 
 @property(nonatomic, assign) BOOL fileSelectionSubmitted;
 
@@ -59,26 +73,16 @@ constexpr char kFakeIconURL[] = "http://www.example.com/image";
 
 @implementation FakeDriveFilePickerMediatorDelegate
 
-- (void)
-    browseDriveCollectionWithMediator:
-        (DriveFilePickerMediator*)driveFilePickerMediator
-                                title:(NSString*)title
-                        imagesPending:(NSMutableSet<NSString*>*)imagesPending
-                           imageCache:(NSCache<NSString*, UIImage*>*)imageCache
-                       collectionType:
-                           (DriveFilePickerCollectionType)collectionType
-                     folderIdentifier:(NSString*)folderIdentifier
-                               filter:(DriveFilePickerFilter)filter
-                  ignoreAcceptedTypes:(BOOL)ignoreAcceptedTypes
-                      sortingCriteria:(DriveItemsSortingType)sortingCriteria
-                     sortingDirection:(DriveItemsSortingOrder)sortingDirection {
-  self.titleOfBrowsedCollection = title;
-  self.collectionType = collectionType;
-  self.folderIdentifier = folderIdentifier;
-  self.filter = filter;
-  self.ignoreAcceptedTypes = ignoreAcceptedTypes;
-  self.sortingCriteria = sortingCriteria;
-  self.sortingDirection = sortingDirection;
+- (void)browseDriveCollectionWithMediator:
+            (DriveFilePickerMediator*)driveFilePickerMediator
+                               collection:
+                                   (std::unique_ptr<DriveFilePickerCollection>)
+                                       collection
+                                  options:(DriveFilePickerOptions)options {
+  self.titleOfBrowsedCollection = collection->GetTitle();
+  self.collectionType = collection->GetType();
+  self.folderIdentifier = collection->GetFolderIdentifier();
+  self.options = options;
 }
 
 - (void)mediatorDidStopFileSelection:(DriveFilePickerMediator*)mediator {
@@ -90,11 +94,7 @@ constexpr char kFakeIconURL[] = "http://www.example.com/image";
 
 - (void)browseDriveCollectionWithMediator:
             (DriveFilePickerMediator*)driveFilePickerMediator
-                          didUpdateFilter:(DriveFilePickerFilter)filter
-                          sortingCriteria:(DriveItemsSortingType)sortingCriteria
-                         sortingDirection:
-                             (DriveItemsSortingOrder)sortingDirection
-                      ignoreAcceptedTypes:(BOOL)ignoreAcceptedTypes {
+                         didUpdateOptions:(DriveFilePickerOptions)options {
 }
 
 - (void)mediatorDidTapAddAccount:(DriveFilePickerMediator*)mediator {
@@ -110,12 +110,27 @@ constexpr char kFakeIconURL[] = "http://www.example.com/image";
 
 @end
 
+// Fake drive file picker commands for `DriveFilePickerMediator`.
+@interface FakeDriveFilePickerCommands : NSObject <DriveFilePickerCommands>
+@property(nonatomic, assign) BOOL hideDriveFilePickerCalled;
+@end
+
+@implementation FakeDriveFilePickerCommands
+- (void)showDriveFilePicker {
+}
+- (void)hideDriveFilePicker {
+  self.hideDriveFilePickerCalled = YES;
+}
+- (void)setDriveFilePickerSelectedIdentity:(id<SystemIdentity>)identity {
+}
+@end
+
 // Fake consumer for `DriveFilePickerMediator`.
 @interface FakeDriveFilePickerConsumer : NSObject <DriveFilePickerConsumer>
 
 @property(nonatomic, assign) DriveFileDownloadStatus downloadStatus;
-@property(nonatomic, assign) DriveItemsSortingType sortingCriteria;
-@property(nonatomic, assign) DriveItemsSortingOrder sortingDirection;
+@property(nonatomic, assign) DriveFilePickerSortingCriterion sortingCriterion;
+@property(nonatomic, assign) DriveFilePickerSortingDirection sortingDirection;
 @property(nonatomic, strong) NSArray<DriveFilePickerItem*>* primaryItems;
 @property(nonatomic, strong) NSArray<DriveFilePickerItem*>* secondaryItems;
 @property(nonatomic, assign) DriveFilePickerFilter filter;
@@ -190,9 +205,9 @@ constexpr char kFakeIconURL[] = "http://www.example.com/image";
 - (void)setFilterMenuEnabled:(BOOL)enabled {
 }
 
-- (void)setSortingCriteria:(DriveItemsSortingType)criteria
-                 direction:(DriveItemsSortingOrder)direction {
-  self.sortingCriteria = criteria;
+- (void)setSortingCriterion:(DriveFilePickerSortingCriterion)criterion
+                  direction:(DriveFilePickerSortingDirection)direction {
+  self.sortingCriterion = criterion;
   self.sortingDirection = direction;
 }
 
@@ -237,27 +252,42 @@ class DriveFilePickerMediatorTest : public PlatformTest {
   void SetUp() final {
     PlatformTest::SetUp();
     scoped_feature_list_.InitAndEnableFeature(kIOSChooseFromDrive);
-    profile_ = TestProfileIOS::Builder().Build();
+    TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(
+        AuthenticationServiceFactory::GetInstance(),
+        AuthenticationServiceFactory::GetFactoryWithDelegate(
+            std::make_unique<FakeAuthenticationServiceDelegate>()));
+    builder.AddTestingFactory(
+        IdentityManagerFactory::GetInstance(),
+        base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
+                                BuildIdentityManagerForTests));
+    profile_ = std::move(builder).Build();
+    auth_service_ = AuthenticationServiceFactory::GetForProfile(profile_.get());
     drive_service_ = drive::DriveServiceFactory::GetForProfile(profile_.get());
     _identityManager = IdentityManagerFactory::GetForProfile(profile_.get());
     _accountManagerService =
         ChromeAccountManagerServiceFactory::GetForProfile(profile_.get());
     image_fetcher_ =
-        std::make_unique<image_fetcher::ImageDataFetcher>(shared_factory_);
+        std::make_unique<DriveFilePickerImageFetcher>(shared_factory_);
     images_pending_ = [NSMutableSet set];
     image_cache_ = [[NSCache alloc] init];
     web_state_ = std::make_unique<web::FakeWebState>();
+    ChooseFileTabHelper::CreateForWebState(web_state_.get());
     StartChoosingFiles();
     // Start file selection in `web_state_`.
     choose_file_tab_helper_ =
-        ChooseFileTabHelper::GetOrCreateForWebState(web_state_.get());
+        ChooseFileTabHelper::FromWebState(web_state_.get());
     auto controller = std::make_unique<FakeChooseFileController>(
-        ChooseFileEvent(false /*allow_multiple_files*/,
-                        false /*has_selected_file*/, std::vector<std::string>{},
-                        std::vector<std::string>{}, web_state_.get()));
+        ChooseFileEvent::Builder()
+            .SetAllowMultipleFiles(false)
+            .SetHasSelectedFile(false)
+            .SetWebState(web_state_.get())
+            .Build());
     choose_file_tab_helper_->StartChoosingFiles(std::move(controller));
     fake_delegate_ = [[FakeDriveFilePickerMediatorDelegate alloc] init];
     fake_consumer_ = [[FakeDriveFilePickerConsumer alloc] init];
+    fake_drive_file_picker_handler_ =
+        [[FakeDriveFilePickerCommands alloc] init];
     std::unique_ptr<TestDriveList> drive_list =
         std::make_unique<TestDriveList>([FakeSystemIdentity fakeIdentity1]);
     drive_list_ = drive_list.get();
@@ -272,35 +302,59 @@ class DriveFilePickerMediatorTest : public PlatformTest {
 
   // Initializes `mediator_`.
   void InitializeMediator(DriveFilePickerCollectionType collectionType) {
+    id<SystemIdentity> identity = [FakeSystemIdentity fakeIdentity1];
+    signin::MakePrimaryAccountAvailable(
+        _identityManager, base::SysNSStringToUTF8(identity.userEmail),
+        signin::ConsentLevel::kSignin);
+    std::unique_ptr<DriveFilePickerCollection> collection;
+    switch (collectionType) {
+      case DriveFilePickerCollectionType::kRoot:
+        collection = DriveFilePickerCollection::GetRoot(identity);
+        break;
+      case DriveFilePickerCollectionType::kFolder:
+        collection = DriveFilePickerCollection::GetRoot(identity)->GetFolder(
+            @"title", @"id");
+        break;
+      case DriveFilePickerCollectionType::kSharedDrives:
+        collection =
+            DriveFilePickerCollection::GetRoot(identity)->GetSharedDrives();
+        break;
+      case DriveFilePickerCollectionType::kStarred:
+        collection = DriveFilePickerCollection::GetRoot(identity)->GetStarred();
+        break;
+      case DriveFilePickerCollectionType::kRecent:
+        collection = DriveFilePickerCollection::GetRoot(identity)->GetRecent();
+        break;
+      case DriveFilePickerCollectionType::kSharedWithMe:
+        collection =
+            DriveFilePickerCollection::GetRoot(identity)->GetSharedWithMe();
+        break;
+    }
     mediator_ = [[DriveFilePickerMediator alloc]
              initWithWebState:web_state_.get()
-                     identity:[FakeSystemIdentity fakeIdentity1]
-                        title:nil
-                imagesPending:images_pending_
-                   imageCache:image_cache_
-               collectionType:collectionType
-             folderIdentifier:nil
-                       filter:DriveFilePickerFilter::kShowAllFiles
-          ignoreAcceptedTypes:NO
-              sortingCriteria:DriveItemsSortingType::kName
-             sortingDirection:DriveItemsSortingOrder::kAscending
-                 driveService:drive_service_
+                   collection:std::move(collection)
+                      options:DriveFilePickerOptions::Default()
               identityManager:_identityManager
-        accountManagerService:_accountManagerService
-                 imageFetcher:std::move(image_fetcher_)
-                metricsHelper:metrics_helper_];
-    mediator_.consumer = fake_consumer_;
+        authenticationService:auth_service_];
     mediator_.delegate = fake_delegate_;
+    mediator_.driveService = drive_service_;
+    mediator_.accountManagerService = _accountManagerService;
+    mediator_.driveFilePickerHandler = fake_drive_file_picker_handler_;
+    mediator_.imageFetcher = image_fetcher_.get();
+    mediator_.metricsHelper = metrics_helper_;
+    mediator_.consumer = fake_consumer_;
   }
 
   // Starts file selection in the WebState.
   void StartChoosingFiles() {
     ChooseFileTabHelper* tab_helper =
-        ChooseFileTabHelper::GetOrCreateForWebState(web_state_.get());
+        ChooseFileTabHelper::FromWebState(web_state_.get());
     auto controller = std::make_unique<FakeChooseFileController>(
-        ChooseFileEvent(false /*allow_multiple_files*/,
-                        false /*has_selected_file*/, std::vector<std::string>{},
-                        std::vector<std::string>{}, web_state_.get()));
+        ChooseFileEvent::Builder()
+            .SetAllowMultipleFiles(false)
+            .SetHasSelectedFile(false)
+            .SetWebState(web_state_.get())
+            .Build());
     tab_helper->StartChoosingFiles(std::move(controller));
   }
 
@@ -311,13 +365,22 @@ class DriveFilePickerMediatorTest : public PlatformTest {
   }
 
   void TearDown() final {
+    choose_file_tab_helper_ = nullptr;
+    drive_service_ = nullptr;
+    _identityManager = nullptr;
+    _accountManagerService = nullptr;
+    auth_service_ = nullptr;
+    drive_list_ = nullptr;
+    file_downloader_ = nullptr;
     [mediator_ disconnect];
     mediator_ = nil;
     PlatformTest::TearDown();
   }
 
-  using TaskEnvironment = base::test::TaskEnvironment;
-  TaskEnvironment task_environment_{TaskEnvironment::TimeSource::MOCK_TIME};
+  using TaskEnvironment = web::WebTaskEnvironment;
+  TaskEnvironment task_environment_{TaskEnvironment::MainThreadType::IO,
+                                    TaskEnvironment::TimeSource::MOCK_TIME};
+  IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   base::test::ScopedFeatureList scoped_feature_list_;
   NSMutableSet<NSString*>* images_pending_;
   NSCache<NSString*, UIImage*>* image_cache_;
@@ -328,11 +391,13 @@ class DriveFilePickerMediatorTest : public PlatformTest {
   std::unique_ptr<TestProfileIOS> profile_;
   raw_ptr<signin::IdentityManager> _identityManager;
   raw_ptr<ChromeAccountManagerService> _accountManagerService;
+  raw_ptr<AuthenticationService> auth_service_;
   network::TestURLLoaderFactory test_url_loader_factory_;
   scoped_refptr<network::SharedURLLoaderFactory> shared_factory_;
-  std::unique_ptr<image_fetcher::ImageDataFetcher> image_fetcher_;
+  std::unique_ptr<DriveFilePickerImageFetcher> image_fetcher_;
   FakeDriveFilePickerMediatorDelegate* fake_delegate_;
   FakeDriveFilePickerConsumer* fake_consumer_;
+  FakeDriveFilePickerCommands* fake_drive_file_picker_handler_;
   raw_ptr<TestDriveList> drive_list_;
   raw_ptr<TestDriveFileDownloader> file_downloader_;
   DriveFilePickerMetricsHelper* metrics_helper_;
@@ -343,6 +408,8 @@ TEST_F(DriveFilePickerMediatorTest, StopsChoosingFiles) {
   InitializeMediator(DriveFilePickerCollectionType::kRoot);
   EXPECT_TRUE(choose_file_tab_helper_->IsChoosingFiles());
   // Disconnect the mediator.
+  drive_list_ = nullptr;
+  file_downloader_ = nullptr;
   [mediator_ disconnect];
   mediator_ = nil;
   EXPECT_FALSE(choose_file_tab_helper_->IsChoosingFiles());
@@ -414,14 +481,16 @@ TEST_F(DriveFilePickerMediatorTest, SelectSortingCriteria) {
   base::HistogramTester histogram_tester;
   InitializeMediator(DriveFilePickerCollectionType::kFolder);
   // Setting to the same criteria and direction should not fetch new items.
-  [mediator_ setSortingCriteria:DriveItemsSortingType::kName
-                      direction:DriveItemsSortingOrder::kAscending];
-  EXPECT_EQ(DriveItemsSortingType::kName, fake_consumer_.sortingCriteria);
-  EXPECT_EQ(DriveItemsSortingOrder::kAscending,
+  [mediator_ setSortingCriterion:DriveFilePickerSortingCriterion::kName
+                       direction:DriveFilePickerSortingDirection::kAscending];
+  EXPECT_EQ(DriveFilePickerSortingCriterion::kName,
+            fake_consumer_.sortingCriterion);
+  EXPECT_EQ(DriveFilePickerSortingDirection::kAscending,
             fake_consumer_.sortingDirection);
   EXPECT_FALSE(drive_list_->IsExecutingQuery());
-  [mediator_ setSortingCriteria:DriveItemsSortingType::kModificationTime
-                      direction:DriveItemsSortingOrder::kDescending];
+  [mediator_
+      setSortingCriterion:DriveFilePickerSortingCriterion::kModificationTime
+                direction:DriveFilePickerSortingDirection::kDescending];
 
   // The expected bucket is `kModifiedTimeDescending` which corresponds to 5th
   // bucket of `IOS.FilePicker.Drive.Sorting` histogram.
@@ -429,9 +498,9 @@ TEST_F(DriveFilePickerMediatorTest, SelectSortingCriteria) {
   histogram_tester.ExpectTotalCount("IOS.FilePicker.Drive.Sorting", 1);
   // Changing either criteria or direction should update consumer and fetch
   // new items.
-  EXPECT_EQ(DriveItemsSortingType::kModificationTime,
-            fake_consumer_.sortingCriteria);
-  EXPECT_EQ(DriveItemsSortingOrder::kDescending,
+  EXPECT_EQ(DriveFilePickerSortingCriterion::kModificationTime,
+            fake_consumer_.sortingCriterion);
+  EXPECT_EQ(DriveFilePickerSortingDirection::kDescending,
             fake_consumer_.sortingDirection);
   EXPECT_TRUE(drive_list_->IsExecutingQuery());
 }
@@ -514,7 +583,8 @@ TEST_F(DriveFilePickerMediatorTest, SelectFilter) {
   InitializeMediator(DriveFilePickerCollectionType::kFolder);
   // Setting to the same filter not fetch new items.
   [mediator_ setFilter:DriveFilePickerFilter::kShowAllFiles];
-  EXPECT_EQ(DriveItemsSortingType::kName, fake_consumer_.sortingCriteria);
+  EXPECT_EQ(DriveFilePickerSortingCriterion::kName,
+            fake_consumer_.sortingCriterion);
   EXPECT_EQ(DriveFilePickerFilter::kShowAllFiles, fake_consumer_.filter);
   EXPECT_FALSE(drive_list_->IsExecutingQuery());
   [mediator_ setFilter:DriveFilePickerFilter::kOnlyShowPDFs];
@@ -527,4 +597,26 @@ TEST_F(DriveFilePickerMediatorTest, SelectFilter) {
   // Changing the filter should update the consumer and fetch new items.
   EXPECT_EQ(DriveFilePickerFilter::kOnlyShowPDFs, fake_consumer_.filter);
   EXPECT_TRUE(drive_list_->IsExecutingQuery());
+}
+
+// Tests that signing out closes the file picker.
+TEST_F(DriveFilePickerMediatorTest, SignoutClosesFilePicker) {
+  InitializeMediator(DriveFilePickerCollectionType::kFolder);
+  EXPECT_FALSE(fake_drive_file_picker_handler_.hideDriveFilePickerCalled);
+
+  // Sign out.
+  signin::ClearPrimaryAccount(_identityManager);
+
+  EXPECT_TRUE(fake_drive_file_picker_handler_.hideDriveFilePickerCalled);
+}
+
+// Tests that disabling sign-in closes the file picker.
+TEST_F(DriveFilePickerMediatorTest, SigninDisabledClosesFilePicker) {
+  InitializeMediator(DriveFilePickerCollectionType::kFolder);
+  EXPECT_FALSE(fake_drive_file_picker_handler_.hideDriveFilePickerCalled);
+
+  // Disable sign-in.
+  GetApplicationContext()->GetLocalState()->SetBoolean(
+      prefs::kSigninAllowedOnDevice, false);
+  EXPECT_TRUE(fake_drive_file_picker_handler_.hideDriveFilePickerCalled);
 }

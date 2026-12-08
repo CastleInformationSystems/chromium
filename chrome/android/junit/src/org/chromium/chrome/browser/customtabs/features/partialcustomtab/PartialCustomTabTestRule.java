@@ -20,10 +20,13 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.os.Build;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Display;
@@ -33,7 +36,10 @@ import android.view.ViewGroup;
 import android.view.ViewPropertyAnimator;
 import android.view.ViewStub;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.WindowMetrics;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -48,16 +54,13 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
-import org.robolectric.shadows.ShadowLog;
-import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.ContextUtils;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar;
+import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsCoordinator;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
@@ -68,20 +71,13 @@ import org.chromium.components.browser_ui.widget.TouchEventProvider;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * A TestRule that sets up the mocks and contains helper methods for JUnit/Robolectric tests scoped
  * to the Partial Custom Tabs logic.
  */
 public class PartialCustomTabTestRule implements TestRule {
-    @Implements(SemanticColorUtils.class)
-    static class ShadowSemanticColorUtils {
-        @Implementation
-        public static int getDividerLineBgColor(Context context) {
-            return Color.LTGRAY;
-        }
-    }
-
     // Pixel 3 XL metrics
     static final float DENSITY = 1.25f;
     static final int DEVICE_HEIGHT = 2960;
@@ -102,8 +98,11 @@ public class PartialCustomTabTestRule implements TestRule {
     @Mock Activity mActivity;
     @Mock Window mWindow;
     @Mock WindowManager mWindowManager;
+    @Mock WindowMetrics mWindowMetrics;
+    @Mock WindowInsetsController mWindowInsetsController;
+    @Mock WindowInsets mWindowInsets;
     @Mock Resources mResources;
-    @Mock Configuration mConfiguration;
+    Configuration mConfiguration = new Configuration();
     WindowManager.LayoutParams mAttributes;
     @Mock TouchEventProvider mTouchEventProvider;
     @Mock Tab mTab;
@@ -135,6 +134,7 @@ public class PartialCustomTabTestRule implements TestRule {
     @Mock ViewGroup mCompositorViewHolder;
     @Mock PackageManager mPackageManager;
     @Mock ActivityManager mActivityManager;
+    @Mock CustomTabToolbarButtonsCoordinator mToolbarButtonsCoordinator;
     @Captor ArgumentCaptor<View.OnAttachStateChangeListener> mAttachStateChangeListener;
 
     Context mContext;
@@ -152,9 +152,30 @@ public class PartialCustomTabTestRule implements TestRule {
             new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
 
+    @SuppressWarnings("DirectInvocationOnMock")
     private void setUp() {
-        ShadowLog.stream = System.out;
         MockitoAnnotations.initMocks(this);
+        mConfiguration.orientation = Configuration.ORIENTATION_PORTRAIT;
+        SemanticColorUtils.setDividerLineBgColorForTesting(Color.LTGRAY);
+
+        setUpActivityAndWindowMocks();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            setUpModernAndroidMocks();
+        }
+
+        setUpViewMocks();
+        setUpHandleStrategyFactory();
+        setUpWindowAttributesMocks();
+        setUpDisplayMocks();
+
+        mContext = ApplicationProvider.getApplicationContext();
+        ContextUtils.initApplicationContextForTests(mContext);
+        when(mActivity.getSystemService(Context.ACTIVITY_SERVICE)).thenReturn(mActivityManager);
+        when(mActivity.getSystemService(Context.WINDOW_SERVICE)).thenReturn(mWindowManager);
+        when(mActivity.getPackageManager()).thenReturn(mPackageManager);
+    }
+
+    private void setUpActivityAndWindowMocks() {
         when(mActivity.getWindow()).thenReturn(mWindow);
         when(mActivity.getResources()).thenReturn(mResources);
         when(mActivity.getWindowManager()).thenReturn(mWindowManager);
@@ -165,6 +186,7 @@ public class PartialCustomTabTestRule implements TestRule {
         when(mActivity.findViewById(R.id.custom_tabs_handle_view)).thenReturn(mHandleView);
         when(mActivity.findViewById(R.id.drag_bar)).thenReturn(mDragBar);
         when(mActivity.findViewById(R.id.drag_handle)).thenReturn(mDragHandlebar);
+
         mAttributes = new WindowManager.LayoutParams();
         when(mWindow.getAttributes()).thenReturn(mAttributes);
         when(mWindow.getDecorView()).thenReturn(mDecorView);
@@ -172,6 +194,55 @@ public class PartialCustomTabTestRule implements TestRule {
         when(mDecorView.getRootView()).thenReturn(mRootView);
         when(mRootView.getLayoutParams()).thenReturn(mAttributes);
         when(mWindowManager.getDefaultDisplay()).thenReturn(mDisplay);
+    }
+
+    @SuppressWarnings("DirectInvocationOnMock")
+    private void setUpModernAndroidMocks() {
+        when(mWindow.getInsetsController()).thenReturn(mWindowInsetsController);
+        when(mWindowManager.getCurrentWindowMetrics()).thenReturn(mWindowMetrics);
+        doAnswer(
+                        invocation -> {
+                            return new Rect(
+                                    0, 0, mRealMetrics.widthPixels, mRealMetrics.heightPixels);
+                        })
+                .when(mWindowMetrics)
+                .getBounds();
+        when(mWindowMetrics.getWindowInsets()).thenReturn(mWindowInsets);
+        doAnswer(
+                        invocation -> {
+                            int type = invocation.getArgument(0);
+                            int top =
+                                    (type & WindowInsets.Type.statusBars()) != 0
+                                            ? getStatusBarHeight()
+                                            : 0;
+                            int bottom = getNavigationBarHeight(type);
+                            return Insets.of(0, top, 0, bottom);
+                        })
+                .when(mWindowInsets)
+                .getInsets(anyInt());
+    }
+
+    @SuppressWarnings("DirectInvocationOnMock")
+    private int getStatusBarHeight() {
+        int statusBarHeightResourceId =
+                mResources.getIdentifier("status_bar_height", "dimen", "android");
+        if (statusBarHeightResourceId > 0) {
+            return mResources.getDimensionPixelSize(statusBarHeightResourceId);
+        }
+        return 0;
+    }
+
+    private int getNavigationBarHeight(int type) {
+        boolean isMultiWindow = MultiWindowUtils.getInstance().isInMultiWindowMode(mActivity);
+        if ((type & WindowInsets.Type.navigationBars()) != 0
+                && mConfiguration.orientation == Configuration.ORIENTATION_PORTRAIT
+                && !isMultiWindow) {
+            return NAVBAR_HEIGHT;
+        }
+        return 0;
+    }
+
+    private void setUpViewMocks() {
         when(mResources.getConfiguration()).thenReturn(mConfiguration);
         mMetrics.density = DENSITY;
         when(mResources.getDisplayMetrics()).thenReturn(mMetrics);
@@ -195,6 +266,9 @@ public class PartialCustomTabTestRule implements TestRule {
         when(mColorDrawable.getColor()).thenReturn(2);
         when(mDragBar.getBackground()).thenReturn(mDragBarBackground);
         when(mDragBar.getLayoutParams()).thenReturn(mDragBarLayoutParams);
+    }
+
+    private void setUpHandleStrategyFactory() {
         when(mHandleStrategyFactory.create(
                         anyInt(),
                         any(Context.class),
@@ -202,8 +276,9 @@ public class PartialCustomTabTestRule implements TestRule {
                         any(Supplier.class),
                         any(PartialCustomTabHandleStrategy.DragEventCallback.class)))
                 .thenReturn(null);
-        mConfiguration.orientation = Configuration.ORIENTATION_PORTRAIT;
+    }
 
+    private void setUpWindowAttributesMocks() {
         mAttributeResults = new ArrayList<>();
         doAnswer(
                         invocation -> {
@@ -217,7 +292,9 @@ public class PartialCustomTabTestRule implements TestRule {
                         })
                 .when(mWindow)
                 .setAttributes(any(WindowManager.LayoutParams.class));
+    }
 
+    private void setUpDisplayMocks() {
         mRealMetrics = new DisplayMetrics();
         mRealMetrics.widthPixels = DEVICE_WIDTH;
         mRealMetrics.heightPixels = DEVICE_HEIGHT;
@@ -240,11 +317,6 @@ public class PartialCustomTabTestRule implements TestRule {
                         })
                 .when(mDisplay)
                 .getSize(any(Point.class));
-        mContext = ApplicationProvider.getApplicationContext();
-        ContextUtils.initApplicationContextForTests(mContext);
-        when(mActivity.getSystemService(Context.ACTIVITY_SERVICE)).thenReturn(mActivityManager);
-        when(mActivity.getSystemService(Context.WINDOW_SERVICE)).thenReturn(mWindowManager);
-        when(mActivity.getPackageManager()).thenReturn(mPackageManager);
     }
 
     private void commonTearDown() {
@@ -254,7 +326,7 @@ public class PartialCustomTabTestRule implements TestRule {
 
     public static void waitForAnimationToFinish() {
         shadowOf(Looper.getMainLooper()).idle();
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
     }
 
     public void configPortraitMode() {
@@ -316,12 +388,14 @@ public class PartialCustomTabTestRule implements TestRule {
         return mAttributeResults.get(mAttributeResults.size() - 1);
     }
 
+    @SuppressWarnings("DirectInvocationOnMock")
     public float getDisplayDensity() {
         return mActivity.getResources().getDisplayMetrics().density;
     }
 
     public void setupDisplayMetricsInMultiWindowMode() {
         mMetrics = new DisplayMetrics();
+        mRealMetrics.heightPixels = MULTIWINDOW_HEIGHT;
         mMetrics.widthPixels = DEVICE_WIDTH;
         mMetrics.heightPixels = MULTIWINDOW_HEIGHT;
         doAnswer(

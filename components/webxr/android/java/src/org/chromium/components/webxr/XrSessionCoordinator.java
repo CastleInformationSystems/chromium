@@ -4,9 +4,12 @@
 
 package org.chromium.components.webxr;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.view.KeyEvent;
 import android.view.Surface;
 
 import androidx.annotation.IntDef;
@@ -18,28 +21,37 @@ import org.jni_zero.NativeMethods;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
 
+import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.lang.ref.WeakReference;
 
 /**
- * Provides static methods called by the XrDelegateImpl as well as JNI methods to the C/C++ code
- * in order to interact with the various bits of the Java side of a session. This includes the
- * responsibility to standup/create any needed overlays/SurfaceViews and forwarding events both
- * from them and elsewhere within Chrome (forwarded/registered for via XrDelegate). This class is
- * also responsible for ensuring that there is only one active session at a time and answering
- * questions about that session; mainly via communication of its static members.
+ * Provides static methods called by the XrDelegateImpl as well as JNI methods to the C/C++ code in
+ * order to interact with the various bits of the Java side of a session. This includes the
+ * responsibility to standup/create any needed overlays/SurfaceViews and forwarding events both from
+ * them and elsewhere within Chrome (forwarded/registered for via XrDelegate). This class is also
+ * responsible for ensuring that there is only one active session at a time and answering questions
+ * about that session; mainly via communication of its static members.
  */
 @JNINamespace("webxr")
+@NullMarked
 public class XrSessionCoordinator {
     private static final String TAG = "XrSessionCoordinator";
     private static final boolean DEBUG_LOGS = false;
 
     @IntDef({SessionType.NONE, SessionType.AR, SessionType.VR})
     @Retention(RetentionPolicy.SOURCE)
+    @Target(ElementType.TYPE_USE)
     public @interface SessionType {
         int NONE = 0;
         int AR = 1;
@@ -51,11 +63,11 @@ public class XrSessionCoordinator {
     // in progress, and reset to null on session end. The XrImmersiveOverlay member has a strong
     // reference to the ChromeActivity, and that shouldn't be retained beyond the duration of a
     // session.
-    private static XrSessionCoordinator sActiveSessionInstance;
+    private static @Nullable XrSessionCoordinator sActiveSessionInstance;
 
     /** Whether there is a non-null valid {@link #sActiveSessionInstance}. */
-    private static XrSessionTypeSupplier sActiveSessionAvailableSupplier =
-            new XrSessionTypeSupplier(SessionType.NONE);
+    private static final SettableNonNullObservableSupplier<@SessionType Integer>
+            sActiveSessionAvailableSupplier = ObservableSuppliers.createNonNull(SessionType.NONE);
 
     private long mNativeXrSessionCoordinator;
 
@@ -63,20 +75,20 @@ public class XrSessionCoordinator {
     // and keeps a strong reference to it for the lifetime of the device. It creates and
     // owns an XrImmersiveOverlay for the duration of an immersive session, which in
     // turn contains a reference to XrSessionCoordinator for making JNI calls back to the device.
-    private XrImmersiveOverlay mImmersiveOverlay;
+    private @Nullable XrImmersiveOverlay mImmersiveOverlay;
 
     private @SessionType int mActiveSessionType = SessionType.NONE;
 
     // The WebContents that triggered the currently active session.
-    private WebContents mWebContents;
+    private @Nullable WebContents mWebContents;
 
-    private WeakReference<Activity> mXrHostActivity;
+    private @Nullable WeakReference<Activity> mXrHostActivity;
 
     // Helper, obtains android Activity out of passed in WebContents instance.
     // Equivalent to ChromeActivity.fromWebContents(), but does not require that
     // the resulting instance is a ChromeActivity.
     @CalledByNative
-    public static Activity getActivity(final WebContents webContents) {
+    public static @Nullable Activity getActivity(final WebContents webContents) {
         if (webContents == null) return null;
         WindowAndroid window = webContents.getTopLevelNativeWindow();
         if (window == null) return null;
@@ -96,7 +108,7 @@ public class XrSessionCoordinator {
      * @return Context The current activity as a Context.
      */
     @CalledByNative
-    private static Context getCurrentActivityContext() {
+    private static @Nullable Context getCurrentActivityContext() {
         if (sActiveSessionInstance == null || sActiveSessionInstance.mWebContents == null) {
             return null;
         }
@@ -155,6 +167,7 @@ public class XrSessionCoordinator {
                         webContents,
                         useOverlay,
                         canRenderDomContent);
+        assumeNonNull(overlayDelegate);
         startSession(SessionType.AR, overlayDelegate, webContents);
     }
 
@@ -167,9 +180,13 @@ public class XrSessionCoordinator {
         // active session going on.
         assert (sActiveSessionInstance == null);
 
+        Activity activity = getActivity(webContents);
+        assumeNonNull(activity);
+
         XrImmersiveOverlay.Delegate overlayDelegate =
                 CardboardClassProvider.getOverlayDelegate(
-                        compositorDelegateProvider.create(webContents), getActivity(webContents));
+                        compositorDelegateProvider.create(webContents), activity);
+        assumeNonNull(overlayDelegate);
         startSession(SessionType.VR, overlayDelegate, webContents);
     }
 
@@ -183,18 +200,17 @@ public class XrSessionCoordinator {
         // The active session must be set before creating the host activity, since it will be
         // notified once the activity is ready.
         sActiveSessionInstance = this;
+        mWebContents = webContents;
         mActiveSessionType = SessionType.VR;
         sActiveSessionAvailableSupplier.set(SessionType.VR);
 
         if (needsSeparateActivity) {
             Intent intent = XrHostActivity.createIntent(getApplicationContext());
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getApplicationContext().startActivity(intent);
         } else {
             XrSessionCoordinatorJni.get()
-                    .onXrHostActivityReady(
-                            mNativeXrSessionCoordinator,
-                            XrSessionCoordinator.this,
-                            getActivity(webContents));
+                    .onXrHostActivityReady(mNativeXrSessionCoordinator, getActivity(webContents));
         }
     }
 
@@ -267,15 +283,30 @@ public class XrSessionCoordinator {
     }
 
     public static boolean hasActiveArSession() {
+        assumeNonNull(sActiveSessionInstance);
         return sActiveSessionInstance.mActiveSessionType == SessionType.AR;
     }
 
-    public static XrSessionTypeSupplier getActiveSessionTypeSupplier() {
+    public static NonNullObservableSupplier<@SessionType Integer> getActiveSessionTypeSupplier() {
         return sActiveSessionAvailableSupplier;
     }
 
     public static void onActiveXrSessionButtonTouched() {
+        assumeNonNull(sActiveSessionInstance);
         sActiveSessionInstance.onXrSessionButtonTouched();
+    }
+
+    public static boolean dispatchKeyEvent(KeyEvent event) {
+        if (sActiveSessionInstance == null || sActiveSessionInstance.mWebContents == null) {
+            return false;
+        }
+
+        Activity activity = getActivity(sActiveSessionInstance.mWebContents);
+        if (activity == null) {
+            return false;
+        }
+
+        return activity.dispatchKeyEvent(event);
     }
 
     public void onDrawingSurfaceReady(
@@ -284,16 +315,10 @@ public class XrSessionCoordinator {
         if (mNativeXrSessionCoordinator == 0) return;
         XrSessionCoordinatorJni.get()
                 .onDrawingSurfaceReady(
-                        mNativeXrSessionCoordinator,
-                        XrSessionCoordinator.this,
-                        surface,
-                        rootWindow,
-                        rotation,
-                        width,
-                        height);
+                        mNativeXrSessionCoordinator, surface, rootWindow, rotation, width, height);
     }
 
-    public static XrSessionCoordinator getActiveInstanceForTesting() {
+    public static @Nullable XrSessionCoordinator getActiveInstanceForTesting() {
         return sActiveSessionInstance;
     }
 
@@ -303,13 +328,7 @@ public class XrSessionCoordinator {
         if (mNativeXrSessionCoordinator == 0) return;
         XrSessionCoordinatorJni.get()
                 .onDrawingSurfaceTouch(
-                        mNativeXrSessionCoordinator,
-                        XrSessionCoordinator.this,
-                        isPrimary,
-                        isTouching,
-                        pointerId,
-                        x,
-                        y);
+                        mNativeXrSessionCoordinator, isPrimary, isTouching, pointerId, x, y);
     }
 
     public void onDrawingSurfaceDestroyed() {
@@ -320,15 +339,13 @@ public class XrSessionCoordinator {
     private void onJavaShutdown() {
         if (DEBUG_LOGS) Log.i(TAG, "onJavaShutdown");
         if (mNativeXrSessionCoordinator == 0) return;
-        XrSessionCoordinatorJni.get()
-                .onJavaShutdown(mNativeXrSessionCoordinator, XrSessionCoordinator.this);
+        XrSessionCoordinatorJni.get().onJavaShutdown(mNativeXrSessionCoordinator);
     }
 
     public void onXrSessionButtonTouched() {
         if (DEBUG_LOGS) Log.i(TAG, "onXrSessionButtonTouched");
         if (mNativeXrSessionCoordinator == 0) return;
-        XrSessionCoordinatorJni.get()
-                .onXrSessionButtonTouched(mNativeXrSessionCoordinator, XrSessionCoordinator.this);
+        XrSessionCoordinatorJni.get().onXrSessionButtonTouched(mNativeXrSessionCoordinator);
     }
 
     /**
@@ -349,9 +366,7 @@ public class XrSessionCoordinator {
     private void handleXrHostActivityReady(Activity activity) {
         if (mNativeXrSessionCoordinator == 0) return;
         mXrHostActivity = new WeakReference(activity);
-        XrSessionCoordinatorJni.get()
-                .onXrHostActivityReady(
-                        mNativeXrSessionCoordinator, XrSessionCoordinator.this, activity);
+        XrSessionCoordinatorJni.get().onXrHostActivityReady(mNativeXrSessionCoordinator, activity);
     }
 
     @CalledByNative
@@ -368,7 +383,6 @@ public class XrSessionCoordinator {
     interface Natives {
         void onDrawingSurfaceReady(
                 long nativeXrSessionCoordinator,
-                XrSessionCoordinator caller,
                 Surface surface,
                 WindowAndroid rootWindow,
                 int rotation,
@@ -377,18 +391,16 @@ public class XrSessionCoordinator {
 
         void onDrawingSurfaceTouch(
                 long nativeXrSessionCoordinator,
-                XrSessionCoordinator caller,
                 boolean primary,
                 boolean touching,
                 int pointerId,
                 float x,
                 float y);
 
-        void onJavaShutdown(long nativeXrSessionCoordinator, XrSessionCoordinator caller);
+        void onJavaShutdown(long nativeXrSessionCoordinator);
 
-        void onXrSessionButtonTouched(long nativeXrSessionCoordinator, XrSessionCoordinator caller);
+        void onXrSessionButtonTouched(long nativeXrSessionCoordinator);
 
-        void onXrHostActivityReady(
-                long nativeXrSessionCoordinator, XrSessionCoordinator caller, Activity activity);
+        void onXrHostActivityReady(long nativeXrSessionCoordinator, @Nullable Activity activity);
     }
 }

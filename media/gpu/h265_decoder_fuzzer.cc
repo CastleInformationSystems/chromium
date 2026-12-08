@@ -2,15 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/gpu/h265_decoder.h"
 
 #include <stddef.h>
 
+#include "base/compiler_specific.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/numerics/safe_conversions.h"
 #include "media/base/decoder_buffer.h"
 #include "media/base/test_data_util.h"
@@ -30,7 +27,7 @@ class FakeH265Accelerator : public media::H265Decoder::H265Accelerator {
 
   // media::H265Decoder::H265Accelerator
   scoped_refptr<media::H265Picture> CreateH265Picture() override {
-    return new media::H265Picture();
+    return base::MakeRefCounted<media::H265Picture>();
   }
 
   Status SubmitFrameMetadata(
@@ -87,10 +84,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                              media::HEVCPROFILE_MAIN);
   auto external_memory =
       std::make_unique<media::ExternalMemoryAdapterForTesting>(
-          base::span(data, size));
+          UNSAFE_TODO(base::span(data, size)));
   scoped_refptr<media::DecoderBuffer> decoder_buffer =
       media::DecoderBuffer::FromExternalMemory(std::move(external_memory));
-  decoder.SetStream(1, *decoder_buffer);
+  decoder.SetStream(1, decoder_buffer);
 
   size_t retry_count = 0;
   while (true) {

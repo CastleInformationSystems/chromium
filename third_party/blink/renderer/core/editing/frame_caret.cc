@@ -97,7 +97,10 @@ EffectPaintPropertyNode::State FrameCaret::CaretEffectNodeState(
       (CompositorElementIdFromUniqueObjectId(
           NewUniqueObjectId(), CompositorElementIdNamespace::kPrimaryEffect)));
   state.compositor_element_id = element_id;
-  state.direct_compositing_reasons = CompositingReason::kActiveOpacityAnimation;
+  if (!display_item_client_->IsInCanvasSubtree()) {
+    state.direct_compositing_reasons =
+        CompositingReason::kActiveOpacityAnimation;
+  }
   return state;
 }
 
@@ -133,10 +136,12 @@ PositionWithAffinity FrameCaret::UpdateAppearance() {
 
   SetBlinkingDisabled(false);
   if (RuntimeEnabledFeatures::CSSCaretAnimationEnabled() &&
-      caret_position.AnchorNode() &&
-      GetComputedStyleForElementOrLayoutObject(*caret_position.AnchorNode())
-              ->CaretAnimation() == ECaretAnimation::kManual) {
-    SetBlinkingDisabled(true);
+      caret_position.AnchorNode()) {
+    const auto* style =
+        GetComputedStyleForElementOrLayoutObject(*caret_position.AnchorNode());
+    if (style && style->CaretAnimation() == ECaretAnimation::kManual) {
+      SetBlinkingDisabled(true);
+    }
   }
 
   // Start blinking with a black caret. Be sure not to restart if we're
@@ -215,7 +220,20 @@ gfx::Rect FrameCaret::AbsoluteCaretBounds() const {
   DocumentLifecycle::DisallowTransitionScope disallow_transition(
       frame_->GetDocument()->Lifecycle());
 
-  return AbsoluteCaretBoundsOf(CaretPosition());
+  return AbsoluteCaretBoundsOf(CaretPosition(), GetCaretShape());
+}
+
+CaretShape FrameCaret::GetCaretShape() const {
+  PositionWithAffinity caret_position = CaretPosition();
+  CaretShape caret_shape = CaretShape::kBar;
+  if (caret_position.AnchorNode() && IsEditable(*caret_position.AnchorNode())) {
+    const auto* style =
+        GetComputedStyleForElementOrLayoutObject(*caret_position.AnchorNode());
+    if (style) {
+      caret_shape = GetCaretShapeFromComputedStyle(*style);
+    }
+  }
+  return caret_shape;
 }
 
 void FrameCaret::EnsureInvalidationOfPreviousLayoutBlock() {
@@ -240,15 +258,17 @@ void FrameCaret::SetVisibleIfActive(bool visible) {
   if (!frame_->View())
     return;
 
-  auto change_type = effect_->Update(
+  effect_->Update(
       *effect_->Parent(),
       CaretEffectNodeState(visible, effect_->LocalTransformSpace()));
-  DCHECK_EQ(PaintPropertyChangeType::kChangedOnlySimpleValues, change_type);
   if (auto* compositor = frame_->View()->GetPaintArtifactCompositor()) {
-    if (compositor->DirectlyUpdateCompositedOpacityValue(*effect_)) {
-      effect_->CompositorSimpleValuesUpdated();
-      return;
+    if (!display_item_client_->IsInCanvasSubtree()) {
+      if (compositor->DirectlyUpdateCompositedOpacityValue(*effect_)) {
+        effect_->CompositorSimpleValuesUpdated();
+        return;
+      }
     }
+    display_item_client_->SetNeedsNonCompositedPaintInvalidation();
   }
   // Fallback to full update if direct update is not available.
   frame_->View()->SetPaintArtifactCompositorNeedsUpdate();
@@ -277,11 +297,7 @@ void FrameCaret::PaintCaret(GraphicsContext& context,
     auto type = frame_->Selection().IsHandleVisible()
                     ? gfx::SelectionBound::Type::CENTER
                     : gfx::SelectionBound::Type::HIDDEN;
-
-    if (type == gfx::SelectionBound::Type::CENTER ||
-        base::FeatureList::IsEnabled(blink::features::kHiddenSelectionBounds)) {
-      display_item_client_->RecordSelection(context, paint_offset, type);
-    }
+    display_item_client_->RecordSelection(context, paint_offset, type);
   }
 }
 

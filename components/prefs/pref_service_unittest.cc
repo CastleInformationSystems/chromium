@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/functional/callback_helpers.h"
+#include "base/test/gtest_util.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/prefs/json_pref_store.h"
@@ -30,34 +31,6 @@ namespace {
 const char kPrefName[] = "pref.name";
 
 }  // namespace
-
-#if BUILDFLAG(IS_CHROMEOS)
-TEST(PrefServiceUtilTest, GetAllDottedPaths) {
-  using pref_service_util::GetAllDottedPaths;
-
-  base::Value::Dict dict;
-  std::vector<std::string> paths;
-
-  GetAllDottedPaths(dict, paths);
-  // Expect paths to be [].
-  EXPECT_EQ(paths.size(), std::size_t(0));
-
-  dict.SetByDottedPath("one.two", base::Value(12));
-  GetAllDottedPaths(dict, paths);
-  EXPECT_THAT(paths, testing::UnorderedElementsAre("one.two"));
-
-  paths.clear();
-  dict.SetByDottedPath("one.three", base::Value(13));
-  GetAllDottedPaths(dict, paths);
-  EXPECT_THAT(paths, testing::UnorderedElementsAre("one.two", "one.three"));
-
-  paths.clear();
-  dict.SetByDottedPath("key", "value");
-  GetAllDottedPaths(dict, paths);
-  EXPECT_THAT(paths,
-              testing::UnorderedElementsAre("one.two", "one.three", "key"));
-}
-#endif
 
 TEST(PrefServiceTest, NoObserverFire) {
   TestingPrefServiceSimple prefs;
@@ -466,7 +439,7 @@ TEST_F(PrefServiceSetValueTest, SetDictionaryValue) {
   prefs_.RemoveUserPref(kName);
   Mock::VerifyAndClearExpectations(&observer_);
 
-  base::Value::Dict new_value_dict;
+  base::DictValue new_value_dict;
   new_value_dict.Set(kName, kValue);
   base::Value new_value(std::move(new_value_dict));
   observer_.Expect(kName, &new_value);
@@ -477,7 +450,7 @@ TEST_F(PrefServiceSetValueTest, SetDictionaryValue) {
   prefs_.Set(kName, new_value);
   Mock::VerifyAndClearExpectations(&observer_);
 
-  base::Value empty((base::Value::Dict()));
+  base::Value empty((base::DictValue()));
   observer_.Expect(kName, &empty);
   prefs_.Set(kName, empty);
   Mock::VerifyAndClearExpectations(&observer_);
@@ -493,7 +466,7 @@ TEST_F(PrefServiceSetValueTest, SetListValue) {
   prefs_.RemoveUserPref(kName);
   Mock::VerifyAndClearExpectations(&observer_);
 
-  base::Value::List new_value_list;
+  base::ListValue new_value_list;
   new_value_list.Append(kValue);
   base::Value new_value(std::move(new_value_list));
   observer_.Expect(kName, &new_value);
@@ -504,8 +477,34 @@ TEST_F(PrefServiceSetValueTest, SetListValue) {
   prefs_.Set(kName, new_value);
   Mock::VerifyAndClearExpectations(&observer_);
 
-  base::Value empty((base::Value::List()));
+  base::Value empty((base::ListValue()));
   observer_.Expect(kName, &empty);
   prefs_.Set(kName, empty);
   Mock::VerifyAndClearExpectations(&observer_);
+}
+
+// TODO(crbug.com/441781730): Failing on CrOS.
+#if BUILDFLAG(IS_CHROMEOS)
+#define MAYBE_GetValueWithTypeConversion DISABLED_GetValueWithTypeConversion
+#else
+#define MAYBE_GetValueWithTypeConversion GetValueWithTypeConversion
+#endif
+TEST(PrefServiceTest, MAYBE_GetValueWithTypeConversion) {
+  TestingPrefServiceSimple prefs;
+  const char kTimePref[] = "time_pref";
+  const char kInt64Pref[] = "int64_pref";
+  prefs.registry()->RegisterTimePref(kTimePref, base::Time());
+  prefs.registry()->RegisterInt64Pref(kInt64Pref, 0);
+
+  // Good cases:
+  prefs.SetTime(kTimePref, base::Time::Now());
+  prefs.GetTime(kTimePref);
+  prefs.SetInt64(kInt64Pref, 123);
+  prefs.GetInt64(kInt64Pref);
+
+  // Bad cases:
+  EXPECT_CHECK_DEATH(prefs.SetInt64(kTimePref, 123));
+  EXPECT_CHECK_DEATH(prefs.GetInt64(kTimePref));
+  EXPECT_CHECK_DEATH(prefs.SetTime(kInt64Pref, base::Time::Now()));
+  EXPECT_CHECK_DEATH(prefs.GetTime(kInt64Pref));
 }

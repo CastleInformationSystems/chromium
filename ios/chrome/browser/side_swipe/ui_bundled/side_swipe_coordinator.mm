@@ -24,6 +24,7 @@
 #import "ios/chrome/browser/side_swipe/ui_bundled/side_swipe_mediator.h"
 #import "ios/chrome/browser/side_swipe/ui_bundled/side_swipe_ui_controller.h"
 #import "ios/chrome/browser/side_swipe/ui_bundled/side_swipe_ui_controller_delegate.h"
+#import "ios/chrome/browser/snapshots/model/snapshot_browser_agent.h"
 
 @interface SideSwipeCoordinator () <PageSideSwipeCommands>
 
@@ -36,26 +37,28 @@
 }
 
 - (void)start {
-  _fullscreenController = FullscreenController::FromBrowser(self.browser);
-  ProfileIOS* profile = self.browser->GetProfile();
+  Browser* browser = self.browser;
+  WebStateList* webStateList = browser->GetWebStateList();
+
+  _fullscreenController = FullscreenController::FromBrowser(browser);
   feature_engagement::Tracker* engagementTracker =
-      feature_engagement::TrackerFactory::GetForProfile(profile);
-  _sideSwipeMediator = [[SideSwipeMediator alloc]
-      initWithWebStateList:self.browser->GetWebStateList()];
+      feature_engagement::TrackerFactory::GetForProfile(self.profile);
+  _sideSwipeMediator =
+      [[SideSwipeMediator alloc] initWithWebStateList:webStateList];
   _sideSwipeMediator.engagementTracker = engagementTracker;
   _sideSwipeMediator.helpHandler =
-      HandlerForProtocol(self.browser->GetCommandDispatcher(), HelpCommands);
+      HandlerForProtocol(browser->GetCommandDispatcher(), HelpCommands);
 
   _sideSwipeUIController = [[SideSwipeUIController alloc]
       initWithFullscreenController:_fullscreenController
-                      webStateList:self.browser->GetWebStateList()];
+                      webStateList:webStateList
+              snapshotBrowserAgent:SnapshotBrowserAgent::FromBrowser(browser)];
 
   _sideSwipeUIController.layoutGuideCenter =
       LayoutGuideCenterForBrowser(self.browser);
   _sideSwipeUIController.toolbarInteractionHandler =
       self.toolbarInteractionHandler;
   _sideSwipeUIController.toolbarSnapshotProvider = self.toolbarSnapshotProvider;
-  _sideSwipeUIController.tabStripDelegate = self.tabStripDelegate;
   _sideSwipeUIController.mutator = _sideSwipeMediator;
   _sideSwipeUIController.navigationDelegate = _sideSwipeMediator;
   _sideSwipeUIController.tabsDelegate = _sideSwipeMediator;
@@ -105,11 +108,6 @@
   _sideSwipeUIControllerDelegate = sideSwipeUIControllerDelegate;
 }
 
-- (void)setTabStripDelegate:(id<TabStripHighlighting>)tabStripDelegate {
-  _tabStripDelegate = tabStripDelegate;
-  [_sideSwipeUIController setTabStripDelegate:tabStripDelegate];
-}
-
 - (void)setToolbarSnapshotProvider:
     (id<SideSwipeToolbarSnapshotProviding>)toolbarSnapshotProvider {
   _toolbarSnapshotProvider = toolbarSnapshotProvider;
@@ -136,6 +134,10 @@
 }
 
 #pragma mark - PageSideSwipeCommands
+
+- (void)updateEdgeSwipePrecedenceForActiveWebState {
+  [_sideSwipeMediator updateEdgeSwipePrecedenceForActiveWebState];
+}
 
 - (BOOL)navigateBackWithSideSwipeAnimationIfNeeded {
   if (![self shouldNavigateBackWithSideSwipeAnimation]) {
@@ -169,8 +171,7 @@
 
 // Checks if the user is navigating back to the Lens Overlay.
 - (BOOL)navigatingBackToLensOverlay {
-  if (!IsLensOverlaySameTabNavigationEnabled(
-          self.browser->GetProfile()->GetPrefs()) ||
+  if (!IsLensOverlaySameTabNavigationEnabled(self.profile->GetPrefs()) ||
       IsCompactHeight(self.baseViewController)) {
     return NO;
   }

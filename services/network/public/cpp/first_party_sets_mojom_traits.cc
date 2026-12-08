@@ -9,6 +9,7 @@
 
 #include "base/containers/flat_map.h"
 #include "base/containers/map_util.h"
+#include "base/notreached.h"
 #include "base/version.h"
 #include "mojo/public/cpp/base/version_mojom_traits.h"
 #include "mojo/public/cpp/bindings/enum_traits.h"
@@ -24,14 +25,6 @@
 #include "services/network/public/mojom/first_party_sets.mojom-shared.h"
 
 namespace mojo {
-
-bool StructTraits<network::mojom::SiteIndexDataView,
-                  net::FirstPartySetEntry::SiteIndex>::
-    Read(network::mojom::SiteIndexDataView index,
-         net::FirstPartySetEntry::SiteIndex* out) {
-  *out = net::FirstPartySetEntry::SiteIndex(index.value());
-  return true;
-}
 
 bool EnumTraits<network::mojom::SiteType, net::SiteType>::FromMojom(
     network::mojom::SiteType site_type,
@@ -76,11 +69,7 @@ bool StructTraits<network::mojom::FirstPartySetEntryDataView,
   if (!entry.ReadSiteType(&site_type))
     return false;
 
-  std::optional<net::FirstPartySetEntry::SiteIndex> site_index;
-  if (!entry.ReadSiteIndex(&site_index))
-    return false;
-
-  *out = net::FirstPartySetEntry(primary, site_type, site_index);
+  *out = net::FirstPartySetEntry(primary, site_type);
   return true;
 }
 
@@ -182,7 +171,7 @@ bool StructTraits<network::mojom::FirstPartySetsCacheFilterDataView,
     return false;
 
   *out_cache_filter = net::FirstPartySetsCacheFilter(
-      std::move(filter), std::move(cache_filter.browser_run_id()));
+      std::move(filter), cache_filter.browser_run_id());
 
   return true;
 }

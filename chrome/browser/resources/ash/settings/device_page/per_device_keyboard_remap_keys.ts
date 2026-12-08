@@ -8,7 +8,6 @@
  * allow users to configure their keyboard remapped keys for each keyboard.
  */
 
-import '../icons.html.js';
 import '../settings_shared.css.js';
 import '../controls/settings_dropdown_menu.js';
 import './input_device_settings_shared.css.js';
@@ -606,6 +605,8 @@ export class SettingsPerDeviceKeyboardRemapKeysElement extends
         this.set('fakeFunctionPref.value', targetKey);
         break;
       }
+      default:
+        break;
     }
   }
 
@@ -745,6 +746,8 @@ export class SettingsPerDeviceKeyboardRemapKeysElement extends
           break;
         case SixPackKey.PAGE_DOWN:
           this.set('pageDownPref.value', modifier);
+          break;
+        default:
           break;
       }
     });

@@ -11,6 +11,7 @@
 #include "ash/webui/personalization_app/mojom/personalization_app.mojom.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 
 namespace wallpaper_handlers {
@@ -95,7 +96,7 @@ MockGooglePhotosAlbumsFetcher::MockGooglePhotosAlbumsFetcher(Profile* profile)
           });
 
   ON_CALL(*this, ParseResponse)
-      .WillByDefault([this](const base::Value::Dict* response) {
+      .WillByDefault([this](const base::DictValue* response) {
         return GooglePhotosAlbumsFetcher::ParseResponse(response);
       });
 }
@@ -126,7 +127,7 @@ MockGooglePhotosSharedAlbumsFetcher::MockGooglePhotosSharedAlbumsFetcher(
           });
 
   ON_CALL(*this, ParseResponse)
-      .WillByDefault([this](const base::Value::Dict* response) {
+      .WillByDefault([this](const base::DictValue* response) {
         return GooglePhotosSharedAlbumsFetcher::ParseResponse(response);
       });
 }
@@ -151,7 +152,7 @@ MockGooglePhotosEnabledFetcher::MockGooglePhotosEnabledFetcher(Profile* profile)
           });
 
   ON_CALL(*this, ParseResponse)
-      .WillByDefault([this](const base::Value::Dict* response) {
+      .WillByDefault([this](const base::DictValue* response) {
         return GooglePhotosEnabledFetcher::ParseResponse(response);
       });
 }
@@ -181,7 +182,7 @@ MockGooglePhotosPhotosFetcher::MockGooglePhotosPhotosFetcher(Profile* profile)
           });
 
   ON_CALL(*this, ParseResponse)
-      .WillByDefault([this](const base::Value::Dict* response) {
+      .WillByDefault([this](const base::DictValue* response) {
         return GooglePhotosPhotosFetcher::ParseResponse(response);
       });
 }

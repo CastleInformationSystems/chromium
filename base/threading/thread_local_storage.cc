@@ -2,18 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "base/threading/thread_local_storage.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/notreached.h"
 #include "base/sampling_heap_profiler/poisson_allocation_sampler.h"
@@ -182,7 +179,7 @@ base::Lock* GetTLSMetadataLock() {
   static auto* lock = new base::Lock();
   return lock;
 }
-TlsMetadata g_tls_metadata[kThreadLocalStorageSize];
+std::array<TlsMetadata, kThreadLocalStorageSize> g_tls_metadata;
 size_t g_last_assigned_slot = 0;
 uint32_t g_sequence_num = 0;
 
@@ -263,7 +260,7 @@ TlsVectorState GetTlsVectorStateAndValue(PlatformThreadLocalStorage::TLSKey key,
 // recursively depend on this initialization.
 // As a result, we use Atomics, and avoid anything (like a singleton) that might
 // require memory allocations.
-TlsVectorEntry* ConstructTlsVector() {
+base::span<TlsVectorEntry> ConstructTlsVector() {
   PlatformThreadLocalStorage::TLSKey key =
       g_native_tls_key.load(std::memory_order_relaxed);
   if (key == PlatformThreadLocalStorage::TLS_KEY_OUT_OF_INDEXES) {
@@ -305,15 +302,21 @@ TlsVectorEntry* ConstructTlsVector() {
   // allocated vector, so that we don't have dependence on our allocator until
   // our service is in place. (i.e., don't even call new until after we're
   // setup)
-  TlsVectorEntry stack_allocated_tls_data[kThreadLocalStorageSize];
-  memset(stack_allocated_tls_data, 0, sizeof(stack_allocated_tls_data));
+  std::array<TlsVectorEntry, kThreadLocalStorageSize> stack_allocated_tls_data;
+  std::ranges::fill(stack_allocated_tls_data, TlsVectorEntry{});
   // Ensure that any rentrant calls change the temp version.
-  SetTlsVectorValue(key, stack_allocated_tls_data, TlsVectorState::kInUse);
+  // The state is set to kDestroying to ensure that if the thread terminates
+  // during this phase, OnThreadExit() will skip deleting this stack pointer.
+  SetTlsVectorValue(key, stack_allocated_tls_data.data(),
+                    TlsVectorState::kInUse);
 
   // Allocate an array to store our data.
-  TlsVectorEntry* tls_data = new TlsVectorEntry[kThreadLocalStorageSize];
-  memcpy(tls_data, stack_allocated_tls_data, sizeof(stack_allocated_tls_data));
-  SetTlsVectorValue(key, tls_data, TlsVectorState::kInUse);
+  // SAFETY: `tls_entries` is a raw pointer to a heap-allocated array of size
+  // kThreadLocalStorageSize.
+  base::span<TlsVectorEntry> UNSAFE_BUFFERS(tls_data(
+      new TlsVectorEntry[kThreadLocalStorageSize], kThreadLocalStorageSize));
+  tls_data.copy_from(stack_allocated_tls_data);
+  SetTlsVectorValue(key, tls_data.data(), TlsVectorState::kInUse);
   return tls_data;
 }
 
@@ -328,13 +331,18 @@ void OnThreadExitInternal(TlsVectorEntry* tls_data) {
   // allocated vector, so that we don't have dependence on our allocator after
   // we have called all g_tls_metadata destructors. (i.e., don't even call
   // delete[] after we're done with destructors.)
-  TlsVectorEntry stack_allocated_tls_data[kThreadLocalStorageSize];
-  memcpy(stack_allocated_tls_data, tls_data, sizeof(stack_allocated_tls_data));
+  std::array<TlsVectorEntry, kThreadLocalStorageSize> stack_allocated_tls_data;
+  // SAFETY: This was allocated in ConstructTlsVector() from using
+  // kThreadLocalStorageSize.
+  base::span<TlsVectorEntry> data_span =
+      UNSAFE_BUFFERS(base::span(tls_data, kThreadLocalStorageSize));
+  std::ranges::copy(data_span, stack_allocated_tls_data.begin());
   // Ensure that any re-entrant calls change the temp version.
   PlatformThreadLocalStorage::TLSKey key =
       g_native_tls_key.load(std::memory_order_relaxed);
-  SetTlsVectorValue(key, stack_allocated_tls_data, TlsVectorState::kDestroying);
-  delete[] tls_data;  // Our last dependence on an allocator.
+  SetTlsVectorValue(key, stack_allocated_tls_data.data(),
+                    TlsVectorState::kDestroying);
+  delete[] tls_data;  // Our last dependence on an allocator
 
   size_t remaining_attempts = kMaxDestructorIterations + 1;
   bool need_to_scan_destructors = true;
@@ -342,10 +350,10 @@ void OnThreadExitInternal(TlsVectorEntry* tls_data) {
     need_to_scan_destructors = false;
 
     // Snapshot the TLS Metadata so we don't have to lock on every access.
-    TlsMetadata tls_metadata[kThreadLocalStorageSize];
+    std::array<TlsMetadata, kThreadLocalStorageSize> tls_metadata;
     {
       base::AutoLock auto_lock(*GetTLSMetadataLock());
-      memcpy(tls_metadata, g_tls_metadata, sizeof(g_tls_metadata));
+      std::ranges::copy(g_tls_metadata, tls_metadata.begin());
     }
 
     // We destroy slots in reverse order (i.e. destroy the first-created slot
@@ -361,16 +369,16 @@ void OnThreadExitInternal(TlsVectorEntry* tls_data) {
     struct OrderedSlot {
       uint32_t sequence_num;
       uint16_t slot;
-    } slot_destruction_order[kThreadLocalStorageSize];
+    };
+    std::array<OrderedSlot, kThreadLocalStorageSize> slot_destruction_order;
     for (uint16_t i = 0; i < kThreadLocalStorageSize; ++i) {
       slot_destruction_order[i].sequence_num = tls_metadata[i].sequence_num;
       slot_destruction_order[i].slot = i;
     }
-    std::sort(std::begin(slot_destruction_order),
-              std::end(slot_destruction_order),
-              [](const OrderedSlot& s1, const OrderedSlot& s2) {
-                return s1.sequence_num > s2.sequence_num;
-              });
+    std::ranges::sort(slot_destruction_order,
+                      [](const OrderedSlot& s1, const OrderedSlot& s2) {
+                        return s1.sequence_num > s2.sequence_num;
+                      });
 
     for (const auto& ordered_slot : slot_destruction_order) {
       size_t slot = ordered_slot.slot;
@@ -464,9 +472,7 @@ bool ThreadLocalStorage::HasBeenDestroyed() {
 void ThreadLocalStorage::Slot::Initialize(TLSDestructorFunc destructor) {
   // The heap sampler uses TLS internally. Disable allocation sampling before
   // allocating TLS-internal structures, to safeguard against reentrancy.
-#if BUILDFLAG(IS_NACL)
-  // Heap sampler isn't built under NACL.
-#elif BUILDFLAG(IS_IOS) && !PA_BUILDFLAG(USE_ALLOCATOR_SHIM)
+#if BUILDFLAG(IS_IOS) && !PA_BUILDFLAG(USE_ALLOCATOR_SHIM)
   // Heap sampler is only built on IOS when the allocator shim is enabled.
 #else
   base::PoissonAllocationSampler::ScopedMuteThreadSamples mute_heap_sampler;
@@ -517,11 +523,15 @@ void ThreadLocalStorage::Slot::Free() {
 }
 
 void* ThreadLocalStorage::Slot::Get() const {
-  TlsVectorEntry* tls_data = nullptr;
+  TlsVectorEntry* tls_vector = nullptr;
   const TlsVectorState state = GetTlsVectorStateAndValue(
-      g_native_tls_key.load(std::memory_order_relaxed), &tls_data);
+      g_native_tls_key.load(std::memory_order_relaxed), &tls_vector);
+  // SAFETY: The span is either empty or points to `kThreadLocalStorageSize`
+  // elements allocated in `ConstructTlsVector`.
+  base::span<TlsVectorEntry> UNSAFE_BUFFERS(
+      tls_data(tls_vector, tls_vector ? kThreadLocalStorageSize : 0));
   DCHECK_NE(state, TlsVectorState::kDestroyed);
-  if (!tls_data) {
+  if (tls_data.empty()) {
     return nullptr;
   }
   DCHECK_LT(slot_, kThreadLocalStorageSize);
@@ -533,11 +543,15 @@ void* ThreadLocalStorage::Slot::Get() const {
 }
 
 void ThreadLocalStorage::Slot::Set(void* value) {
-  TlsVectorEntry* tls_data = nullptr;
+  TlsVectorEntry* tls_vector = nullptr;
   const TlsVectorState state = GetTlsVectorStateAndValue(
-      g_native_tls_key.load(std::memory_order_relaxed), &tls_data);
+      g_native_tls_key.load(std::memory_order_relaxed), &tls_vector);
+  // SAFETY: The span is either empty or points to `kThreadLocalStorageSize`
+  // elements allocated in `ConstructTlsVector`.
+  base::span<TlsVectorEntry> UNSAFE_BUFFERS(
+      tls_data(tls_vector, tls_vector ? kThreadLocalStorageSize : 0));
   DCHECK_NE(state, TlsVectorState::kDestroyed);
-  if (!tls_data) [[unlikely]] {
+  if (tls_data.empty()) [[unlikely]] {
     if (!value) {
       return;
     }

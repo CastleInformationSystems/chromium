@@ -10,11 +10,12 @@
 #include <algorithm>
 #include <memory>
 #include <numeric>
+#include <optional>
+#include <string>
 #include <utility>
 
 #include "base/auto_reset.h"
 #include "base/containers/adapters.h"
-#include "base/containers/contains.h"
 #include "base/i18n/case_conversion.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
@@ -37,6 +38,10 @@
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
+#include "ui/gfx/geometry/rrect_f.h"
+#include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/geometry/vector2d.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/paint_vector_icon.h"
@@ -53,6 +58,7 @@
 #include "ui/views/controls/menu/menu_separator.h"
 #include "ui/views/controls/menu/submenu_view.h"
 #include "ui/views/controls/separator.h"
+#include "ui/views/property_effects.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/style/typography_provider.h"
 #include "ui/views/vector_icons.h"
@@ -93,6 +99,14 @@ VerticalSeparator::VerticalSeparator() {
 BEGIN_METADATA(VerticalSeparator)
 END_METADATA
 
+std::u16string GetBadgeString(ui::NewBadgeType new_badge_type) {
+  switch (new_badge_type) {
+    case ui::NewBadgeType::kNew:
+      return l10n_util::GetStringUTF16(IDS_NEW_BADGE);
+    case ui::NewBadgeType::kPreview:
+      return l10n_util::GetStringUTF16(IDS_PREVIEW_BADGE);
+  }
+}
 }  // namespace
 
 // MenuItemView ---------------------------------------------------------------
@@ -281,7 +295,7 @@ bool MenuItemView::IsBubble(MenuAnchorPosition anchor) {
 std::u16string MenuItemView::GetAccessibleNameForMenuItem(
     const std::u16string& item_text,
     const std::u16string& minor_text,
-    bool is_new_feature) {
+    std::optional<ui::NewBadgeType> new_badge_type) {
   std::u16string accessible_name = item_text;
 
   // Filter out the "&" for accessibility clients.
@@ -304,9 +318,19 @@ std::u16string MenuItemView::GetAccessibleNameForMenuItem(
     accessible_name.append(minor_text);
   }
 
-  if (is_new_feature) {
+  if (new_badge_type.has_value()) {
     accessible_name.push_back(' ');
-    accessible_name.append(GetNewBadgeAccessibleDescription());
+
+    switch (new_badge_type.value()) {
+      case ui::NewBadgeType::kNew:
+        accessible_name.append(
+            l10n_util::GetStringUTF16(IDS_NEW_BADGE_SCREEN_READER_MESSAGE));
+        break;
+      case ui::NewBadgeType::kPreview:
+        accessible_name.append(
+            l10n_util::GetStringUTF16(IDS_PREVIEW_BADGE_SCREEN_READER_MESSAGE));
+        break;
+    }
   }
 
   return accessible_name;
@@ -340,7 +364,7 @@ MenuItemView* MenuItemView::AddMenuItemAt(
     submenu_->SetBorderColorId(submenu_background_color);
     if (submenu_background_color.has_value()) {
       submenu_->SetBackground(
-          views::CreateThemedSolidBackground(submenu_background_color.value()));
+          views::CreateSolidBackground(submenu_background_color.value()));
     }
   }
   DCHECK_LE(index, submenu_->children().size());
@@ -489,7 +513,11 @@ bool MenuItemView::HasSubmenu() const {
   return (submenu_ != nullptr);
 }
 
-SubmenuView* MenuItemView::GetSubmenu() const {
+SubmenuView* MenuItemView::GetSubmenu() {
+  return submenu_.get();
+}
+
+const SubmenuView* MenuItemView::GetSubmenu() const {
   return submenu_.get();
 }
 
@@ -523,6 +551,11 @@ void MenuItemView::SetMinorText(const std::u16string& minor_text) {
   invalidate_dimensions();  // Triggers preferred size recalculation.
 }
 
+void MenuItemView::SetMinorTextIsUrl(bool is_url) {
+  minor_text_is_url_ = is_url;
+  invalidate_dimensions();  // Triggers preferred size recalculation.
+}
+
 void MenuItemView::SetMinorIcon(const ui::ImageModel& minor_icon) {
   minor_icon_ = minor_icon;
   invalidate_dimensions();  // Triggers preferred size recalculation.
@@ -536,7 +569,7 @@ void MenuItemView::SetSelected(bool selected) {
   selected_ = selected;
   UpdateAccessibleSelection();
   UpdateSelectionBasedStateIfChanged(PaintMode::kNormal);
-  OnPropertyChanged(&selected_, kPropertyEffectsPaint);
+  OnPropertyChanged(&selected_, PropertyEffects::kPaint);
 }
 
 base::CallbackListSubscription MenuItemView::AddSelectedChangedCallback(
@@ -567,6 +600,10 @@ void MenuItemView::SetIcon(const ui::ImageModel& icon) {
   if (icon.IsEmpty()) {
     SetIconView(nullptr);
     return;
+  }
+
+  if (icon.IsVectorIcon()) {
+    icon_color_ = icon.GetVectorIcon().color();
   }
 
   auto icon_view = std::make_unique<ImageView>();
@@ -796,23 +833,17 @@ ProposedLayout MenuItemView::CalculateProposedLayout(
 
     // Position the icons.
     const MenuConfig& config = MenuConfig::instance();
-    const int icon_x = GetContentStart();
+
     if (radio_check_image_view_) {
+      const int x = CalculateIconX(radio_check_image_view_);
       const int y = (layout.host_size.height() - kMenuCheckSize) / 2;
       layout.child_layouts.emplace_back(
           radio_check_image_view_.get(), radio_check_image_view_->GetVisible(),
-          gfx::Rect(icon_x, y, kMenuCheckSize, kMenuCheckSize));
+          gfx::Rect(x, y, kMenuCheckSize, kMenuCheckSize));
     }
     if (icon_view_) {
       const gfx::Size preferred_size = icon_view_->GetPreferredSize({});
-      int x = (config.icons_in_label ? submenu->label_start() : icon_x) +
-              ((submenu->icon_area_width() - preferred_size.width()) / 2);
-      // If this is a checkbox or radio, then it needs space for both the
-      // radio/check image and an icon, so move the icon to where the label
-      // would start.
-      if (type_ == Type::kCheckbox || type_ == Type::kRadio) {
-        x = submenu->label_start();
-      }
+      const int x = CalculateIconX(icon_view_);
       const int y = (layout.host_size.height() - preferred_size.height()) / 2;
       layout.child_layouts.emplace_back(
           icon_view_.get(), icon_view_->GetVisible(),
@@ -857,9 +888,11 @@ void MenuItemView::SetForcedVisualSelection(bool selected) {
   SchedulePaint();
 }
 
-void MenuItemView::SetCornerRadius(int radius) {
+void MenuItemView::SetBottomCornersRadius(int lower_left_radius,
+                                          int lower_right_radius) {
   DCHECK_EQ(Type::kHighlighted, type_);
-  corner_radius_ = radius;
+  bottom_rounded_corners_ =
+      gfx::RoundedCornersF(0, 0, lower_left_radius, lower_right_radius);
   invalidate_dimensions();  // Triggers preferred size recalculation.
 }
 
@@ -868,14 +901,10 @@ void MenuItemView::SetAlerted() {
   SchedulePaint();
 }
 
-bool MenuItemView::ShouldShowNewBadge() const {
-  return is_new_;
-}
-
 bool MenuItemView::IsTraversableByKeyboard() const {
   bool ignore_enabled =
       ui::AXPlatform::GetInstance().GetMode().has_mode(ui::AXMode::kNativeAPIs);
-  return GetVisible() && (ignore_enabled || GetEnabled());
+  return GetVisible() && (ignore_enabled || GetEnabledInViewsSubtree());
 }
 
 int MenuItemView::GetItemHorizontalBorder() const {
@@ -884,10 +913,6 @@ int MenuItemView::GetItemHorizontalBorder() const {
   return (controller && controller->use_ash_system_ui_layout())
              ? config.ash_item_horizontal_border_padding
              : config.item_horizontal_border_padding;
-}
-
-std::u16string MenuItemView::GetNewBadgeAccessibleDescription() {
-  return l10n_util::GetStringUTF16(IDS_NEW_BADGE_SCREEN_READER_MESSAGE);
 }
 
 MenuItemView::MenuItemView(MenuItemView* parent,
@@ -930,8 +955,9 @@ MenuItemView::MenuItemView(MenuItemView* parent,
 
   visible_changed_callback_ = AddVisibleChangedCallback(base::BindRepeating(
       &MenuItemView::UpdateAccessibleSelection, base::Unretained(this)));
-  enabled_changed_callback_ = AddEnabledChangedCallback(base::BindRepeating(
-      &MenuItemView::UpdateAccessibleSelection, base::Unretained(this)));
+  enabled_changed_callback_ =
+      AddEnabledInViewsSubtreeChangedCallback(base::BindRepeating(
+          &MenuItemView::UpdateAccessibleSelection, base::Unretained(this)));
 
   UpdateAccessibleSelection();
   UpdateAccessibleKeyShortcuts();
@@ -1066,6 +1092,26 @@ void MenuItemView::OnPaintImpl(gfx::Canvas* canvas, PaintMode mode) {
 
   const Colors colors = CalculateColors(paint_as_selected);
 
+  // Paint the icon for drag handles. In normal mode, the icon is painted by
+  // View::PaintChildren().
+  if (icon_view_ && icon_view_->GetVisible() && mode == PaintMode::kForDrag) {
+    const gfx::Size preferred_size = icon_view_->GetPreferredSize({});
+    // Use the shared helper function to determine the X coordinate.
+    const int x = CalculateIconX(icon_view_);
+    const int y = (height() - preferred_size.height()) / 2;
+    gfx::Rect icon_bounds(x, y, preferred_size.width(),
+                          preferred_size.height());
+    AdjustBoundsForRTLUI(&icon_bounds);
+
+    const gfx::ImageSkia image =
+        icon_view_->GetImageModel().Rasterize(GetColorProvider());
+    if (!image.isNull()) {
+      cc::PaintFlags paint_flags;
+      canvas->DrawImageInt(image, icon_bounds.x(), icon_bounds.y(),
+                           paint_flags);
+    }
+  }
+
   const gfx::FontList& font_list = GetFontList();
 
   // Calculate the margins.
@@ -1100,12 +1146,12 @@ void MenuItemView::OnPaintImpl(gfx::Canvas* canvas, PaintMode mode) {
                                     colors.minor_fg_color, text_bounds, flags);
   }
 
-  if (ShouldShowNewBadge()) {
-    BadgePainter::PaintBadge(canvas, this,
-                             label_start +
-                                 gfx::GetStringWidth(title(), font_list) +
-                                 BadgePainter::kBadgeHorizontalMargin,
-                             top_margin, new_badge_text_, font_list);
+  if (new_badge_type_.has_value()) {
+    BadgePainter::PaintBadge(
+        canvas, this,
+        label_start + gfx::GetStringWidth(title(), font_list) +
+            BadgePainter::kBadgeHorizontalMargin,
+        top_margin, GetBadgeString(new_badge_type_.value()), font_list);
   }
 
   PaintMinorIconAndText(canvas, colors.minor_fg_color);
@@ -1150,14 +1196,19 @@ void MenuItemView::PaintBackground(gfx::Canvas* canvas,
     flags.setAntiAlias(true);
     flags.setStyle(cc::PaintFlags::kFill_Style);
     flags.setColor(color);
-    // Draw a rounded rect that spills outside of the clipping area, so that the
-    // rounded corners only show in the bottom 2 corners. Note that
-    // |corner_radius_| should only be set when the highlighted item is at the
-    // end of the menu.
-    gfx::RectF spilling_rect(GetLocalBounds());
-    spilling_rect.set_y(spilling_rect.y() - corner_radius_);
-    spilling_rect.set_height(spilling_rect.height() + corner_radius_);
-    canvas->DrawRoundRect(spilling_rect, corner_radius_, flags);
+
+    // Note that `bottom_rounded_corners_` should only be set when the
+    // highlighted item is at the bottom of the menu.
+    SkRRect rounded_rect;
+    SkVector radii[4]{{0, 0},
+                      {0, 0},
+                      {bottom_rounded_corners_.lower_right(),
+                       bottom_rounded_corners_.lower_right()},
+                      {bottom_rounded_corners_.lower_left(),
+                       bottom_rounded_corners_.lower_left()}};
+    rounded_rect.setRectRadii(gfx::RectFToSkRect(gfx::RectF(GetLocalBounds())),
+                              radii);
+    canvas->sk_canvas()->drawRRect(rounded_rect, flags);
   } else if (paint_as_selected) {
     gfx::Rect item_bounds = GetLocalBounds();
     if (type_ == Type::kActionableSubMenu) {
@@ -1209,6 +1260,9 @@ void MenuItemView::PaintMinorIconAndText(gfx::Canvas* canvas, SkColor color) {
     render_text->SetDisplayRect(minor_text_bounds);
     render_text->SetHorizontalAlignment(base::i18n::IsRTL() ? gfx::ALIGN_LEFT
                                                             : gfx::ALIGN_RIGHT);
+    if (GetMinorTextIsUrl()) {
+      render_text->SetDirectionalityMode(gfx::DIRECTIONALITY_AS_URL);
+    }
     render_text->Draw(canvas);
   }
 
@@ -1250,7 +1304,7 @@ SkColor MenuItemView::GetTextColor(bool minor, bool paint_as_selected) const {
   style::TextStyle text_style = style::STYLE_PRIMARY;
   if (type_ == Type::kHighlighted) {
     text_style = style::STYLE_HIGHLIGHTED;
-  } else if (!GetEnabled()) {
+  } else if (!GetEnabledInViewsSubtree()) {
     text_style = style::STYLE_DISABLED;
   } else if (paint_as_selected) {
     text_style = style::STYLE_SELECTED;
@@ -1289,8 +1343,9 @@ std::u16string MenuItemView::CalculateAccessibleName() const {
   } else {
     item_text = title_;
   }
+
   return GetAccessibleNameForMenuItem(item_text, GetMinorText(),
-                                      ShouldShowNewBadge());
+                                      new_badge_type_);
 }
 
 void MenuItemView::DestroyAllMenuHosts() {
@@ -1365,10 +1420,12 @@ MenuItemView::MenuItemDimensions MenuItemView::CalculateDimensions() const {
     dimensions.standard_width += LayoutProvider::Get()->GetDistanceMetric(
         views::DISTANCE_RELATED_LABEL_HORIZONTAL);
   }
-  if (ShouldShowNewBadge()) {
+  if (new_badge_type_.has_value()) {
     dimensions.standard_width +=
         BadgePainter::kBadgeHorizontalMargin +
-        views::BadgePainter::GetBadgeSize(new_badge_text_, font_list).width();
+        views::BadgePainter::GetBadgeSize(
+            GetBadgeString(new_badge_type_.value()), font_list)
+            .width();
   }
 
   if (use_ash_system_ui_layout) {
@@ -1477,6 +1534,10 @@ std::u16string MenuItemView::GetMinorText() const {
              : minor_text_;
 }
 
+bool MenuItemView::GetMinorTextIsUrl() const {
+  return minor_text_is_url_;
+}
+
 ui::ImageModel MenuItemView::GetMinorIcon() const {
   return minor_icon_;
 }
@@ -1552,19 +1613,38 @@ void MenuItemView::UpdateSelectionBasedState(bool paint_as_selected) {
         radio_icon, radio_icon_color, kMenuCheckSize));
   }
 
-  // Update any vector icons if a custom color is used or if the icon is
-  // disabled.
-  if ((!GetEnabled() || foreground_color_id_.has_value()) && icon_view_) {
+  // Update the main icon view color.
+  if (icon_view_) {
     ui::ImageModel icon_model = icon_view_->GetImageModel();
     if (!icon_model.IsEmpty() && icon_model.IsVectorIcon()) {
       ui::VectorIconModel model = icon_model.GetVectorIcon();
       const gfx::VectorIcon* icon = model.vector_icon();
-      const ui::ImageModel& image_model = ui::ImageModel::FromVectorIcon(
-          *icon,
-          GetEnabled()
-              ? GetColorProvider()->GetColor(foreground_color_id_.value())
-              : GetColorProvider()->GetColor(ui::kColorMenuIconDisabled),
-          model.icon_size());
+
+      ui::ColorVariant icon_color =
+          icon_color_.has_value() ? icon_color_.value() : colors.icon_color;
+
+      if (!GetEnabledInViewsSubtree()) {
+        // Disabled color.
+        icon_color = GetColorProvider()->GetColor(ui::kColorMenuIconDisabled);
+      } else if (paint_as_selected) {
+        // Selected color.
+        if (foreground_color_id_.has_value() &&
+            !selected_color_id_.has_value()) {
+          // Use foreground color if selected color is unset.
+          icon_color =
+              GetColorProvider()->GetColor(foreground_color_id_.value());
+        } else {
+          // Use calculated icon color if icon color is unset or default.
+          const bool is_default_icon =
+              !icon_color_.has_value() ||
+              icon_color_.value() == ui::kColorMenuIcon;
+          if (is_default_icon) {
+            icon_color = colors.icon_color;
+          }
+        }
+      }
+      const ui::ImageModel& image_model =
+          ui::ImageModel::FromVectorIcon(*icon, icon_color, model.icon_size());
       icon_view_->SetImage(image_model);
     }
   }
@@ -1580,8 +1660,53 @@ bool MenuItemView::ShouldPaintAsSelected(PaintMode mode) const {
 
 bool MenuItemView::IsScheduledForDeletion() const {
   return parent_menu_item_ &&
-         (base::Contains(parent_menu_item_->removed_items_, this) ||
+         (std::ranges::contains(parent_menu_item_->removed_items_, this) ||
           parent_menu_item_->IsScheduledForDeletion());
+}
+
+int MenuItemView::CalculateIconX(const ImageView* icon_view) const {
+  DCHECK(icon_view);
+
+  const SubmenuView* const submenu = GetContainingSubmenu();
+
+  // Case 1: The check or radio icon (primary icon for checkbox/radio items).
+  if (icon_view == radio_check_image_view_) {
+    // The check/radio icon is always placed at the start of the content area
+    // (the gutter), aligned left.
+    return GetContentStart();
+  }
+
+  // Case 2: The standard icon (icon_view_).
+  CHECK_EQ(icon_view, icon_view_);
+
+  // If this is a checkbox or radio item that also has a secondary icon
+  // (icon_view_), the primary icon (radio_check_image_view_) occupies the
+  // standard icon slot (Case 1), and this secondary icon is moved to where the
+  // label starts.
+  if (type_ == Type::kCheckbox || type_ == Type::kRadio) {
+    return submenu->label_start();
+  }
+
+  // For other item types (kNormal, kSubMenu, etc.), calculate the standard icon
+  // position.
+  const MenuConfig& config = MenuConfig::instance();
+
+  int icon_area_start_x;
+  if (config.icons_in_label) {
+    // Icons start where the label starts.
+    icon_area_start_x = submenu->label_start();
+  } else {
+    // Icons start at the beginning of the content area (the gutter).
+    icon_area_start_x = GetContentStart();
+  }
+
+  // Center the icon within the designated icon area width for the submenu.
+  const gfx::Size preferred_size = icon_view->GetPreferredSize({});
+  const int icon_area_width = submenu->icon_area_width();
+  const int icon_width = preferred_size.width();
+  const int centering_offset = (icon_area_width - icon_width) / 2;
+
+  return icon_area_start_x + centering_offset;
 }
 
 int MenuItemView::GetVerticalMargin() const {

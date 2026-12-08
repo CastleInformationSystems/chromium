@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "remoting/host/chromoting_host.h"
 
 #include <array>
@@ -18,6 +13,7 @@
 #include <vector>
 
 #include "base/functional/callback_helpers.h"
+#include "base/location.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -47,10 +43,10 @@
 #include "remoting/protocol/fake_connection_to_client.h"
 #include "remoting/protocol/protocol_mock_objects.h"
 #include "remoting/protocol/session.h"
-#include "remoting/protocol/session_config.h"
 #include "remoting/protocol/session_manager.h"
 #include "remoting/protocol/transport.h"
 #include "remoting/protocol/transport_context.h"
+#include "remoting/signaling/session_config.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -64,7 +60,6 @@ using ::remoting::protocol::MockHostStub;
 using ::remoting::protocol::MockSession;
 using ::remoting::protocol::MockVideoStub;
 using ::remoting::protocol::Session;
-using ::remoting::protocol::SessionConfig;
 
 using testing::_;
 using testing::AnyNumber;
@@ -74,7 +69,6 @@ using testing::DeleteArg;
 using testing::DoAll;
 using testing::Expectation;
 using testing::InSequence;
-using testing::Invoke;
 using testing::InvokeArgument;
 using testing::InvokeWithoutArgs;
 using testing::Return;
@@ -104,6 +98,7 @@ class ChromotingHostTest : public testing::Test {
     host_ = std::make_unique<ChromotingHost>(
         desktop_environment_factory_.get(),
         base::WrapUnique(session_manager_.get()),
+        /* secondary_session_manager */ nullptr,
         protocol::TransportContext::ForTests(protocol::TransportRole::SERVER),
         task_runner_,  // Audio
         task_runner_,  // Video encode
@@ -432,8 +427,49 @@ TEST_F(ChromotingHostTest, IncomingSessionAccepted) {
   MockSession* session = session_unowned1_.get();
   protocol::SessionManager::IncomingSessionResponse response =
       protocol::SessionManager::DECLINE;
-  host_->OnIncomingSession(session_unowned1_.release(), &response);
+  std::string rejection_reason;
+  base::Location rejection_location;
+  host_->OnIncomingSession(session_unowned1_.release(), &response,
+                           &rejection_reason, &rejection_location);
   EXPECT_EQ(protocol::SessionManager::ACCEPT, response);
+  EXPECT_TRUE(rejection_reason.empty());
+  EXPECT_EQ(nullptr, rejection_location.program_counter());
+
+  EXPECT_CALL(*session, Close(_, _, _))
+      .WillOnce(InvokeWithoutArgs(
+          this, &ChromotingHostTest::NotifyConnectionClosed1));
+  ShutdownHost();
+}
+
+TEST_F(ChromotingHostTest, SessionAcceptedWhenSecondarySessionManagerExists) {
+  // Create a new `session_manager_` to prevent dangling rawptr issues when
+  // creating a new `host_` instance.
+  session_manager_ = new protocol::MockSessionManager();
+  auto secondary_session_manager =
+      std::make_unique<protocol::MockSessionManager>();
+  host_ = std::make_unique<ChromotingHost>(
+      desktop_environment_factory_.get(),
+      base::WrapUnique(session_manager_.get()),
+      std::move(secondary_session_manager),
+      protocol::TransportContext::ForTests(protocol::TransportRole::SERVER),
+      task_runner_,  // Audio
+      task_runner_,  // Video encode
+      DesktopEnvironmentOptions::CreateDefault(), base::NullCallback(),
+      &local_session_policies_provider_);
+  host_->status_monitor()->AddStatusObserver(&host_status_observer_);
+
+  StartHost();
+
+  MockSession* session = session_unowned1_.get();
+  protocol::SessionManager::IncomingSessionResponse response =
+      protocol::SessionManager::DECLINE;
+  std::string rejection_reason;
+  base::Location rejection_location;
+  host_->OnIncomingSession(session_unowned1_.release(), &response,
+                           &rejection_reason, &rejection_location);
+  EXPECT_EQ(protocol::SessionManager::ACCEPT, response);
+  EXPECT_TRUE(rejection_reason.empty());
+  EXPECT_EQ(nullptr, rejection_location.program_counter());
 
   EXPECT_CALL(*session, Close(_, _, _))
       .WillOnce(InvokeWithoutArgs(
@@ -446,6 +482,8 @@ TEST_F(ChromotingHostTest, LoginBackOffTriggersIfClientsDoNotAuthenticate) {
 
   protocol::SessionManager::IncomingSessionResponse response =
       protocol::SessionManager::DECLINE;
+  std::string rejection_reason;
+  base::Location rejection_location;
   std::array<protocol::Session::EventHandler*, kNumFailuresIgnored + 1>
       session_event_handlers;
   for (auto*& session_event_handler : session_event_handlers) {
@@ -462,8 +500,11 @@ TEST_F(ChromotingHostTest, LoginBackOffTriggersIfClientsDoNotAuthenticate) {
           session_event_handler->OnSessionStateChange(Session::CLOSED);
         }));
     // Simulate the incoming connection.
-    host_->OnIncomingSession(session.release(), &response);
+    host_->OnIncomingSession(session.release(), &response, &rejection_reason,
+                             &rejection_location);
     EXPECT_EQ(protocol::SessionManager::ACCEPT, response);
+    EXPECT_TRUE(rejection_reason.empty());
+    EXPECT_EQ(nullptr, rejection_location.program_counter());
     // Begin authentication; this will increase the backoff count, and since
     // OnSessionAuthenticated is never called, the host should only allow
     // kNumFailuresIgnored + 1 connections before beginning the backoff.
@@ -472,8 +513,11 @@ TEST_F(ChromotingHostTest, LoginBackOffTriggersIfClientsDoNotAuthenticate) {
   }
 
   // As this is connection kNumFailuresIgnored + 2, it should be rejected.
-  host_->OnIncomingSession(session_unowned2_.get(), &response);
+  host_->OnIncomingSession(session_unowned2_.get(), &response,
+                           &rejection_reason, &rejection_location);
   EXPECT_EQ(protocol::SessionManager::OVERLOAD, response);
+  EXPECT_FALSE(rejection_reason.empty());
+  EXPECT_NE(nullptr, rejection_location.program_counter());
   EXPECT_EQ(host_->client_sessions_for_tests().size(), kNumFailuresIgnored + 1);
 
   // Shut down host while objects owned by this test are still in scope.
@@ -485,6 +529,8 @@ TEST_F(ChromotingHostTest, LoginBackOffResetsIfClientsAuthenticate) {
 
   protocol::SessionManager::IncomingSessionResponse response =
       protocol::SessionManager::DECLINE;
+  std::string rejection_reason;
+  base::Location rejection_location;
   std::array<protocol::Session::EventHandler*, kNumFailuresIgnored + 1>
       session_event_handlers;
   for (auto*& session_event_handler : session_event_handlers) {
@@ -501,8 +547,11 @@ TEST_F(ChromotingHostTest, LoginBackOffResetsIfClientsAuthenticate) {
           session_event_handler->OnSessionStateChange(Session::CLOSED);
         }));
     // Simulate the incoming connection.
-    host_->OnIncomingSession(session.release(), &response);
+    host_->OnIncomingSession(session.release(), &response, &rejection_reason,
+                             &rejection_location);
     EXPECT_EQ(protocol::SessionManager::ACCEPT, response);
+    EXPECT_TRUE(rejection_reason.empty());
+    EXPECT_EQ(nullptr, rejection_location.program_counter());
     // Begin authentication; this will increase the backoff count
     host_->OnSessionAuthenticating(
         host_->client_sessions_for_tests().front().get());
@@ -527,8 +576,11 @@ TEST_F(ChromotingHostTest, LoginBackOffResetsIfClientsAuthenticate) {
       .WillOnce(InvokeWithoutArgs([&session_event_handler]() {
         session_event_handler->OnSessionStateChange(Session::CLOSED);
       }));
-  host_->OnIncomingSession(session.release(), &response);
+  host_->OnIncomingSession(session.release(), &response, &rejection_reason,
+                           &rejection_location);
   EXPECT_EQ(protocol::SessionManager::ACCEPT, response);
+  EXPECT_TRUE(rejection_reason.empty());
+  EXPECT_EQ(nullptr, rejection_location.program_counter());
 
   // Shut down host while objects owned by this test are still in scope.
   ShutdownHost();
@@ -549,7 +601,8 @@ TEST_F(ChromotingHostTest, DISABLED_OnSessionRouteChange) {
 }
 
 TEST_F(ChromotingHostTest, ExtraSessionPoliciesValidator) {
-  SessionPolicies session_policies{.host_username_match_required = true};
+  SessionPolicies session_policies;
+  session_policies.host_username_match_required = true;
   local_session_policies_provider_.set_local_policies(session_policies);
   base::MockCallback<ChromotingHost::SessionPoliciesValidator> mock_validator;
   EXPECT_CALL(mock_validator, Run(session_policies))

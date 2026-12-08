@@ -25,6 +25,7 @@
 #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/assertions.h"
@@ -202,8 +203,8 @@ void AutoplayPolicy::StartAutoplayMutedWhenVisible() {
 
   autoplay_intersection_observer_ = IntersectionObserver::Create(
       element_->GetDocument(),
-      WTF::BindRepeating(&AutoplayPolicy::OnIntersectionChangedForAutoplay,
-                         WrapWeakPersistent(this)),
+      BindRepeating(&AutoplayPolicy::OnIntersectionChangedForAutoplay,
+                    WrapWeakPersistent(this)),
       LocalFrameUkmAggregator::kMediaIntersectionObserver,
       IntersectionObserver::Params{
           .thresholds = {IntersectionObserver::kMinimumThreshold}});
@@ -286,10 +287,18 @@ bool AutoplayPolicy::HasTransientUserActivation() const {
 }
 
 std::optional<DOMExceptionCode> AutoplayPolicy::RequestPlay() {
-  if (RuntimeEnabledFeatures::
-          MediaPlaybackWhileNotVisiblePermissionPolicyEnabled() &&
-      !CanPlayWhileHidden() && IsFrameHidden()) {
-    return DOMExceptionCode::kNotAllowedError;
+  if (!CanPlayWhileHidden()) {
+    // The "media-playback-while-not-visible" permission policy default value
+    // was overridden, which means that either this frame or an ancestor frame
+    // changed the permission policy's default value. This should only happen if
+    // the MediaPlaybackWhileNotVisiblePermissionPolicyEnabled runtime flag is
+    // enabled.
+    UseCounter::Count(
+        element_->GetExecutionContext(),
+        WebFeature::kMediaPlaybackWhileNotVisiblePermissionPolicy);
+    if (IsFrameHidden()) {
+      return DOMExceptionCode::kNotAllowedError;
+    }
   }
 
   if (!HasTransientUserActivation()) {
@@ -389,15 +398,15 @@ void AutoplayPolicy::OnIntersectionChangedForAutoplay(
 
       if (self->element_->can_autoplay_ && self->element_->Autoplay()) {
         self->element_->PauseInternal(
-            HTMLMediaElement::PlayPromiseError::kPaused_AutoplayAutoPause);
+            WebMediaPlayer::PauseReason::kAutoplayAutoPause);
         self->element_->can_autoplay_ = true;
       }
     };
 
     element_->GetDocument()
         .GetTaskRunner(TaskType::kInternalMedia)
-        ->PostTask(FROM_HERE, WTF::BindOnce(pause_and_preserve_autoplay,
-                                            WrapWeakPersistent(this)));
+        ->PostTask(FROM_HERE, BindOnce(pause_and_preserve_autoplay,
+                                       WrapWeakPersistent(this)));
     return;
   }
 
@@ -417,8 +426,7 @@ void AutoplayPolicy::OnIntersectionChangedForAutoplay(
 
   element_->GetDocument()
       .GetTaskRunner(TaskType::kInternalMedia)
-      ->PostTask(FROM_HERE,
-                 WTF::BindOnce(maybe_autoplay, WrapWeakPersistent(this)));
+      ->PostTask(FROM_HERE, BindOnce(maybe_autoplay, WrapWeakPersistent(this)));
 }
 
 bool AutoplayPolicy::IsUsingDocumentUserActivationRequiredPolicy() const {

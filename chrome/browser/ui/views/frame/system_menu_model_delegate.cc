@@ -4,14 +4,21 @@
 
 #include "chrome/browser/ui/views/frame/system_menu_model_delegate.h"
 
+#include "base/metrics/user_metrics.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/command_updater.h"
+#include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+#include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_metrics.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/prefs/pref_service.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "ui/base/l10n/l10n_util.h"
 
@@ -22,13 +29,6 @@
 
 #if BUILDFLAG(IS_LINUX)
 #include "chrome/common/pref_names.h"
-#include "components/prefs/pref_service.h"
-#endif
-
-#if BUILDFLAG(ENABLE_GLIC)
-#include "chrome/browser/glic/glic_enabling.h"
-#include "chrome/browser/glic/glic_pref_names.h"
-#include "chrome/browser/glic/resources/grit/glic_browser_resources.h"
 #endif
 
 SystemMenuModelDelegate::SystemMenuModelDelegate(
@@ -51,10 +51,13 @@ bool SystemMenuModelDelegate::IsCommandIdChecked(int command_id) const {
 bool SystemMenuModelDelegate::IsCommandIdEnabled(int command_id) const {
 #if BUILDFLAG(IS_CHROMEOS)
   if (command_id == chromeos::MoveToDesksMenuModel::kMenuCommandId) {
-    return chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu(
-        browser_->window()->GetNativeWindow());
+    return chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu();
   }
 #endif
+  // Disable the glic toggle pin if it is showing and glic is not enabled.
+  if (command_id == IDC_GLIC_TOGGLE_PIN) {
+    return glic::GlicEnabling::IsEnabledForProfile(browser_->profile());
+  }
   return chrome::IsCommandEnabled(browser_, command_id);
 }
 
@@ -70,15 +73,12 @@ bool SystemMenuModelDelegate::IsCommandIdVisible(int command_id) const {
 #endif
 #if BUILDFLAG(IS_CHROMEOS)
   if (command_id == chromeos::MoveToDesksMenuModel::kMenuCommandId) {
-    return chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu(
-        browser_->window()->GetNativeWindow());
+    return chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu();
   }
 #endif
-#if BUILDFLAG(ENABLE_GLIC)
   if (command_id == IDC_GLIC_TOGGLE_PIN) {
     return glic::GlicEnabling::IsEnabledForProfile(browser_->profile());
   }
-#endif
   return true;
 }
 
@@ -89,7 +89,9 @@ bool SystemMenuModelDelegate::GetAcceleratorForCommandId(
 }
 
 bool SystemMenuModelDelegate::IsItemForCommandIdDynamic(int command_id) const {
-  return std::set{IDC_RESTORE_TAB, IDC_GLIC_TOGGLE_PIN}.contains(command_id);
+  return std::set{IDC_RESTORE_TAB, IDC_GLIC_TOGGLE_PIN,
+                  IDC_TOGGLE_VERTICAL_TABS}
+      .contains(command_id);
 }
 
 std::u16string SystemMenuModelDelegate::GetLabelForCommandId(
@@ -116,14 +118,20 @@ std::u16string SystemMenuModelDelegate::GetLabelForCommandId(
         }
       }
       break;
-#if BUILDFLAG(ENABLE_GLIC)
+    case IDC_TOGGLE_VERTICAL_TABS: {
+      auto* controller = tabs::VerticalTabStripStateController::From(browser_);
+      CHECK(controller);
+      string_id = controller->ShouldDisplayVerticalTabs()
+                      ? IDS_SWITCH_TO_HORIZONTAL_TAB
+                      : IDS_SWITCH_TO_VERTICAL_TAB;
+      break;
+    }
     case IDC_GLIC_TOGGLE_PIN:
       string_id = browser_->profile()->GetPrefs()->GetBoolean(
                       glic::prefs::kGlicPinnedToTabstrip)
                       ? IDS_GLIC_UNPIN
                       : IDS_GLIC_PIN;
       break;
-#endif
     default:
       NOTREACHED();
   }
@@ -131,5 +139,35 @@ std::u16string SystemMenuModelDelegate::GetLabelForCommandId(
 }
 
 void SystemMenuModelDelegate::ExecuteCommand(int command_id, int event_flags) {
+  switch (command_id) {
+    case IDC_BOOKMARK_ALL_TABS:
+      base::RecordAction(
+          base::UserMetricsAction("SystemContextMenu_BookmarkAllTabs"));
+      break;
+    case IDC_NEW_TAB:
+      base::RecordAction(base::UserMetricsAction("SystemContextMenu_NewTab"));
+      break;
+    case IDC_RESTORE_TAB:
+      base::RecordAction(
+          base::UserMetricsAction("SystemContextMenu_RestoreTab"));
+      break;
+    case IDC_GROUP_UNGROUPED_TABS:
+      base::RecordAction(
+          base::UserMetricsAction("SystemContextMenu_GroupAllTabs"));
+      break;
+    case IDC_NAME_WINDOW:
+      base::RecordAction(
+          base::UserMetricsAction("SystemContextMenu_NameWindow"));
+      break;
+    case IDC_TOGGLE_VERTICAL_TABS: {
+      auto* controller = tabs::VerticalTabStripStateController::From(browser_);
+      if (controller) {
+        const bool is_vertical = !controller->ShouldDisplayVerticalTabs();
+        tabs::RecordVerticalTabStripModeChanged(
+            is_vertical, tabs::VerticalTabStripEntryPoint::kSystemContextMenu);
+      }
+      break;
+    }
+  }
   chrome::ExecuteCommand(browser_, command_id);
 }

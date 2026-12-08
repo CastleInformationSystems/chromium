@@ -24,7 +24,6 @@
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
-#include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/policy/schema_registry_service.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
@@ -74,7 +73,7 @@ constexpr base::TimeDelta kPolicyRefreshTimeout = base::Seconds(10);
 void OnUserPolicyFatalError(const AccountId& account_id) {
   user_manager::UserManager::Get()->SaveForceOnlineSignin(
       account_id, true /* force_online_signin */);
-  chrome::AttemptUserExit();
+  session_manager::SessionManager::Get()->RequestSignOut();
 }
 
 }  // namespace
@@ -156,7 +155,7 @@ std::unique_ptr<UserCloudPolicyManagerAsh> CreateUserCloudPolicyManagerAsh(
   if (policy_check_required && force_immediate_load) {
     LOG(ERROR) << "Exiting non-stub session because browser restarted before"
                << " profile was initialized.";
-    chrome::AttemptUserExit();
+    session_manager::SessionManager::Get()->RequestSignOut();
     return nullptr;
   }
 
@@ -246,16 +245,18 @@ std::unique_ptr<UserCloudPolicyManagerAsh> CreateUserCloudPolicyManagerAsh(
     store->LoadImmediately();
   }
 
+  // TODO(crbug.com/452305191): Create the right store for ChromeOS.
   std::unique_ptr<UserCloudPolicyManagerAsh> manager =
       std::make_unique<UserCloudPolicyManagerAsh>(
-          profile, std::move(store), std::move(external_data_manager),
+          profile, std::move(store),
+          /*extension_install_store=*/nullptr, std::move(external_data_manager),
           component_policy_cache_dir, enforcement_type,
           g_browser_process->local_state(), policy_refresh_timeout,
           base::BindOnce(&OnUserPolicyFatalError, account_id), account_id,
           base::SingleThreadTaskRunner::GetCurrentDefault());
 
   bool wildcard_match = false;
-  if (connector->IsDeviceEnterpriseManaged() &&
+  if (ash::InstallAttributes::Get()->IsEnterpriseManaged() &&
       ash::UserLoginPermissionTracker::Get()->IsUserAllowlisted(
           account_id.GetUserEmail(), &wildcard_match, user->GetType()) &&
       wildcard_match &&

@@ -54,6 +54,66 @@ void GPURenderPassEncoder::setBindGroup(
       data_span.size(), data_span.data());
 }
 
+void GPURenderPassEncoder::setImmediates(uint32_t range_offset,
+                                         const DOMArrayBufferBase* data,
+                                         uint64_t data_offset,
+                                         ExceptionState& exception_state) {
+  base::span<const uint8_t> data_span;
+  if (!ValidateSetImmediatesAndSubSpan(
+          exception_state, &data_span, range_offset,
+          data->ByteSpanMaybeShared(), 1, data_offset)) {
+    return;
+  }
+
+  GetHandle().SetImmediates(range_offset, data_span.data(), data_span.size());
+}
+
+void GPURenderPassEncoder::setImmediates(uint32_t range_offset,
+                                         const DOMArrayBufferBase* data,
+                                         uint64_t data_offset,
+                                         uint64_t size,
+                                         ExceptionState& exception_state) {
+  base::span<const uint8_t> data_span;
+  if (!ValidateSetImmediatesAndSubSpan(
+          exception_state, &data_span, range_offset,
+          data->ByteSpanMaybeShared(), 1, data_offset, size)) {
+    return;
+  }
+
+  GetHandle().SetImmediates(range_offset, data_span.data(), data_span.size());
+}
+
+void GPURenderPassEncoder::setImmediates(
+    uint32_t range_offset,
+    const MaybeShared<DOMArrayBufferView>& data,
+    uint64_t data_offset,
+    ExceptionState& exception_state) {
+  base::span<const uint8_t> data_span;
+  if (!ValidateSetImmediatesAndSubSpan(
+          exception_state, &data_span, range_offset,
+          data->ByteSpanMaybeShared(), data->TypeSize(), data_offset)) {
+    return;
+  }
+
+  GetHandle().SetImmediates(range_offset, data_span.data(), data_span.size());
+}
+
+void GPURenderPassEncoder::setImmediates(
+    uint32_t range_offset,
+    const MaybeShared<DOMArrayBufferView>& data,
+    uint64_t data_offset,
+    uint64_t size,
+    ExceptionState& exception_state) {
+  base::span<const uint8_t> data_span;
+  if (!ValidateSetImmediatesAndSubSpan(
+          exception_state, &data_span, range_offset,
+          data->ByteSpanMaybeShared(), data->TypeSize(), data_offset, size)) {
+    return;
+  }
+
+  GetHandle().SetImmediates(range_offset, data_span.data(), data_span.size());
+}
+
 void GPURenderPassEncoder::setBlendConstant(const V8GPUColor* color,
                                             ExceptionState& exception_state) {
   wgpu::Color dawn_color;
@@ -93,13 +153,13 @@ void GPURenderPassEncoder::multiDrawIndirect(
   V8GPUFeatureName::Enum requiredFeatureEnum =
       V8GPUFeatureName::Enum::kChromiumExperimentalMultiDrawIndirect;
 
-  if (!device_->features()->has(requiredFeatureEnum)) {
-    exception_state.ThrowTypeError(
+  if (!device_->features()->Has(requiredFeatureEnum)) {
+    exception_state.ThrowTypeError(UNSAFE_TODO(
         String::Format("Use of the multiDrawIndirect() method on render pass "
                        "requires the '%s' "
                        "feature to be enabled on %s.",
                        V8GPUFeatureName(requiredFeatureEnum).AsCStr(),
-                       device_->formattedLabel().c_str()));
+                       device_->GetFormattedLabel().c_str())));
     return;
   }
   GetHandle().MultiDrawIndirect(
@@ -137,13 +197,13 @@ void GPURenderPassEncoder::multiDrawIndexedIndirect(
   V8GPUFeatureName::Enum requiredFeatureEnum =
       V8GPUFeatureName::Enum::kChromiumExperimentalMultiDrawIndirect;
 
-  if (!device_->features()->has(requiredFeatureEnum)) {
-    exception_state.ThrowTypeError(String::Format(
+  if (!device_->features()->Has(requiredFeatureEnum)) {
+    exception_state.ThrowTypeError(UNSAFE_TODO(String::Format(
         "Use of the multiDrawIndexedIndirect() method on render pass "
         "requires the '%s' "
         "feature to be enabled on %s.",
         V8GPUFeatureName(requiredFeatureEnum).AsCStr(),
-        device_->formattedLabel().c_str()));
+        device_->GetFormattedLabel().c_str())));
     return;
   }
   GetHandle().MultiDrawIndexedIndirect(
@@ -166,12 +226,12 @@ void GPURenderPassEncoder::writeTimestamp(
   V8GPUFeatureName::Enum requiredFeatureEnum =
       V8GPUFeatureName::Enum::kChromiumExperimentalTimestampQueryInsidePasses;
 
-  if (!device_->features()->has(requiredFeatureEnum)) {
-    exception_state.ThrowTypeError(String::Format(
+  if (!device_->features()->Has(requiredFeatureEnum)) {
+    exception_state.ThrowTypeError(UNSAFE_TODO(String::Format(
         "Use of the writeTimestamp() method on render pass requires the '%s' "
         "feature to be enabled on %s.",
         V8GPUFeatureName(requiredFeatureEnum).AsCStr(),
-        device_->formattedLabel().c_str()));
+        device_->GetFormattedLabel().c_str())));
     return;
   }
   GetHandle().WriteTimestamp(querySet->GetHandle(), queryIndex);

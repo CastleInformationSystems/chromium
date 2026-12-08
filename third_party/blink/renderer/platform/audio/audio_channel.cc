@@ -26,19 +26,30 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/platform/audio/audio_channel.h"
 
 #include <math.h>
+
 #include <algorithm>
+
+#include "base/compiler_specific.h"
 #include "base/numerics/checked_math.h"
 #include "third_party/blink/renderer/platform/audio/vector_math.h"
 
 namespace blink {
+
+bool AudioChannel::TryAllocate(uint32_t length) {
+  if (!mem_buffer_) {
+    mem_buffer_ = std::make_unique<AudioFloatArray>();
+  }
+  if (!mem_buffer_->TryAllocate(length)) {
+    length_ = 0;
+    return false;
+  }
+  length_ = length;
+  silent_ = true;
+  return true;
+}
 
 void AudioChannel::ResizeSmaller(uint32_t new_length) {
   DCHECK_LE(new_length, length_);
@@ -59,10 +70,9 @@ void AudioChannel::CopyFrom(const AudioChannel* source_channel) {
 
   if (source_channel->IsSilent()) {
     Zero();
-    return;
+  } else {
+    MutableSpan().copy_from(source_channel->Span().first(length()));
   }
-  memcpy(MutableData(), source_channel->Data(),
-         base::CheckMul(sizeof(float), length()).ValueOrDie());
 }
 
 void AudioChannel::CopyFromRange(const AudioChannel* source_channel,
@@ -81,19 +91,16 @@ void AudioChannel::CopyFromRange(const AudioChannel* source_channel,
   size_t range_length = end_frame - start_frame;
   DCHECK_LE(range_length, length());
 
-  const float* source = source_channel->Data();
-  float* destination = MutableData();
-
-  const size_t safe_length =
-      base::CheckMul(sizeof(float), range_length).ValueOrDie();
   if (source_channel->IsSilent()) {
     if (range_length == length()) {
       Zero();
     } else {
-      memset(destination, 0, safe_length);
+      std::ranges::fill(MutableSpan().first(range_length), 0.f);
     }
   } else {
-    memcpy(destination, source + start_frame, safe_length);
+    MutableSpan()
+        .first(range_length)
+        .copy_from(source_channel->Span().subspan(start_frame, range_length));
   }
 }
 

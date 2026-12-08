@@ -4,15 +4,19 @@
 
 package org.chromium.chrome.browser.firstrun;
 
+import static org.robolectric.Shadows.shadowOf;
+
 import android.app.Activity;
+import android.app.Application;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.UserManager;
 
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -21,19 +25,20 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
-import org.robolectric.RuntimeEnvironment;
-import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowApplication;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.Features;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.chrome.browser.searchwidget.SearchActivity;
 import org.chromium.chrome.browser.webapps.WebApkIntentDataProviderFactory;
@@ -63,12 +68,9 @@ public final class FirstRunIntegrationUnitTest {
 
     @Before
     public void setUp() {
-        mContext = RuntimeEnvironment.application;
-        mShadowApplication = ShadowApplication.getInstance();
+        mContext = ApplicationProvider.getApplicationContext();
+        mShadowApplication = shadowOf((Application) ApplicationProvider.getApplicationContext());
 
-        UserManager userManager = Mockito.mock(UserManager.class);
-        Mockito.when(userManager.isDemoUser()).thenReturn(false);
-        mShadowApplication.setSystemService(Context.USER_SERVICE, userManager);
         ChromeBrowserInitializer.setForTesting(mChromeBrowserInitializer);
 
         FirstRunStatus.setFirstRunFlowComplete(false);
@@ -126,10 +128,12 @@ public final class FirstRunIntegrationUnitTest {
     }
 
     private <T extends Activity> Activity createActivity(Class<T> clazz, Intent intent) {
-        ActivityController<T> activityController =
-                Robolectric.buildActivity(clazz, intent).create();
+        ActivityController<T> activityController = Robolectric.buildActivity(clazz, intent);
+        activityController.get().setTheme(R.style.Theme_BrowserUI_DayNight);
+        activityController.create();
         T activity = activityController.get();
         mActivityControllerList.add(activityController);
+        RobolectricUtil.runAllBackgroundAndUi();
         return activity;
     }
 
@@ -204,8 +208,7 @@ public final class FirstRunIntegrationUnitTest {
                         FirstRunActivityBase.EXTRA_FRE_COMPLETE_LAUNCH_INTENT);
         Assert.assertNotNull(freCompleteLaunchIntent);
         Assert.assertEquals(
-                webApkPackageName,
-                Shadows.shadowOf(freCompleteLaunchIntent).getSavedIntent().getPackage());
+                webApkPackageName, shadowOf(freCompleteLaunchIntent).getSavedIntent().getPackage());
     }
 
     /**
@@ -261,8 +264,11 @@ public final class FirstRunIntegrationUnitTest {
     /**
      * Test that {@link WebappLauncherActivity} shows the regular full first run experience when it
      * is launched with an intent which both:
+     *
+     * <pre>
      * - Has a WebAPK package extra which meets the lightweight first run activity requirements
      * - Refers to an invalid WebAPK
+     * </pre>
      */
     @Test
     public void testFullFreIfWebApkInvalid() {
@@ -292,6 +298,14 @@ public final class FirstRunIntegrationUnitTest {
         Assert.assertNotNull(freCompleteLaunchIntent);
         Assert.assertEquals(
                 mContext.getPackageName(),
-                Shadows.shadowOf(freCompleteLaunchIntent).getSavedIntent().getPackage());
+                shadowOf(freCompleteLaunchIntent).getSavedIntent().getPackage());
+    }
+
+    @Test
+    @Config(qualifiers = "large")
+    @Features.DisableFeatures({ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE})
+    public void testFirstRunActivityScreenLayoutLarge() {
+        Activity firstRunActivity = createActivity(FirstRunActivity.class, new Intent());
+        Assert.assertEquals(Color.BLACK, firstRunActivity.getWindow().getStatusBarColor());
     }
 }

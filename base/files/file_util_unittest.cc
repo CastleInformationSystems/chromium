@@ -37,6 +37,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/multiprocess_test.h"
+#include "base/test/scoped_logging_settings.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_file_util.h"
 #include "base/test/test_timeouts.h"
@@ -51,6 +52,7 @@
 #include "testing/multiprocess_func_list.h"
 #include "testing/platform_test.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+#include "third_party/fuzztest/src/fuzztest/fuzztest.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <tchar.h>
@@ -65,7 +67,7 @@
 #include "base/test/file_path_reparse_point_win.h"
 #include "base/test/gtest_util.h"
 #include "base/win/scoped_handle.h"
-#include "base/win/win_util.h"
+#include "base/win/windows_handle_util.h"
 #endif
 
 #if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
@@ -424,10 +426,14 @@ TEST_F(FileUtilTest, NormalizeFilePathBasic) {
   CreateTextFile(file_a_path, bogus_content);
   ASSERT_TRUE(PathExists(file_a_path));
   ASSERT_TRUE(NormalizeFilePath(file_a_path, &normalized_file_a_path));
+  ASSERT_FALSE(normalized_file_a_path.empty());
+  ASSERT_TRUE(PathExists(normalized_file_a_path));
 
   CreateTextFile(file_b_path, bogus_content);
   ASSERT_TRUE(PathExists(file_b_path));
   ASSERT_TRUE(NormalizeFilePath(file_b_path, &normalized_file_b_path));
+  ASSERT_FALSE(normalized_file_b_path.empty());
+  ASSERT_TRUE(PathExists(normalized_file_b_path));
 
   // Because this test created |dir_path|, we know it is not a link
   // or junction.  So, the real path of the directory holding file a
@@ -456,10 +462,14 @@ TEST_F(FileUtilTest, NormalizeFileEmptyFile) {
   CreateTextFile(file_a_path, empty_content);
   ASSERT_TRUE(PathExists(file_a_path));
   EXPECT_TRUE(NormalizeFilePath(file_a_path, &normalized_file_a_path));
+  EXPECT_FALSE(normalized_file_a_path.empty());
+  EXPECT_TRUE(PathExists(normalized_file_a_path));
 
   CreateTextFile(file_b_path, empty_content);
   ASSERT_TRUE(PathExists(file_b_path));
   EXPECT_TRUE(NormalizeFilePath(file_b_path, &normalized_file_b_path));
+  EXPECT_FALSE(normalized_file_b_path.empty());
+  EXPECT_TRUE(PathExists(normalized_file_b_path));
 
   // Because this test created |dir_path|, we know it is not a link
   // or junction.  So, the real path of the directory holding file a
@@ -609,6 +619,80 @@ TEST_F(FileUtilTest, NormalizeFilePathWithLongPath) {
   FilePath normalized_path;
   ASSERT_FALSE(NormalizeFilePath(long_path, &normalized_path));
 }
+
+TEST_F(FileUtilTest, NormalizeFilePathWithNetworkPath) {
+  FilePath temp_path = temp_dir_.GetPath();
+
+  // Create a test file to be read.
+  const std::string kTestData("The quick brown fox jumps over the lazy dog.");
+  const FilePath::StringType kTestFileName = FPL("NetworkPathTest");
+  FilePath file_path = temp_path.Append(kTestFileName);
+
+  ASSERT_TRUE(WriteFile(file_path, kTestData));
+
+  // Make sure that a network path is supported by converting a path such as
+  // C:\temp to \\localhost\c$\temp.
+  base::FilePath::CharType drive_letter =
+      base::ToLowerASCII(temp_path.value().at(0));
+  EXPECT_GE(drive_letter, 'a');
+  EXPECT_LE(drive_letter, 'z');
+  EXPECT_EQ(temp_path.value().at(1), ':');
+  EXPECT_EQ(temp_path.value().at(2), '\\');
+  base::FilePath temp_path_network(
+      base::FilePath::StringType(FPL("\\\\localhost\\")) + drive_letter +
+      FPL("$\\") + temp_path.value().substr(3));
+
+  // Long paths aren't supported.
+  EXPECT_LT(temp_path_network.value().length(), MAX_PATH);
+
+  // The normalization should succeed.
+  FilePath normalized_path;
+  ASSERT_TRUE(NormalizeFilePath(temp_path_network, &normalized_path));
+  EXPECT_FALSE(normalized_path.empty());
+  EXPECT_TRUE(PathExists(normalized_path));
+
+  // The normalized path should point to the same file as the original
+  // path.
+  std::string read_data;
+  ASSERT_TRUE(
+      ReadFileToString(normalized_path.Append(kTestFileName), &read_data));
+  EXPECT_EQ(kTestData, read_data);
+}
+
+TEST_F(FileUtilTest, RemoveWindowsExtendedPathPrefix) {
+  EXPECT_EQ(
+      FilePath(FPL(R"(C:\path\to\file)")),
+      RemoveWindowsExtendedPathPrefixForTesting(LR"(\\?\C:\path\to\file)"));
+  EXPECT_EQ(FilePath(FPL(R"(\\server\share\path)")),
+            RemoveWindowsExtendedPathPrefixForTesting(
+                LR"(\\?\UNC\server\share\path)"));
+  EXPECT_TRUE(
+      RemoveWindowsExtendedPathPrefixForTesting(LR"(\\.\pipe\test_pipe)")
+          .empty());
+}
+
+class FileUtilFuzzTest {
+ public:
+  FileUtilFuzzTest() {
+    // A warning is logged for unsupported paths, avoid outputting these logs
+    // during fuzzing.
+    logging::SetMinLogLevel(logging::LOGGING_ERROR);
+  }
+
+  void RemoveWindowsExtendedPathPrefixNoCrash(const std::wstring& input) {
+    RemoveWindowsExtendedPathPrefixForTesting(input);
+  }
+
+ private:
+  logging::ScopedLoggingSettings scoped_logging_settings_;
+};
+
+FUZZ_TEST_F(FileUtilFuzzTest, RemoveWindowsExtendedPathPrefixNoCrash)
+    .WithSeeds({
+        LR"(\\?\C:\path\to\file)",
+        LR"(\\?\UNC\server\share\path)",
+        LR"(\\.\pipe\test_pipe)",
+    });
 
 TEST_F(FileUtilTest, DevicePathToDriveLetter) {
   // Get a drive letter.
@@ -1720,6 +1804,35 @@ TEST_F(FileUtilTest, DeleteDeep) {
 #endif  // BUILDFLAG(IS_POSIX)
 
 #if BUILDFLAG(IS_ANDROID)
+TEST_F(FileUtilTest, ContentUriPathExists) {
+  FilePath dir = temp_dir_.GetPath().Append("dir");
+  CreateDirectory(dir);
+  FilePath file = dir.Append("file.txt");
+  WriteFile(file, "file-content");
+  FilePath no_such_file = dir.Append("no-such-file.txt");
+
+  FilePath content_uri_document_dir =
+      *test::android::GetInMemoryContentTreeUriFromCacheDirDirectory(dir);
+  FilePath content_uri_document_file =
+      *test::android::GetInMemoryContentDocumentUriFromCacheDirFilePath(file);
+  FilePath content_uri_document_no_such_file =
+      *test::android::GetInMemoryContentDocumentUriFromCacheDirFilePath(
+          no_such_file);
+
+  FilePath virtual_path_dir =
+      *test::android::GetVirtualDocumentPathFromCacheDirDirectory(dir);
+  FilePath virtual_path_file = virtual_path_dir.Append("file.txt");
+  FilePath virtual_path_no_such_file =
+      virtual_path_dir.Append("no-such-file.txt");
+
+  EXPECT_TRUE(PathExists(content_uri_document_dir));
+  EXPECT_TRUE(PathExists(content_uri_document_file));
+  EXPECT_FALSE(PathExists(content_uri_document_no_such_file));
+  EXPECT_TRUE(PathExists(virtual_path_dir));
+  EXPECT_TRUE(PathExists(virtual_path_file));
+  EXPECT_FALSE(PathExists(virtual_path_no_such_file));
+}
+
 TEST_F(FileUtilTest, ContentUriGetInfo) {
   FilePath file = temp_dir_.GetPath().Append("file.txt");
   FilePath dir = temp_dir_.GetPath().Append("dir");
@@ -1791,6 +1904,40 @@ TEST_F(FileUtilTest, ContentUriGetInfo) {
   EXPECT_FALSE(GetPosixFilePermissions(content_uri_dir, &mode));
 }
 
+TEST_F(FileUtilTest, OpenFileContentUri) {
+  FilePath dir = temp_dir_.GetPath().Append("dir");
+  CreateDirectory(dir);
+  FilePath file = dir.Append("file.txt");
+  WriteFile(file, "abc");
+  FilePath no_such_file = dir.Append("no-such-file.txt");
+
+  FilePath content_uri_document_file =
+      *test::android::GetInMemoryContentDocumentUriFromCacheDirFilePath(file);
+  FilePath content_uri_document_no_such_file =
+      *test::android::GetInMemoryContentDocumentUriFromCacheDirFilePath(
+          no_such_file);
+
+  FilePath virtual_path_dir =
+      *test::android::GetVirtualDocumentPathFromCacheDirDirectory(dir);
+  FilePath virtual_path_file = virtual_path_dir.Append("file.txt");
+  FilePath virtual_path_no_such_file =
+      virtual_path_dir.Append("no-such-file.txt");
+
+  ScopedFILE cu_f(OpenFile(content_uri_document_file, "r"));
+  std::string cu_s;
+  EXPECT_TRUE(ReadStreamToStringWithMaxSize(cu_f.get(), 4, &cu_s));
+  EXPECT_EQ(cu_s, "abc");
+
+  EXPECT_FALSE(OpenFile(content_uri_document_no_such_file, "r"));
+
+  ScopedFILE vp_f(OpenFile(virtual_path_file, "r"));
+  std::string vp_s;
+  EXPECT_TRUE(ReadStreamToStringWithMaxSize(vp_f.get(), 4, &vp_s));
+  EXPECT_EQ(vp_s, "abc");
+
+  EXPECT_FALSE(OpenFile(virtual_path_no_such_file, "r"));
+}
+
 TEST_F(FileUtilTest, DeleteContentUri) {
   // Get the path to the test file.
   FilePath data_dir;
@@ -1815,6 +1962,64 @@ TEST_F(FileUtilTest, DeleteContentUri) {
   EXPECT_FALSE(PathExists(image_copy));
   EXPECT_FALSE(PathExists(uri_path));
 }
+
+TEST_F(FileUtilTest, WriteFileContentUri) {
+  FilePath dir = temp_dir_.GetPath().Append("dir");
+  CreateDirectory(dir);
+
+  FilePath dir_vp =
+      *test::android::GetVirtualDocumentPathFromCacheDirDirectory(dir);
+  FilePath file_vp = dir_vp.Append("file.txt");
+  ASSERT_TRUE(file_vp.IsVirtualDocumentPath());
+
+  ASSERT_FALSE(PathExists(file_vp));
+  EXPECT_TRUE(WriteFile(file_vp, "x"));
+  ASSERT_TRUE(PathExists(file_vp));
+
+  FilePath file_content_uri = *ResolveToContentUri(file_vp);
+
+  EXPECT_TRUE(WriteFile(file_content_uri, "foo"));
+
+  File::Info info;
+  ASSERT_TRUE(GetFileInfo(file_content_uri, &info));
+  ASSERT_EQ(info.size, 3u);
+}
+
+TEST_F(FileUtilTest, ResolveToContentUri) {
+  FilePath dir = temp_dir_.GetPath().Append("dir");
+  CreateDirectory(dir);
+  FilePath file = dir.Append("file.txt");
+  WriteFile(file, "file-content");
+
+  FilePath dir_vp =
+      *test::android::GetVirtualDocumentPathFromCacheDirDirectory(dir);
+  FilePath file_vp = dir_vp.Append("file.txt");
+  ASSERT_TRUE(file_vp.IsVirtualDocumentPath());
+
+  FilePath file_content_uri = *ResolveToContentUri(file_vp);
+  ASSERT_TRUE(file_content_uri.IsContentUri());
+  File::Info info;
+  ASSERT_TRUE(GetFileInfo(file_content_uri, &info));
+  ASSERT_EQ(info.size, 12u);
+}
+
+TEST_F(FileUtilTest, ResolveToVirtualDocumentPath) {
+  FilePath dir = temp_dir_.GetPath().Append("dir");
+  CreateDirectory(dir);
+  FilePath file = dir.Append("file.txt");
+  WriteFile(file, "file-content");
+
+  FilePath dir_content_uri =
+      *test::android::GetInMemoryContentTreeUriFromCacheDirDirectory(dir);
+  FilePath dir_vp = *ResolveToVirtualDocumentPath(dir_content_uri);
+  ASSERT_TRUE(dir_vp.IsVirtualDocumentPath());
+
+  FilePath file_vp = dir_vp.Append("file.txt");
+  File::Info info;
+  ASSERT_TRUE(GetFileInfo(file_vp, &info));
+  ASSERT_TRUE(!info.is_directory);
+}
+
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_WIN)
@@ -2872,12 +3077,12 @@ TEST_F(FileUtilTest, OpenFileNoInheritance) {
 
 // Character set handling is leaking according to ASAN. http://crbug.com/883698
 #if defined(ADDRESS_SANITIZER)
-  static constexpr const char* modes[] = {"wb", "r"};
+  static constexpr base::cstring_view modes[] = {"wb", "r"};
 #else
-  static constexpr const char* modes[] = {"wb", "r,ccs=UTF-8"};
+  static constexpr base::cstring_view modes[] = {"wb", "r,ccs=UTF-8"};
 #endif
 
-  for (const char* mode : modes) {
+  for (base::cstring_view mode : modes) {
     SCOPED_TRACE(mode);
     ASSERT_NO_FATAL_FAILURE(CreateTextFile(file_path, L"Geepers"));
     FILE* file = OpenFile(file_path, mode);
@@ -3080,8 +3285,26 @@ TEST_F(FileUtilTest, FILEToFile) {
 
 TEST_F(FileUtilTest, CreateNewTempDirectoryTest) {
   FilePath temp_dir;
-  ASSERT_TRUE(CreateNewTempDirectory(FilePath::StringType(), &temp_dir));
+  ASSERT_TRUE(CreateNewTempDirectory(FPL(""), &temp_dir));
   EXPECT_TRUE(PathExists(temp_dir));
+  EXPECT_TRUE(DeleteFile(temp_dir));
+}
+
+TEST_F(FileUtilTest, CreateNewTempDirectoryPrefixTest) {
+  FilePath temp_dir;
+  ASSERT_TRUE(
+      CreateNewTempDirectory(FILE_PATH_LITERAL("test_dir_prefix"), &temp_dir));
+  EXPECT_TRUE(PathExists(temp_dir));
+
+  const FilePath::StringType matcher =
+#if BUILDFLAG(IS_WIN)
+      FILE_PATH_LITERAL("test_dir_prefix*");
+#else   // BUILDFLAG(IS_WIN)
+      FILE_PATH_LITERAL("*.test_dir_prefix.*");
+#endif  // BUILDFLAG(IS_WIN)
+
+  EXPECT_THAT(temp_dir.value(),
+              ::testing::HasSubstr(FILE_PATH_LITERAL("test_dir_prefix")));
   EXPECT_TRUE(DeleteFile(temp_dir));
 }
 
@@ -3091,7 +3314,7 @@ TEST_F(FileUtilTest, TempDirectoryParentTest) {
     GTEST_SKIP() << "This test must be run by an admin user";
   }
   FilePath temp_dir;
-  ASSERT_TRUE(CreateNewTempDirectory(FilePath::StringType(), &temp_dir));
+  ASSERT_TRUE(CreateNewTempDirectory(FPL(""), &temp_dir));
   EXPECT_TRUE(PathExists(temp_dir));
 
   FilePath expected_parent_dir;
@@ -3114,6 +3337,21 @@ TEST_F(FileUtilTest, CreateNewTemporaryDirInDirTest) {
   EXPECT_TRUE(DeleteFile(new_dir));
 }
 
+#if BUILDFLAG(IS_WIN)
+TEST_F(FileUtilTest, GetSecureTempDirectory) {
+  FilePath temp_dir;
+  ASSERT_TRUE(GetSecureTempDirectory(&temp_dir));
+
+  FilePath expected_temp_dir;
+  if (internal::IsUserDefaultAdmin()) {
+    EXPECT_TRUE(PathService::Get(DIR_SYSTEM_TEMP, &expected_temp_dir));
+  } else {
+    EXPECT_TRUE(GetTempDir(&expected_temp_dir));
+  }
+  EXPECT_EQ(temp_dir, expected_temp_dir);
+}
+#endif  // BUILDFLAG(IS_WIN)
+
 #if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
 TEST_F(FileUtilTest, GetShmemTempDirTest) {
   FilePath dir;
@@ -3133,12 +3371,13 @@ TEST_F(FileUtilTest, AllocateFileRegionTest_ZeroOffset) {
   ASSERT_GE(file.GetLength(), 0);
   ASSERT_EQ(checked_cast<size_t>(file.GetLength()), test_data.size());
 
-  const int kExtendedFileLength = 23;
+  constexpr size_t kExtendedFileLength = 23;
   ASSERT_TRUE(AllocateFileRegion(&file, 0, kExtendedFileLength));
   EXPECT_EQ(file.GetLength(), kExtendedFileLength);
 
-  char data_read[32] = {};
-  int bytes_read = UNSAFE_TODO(file.Read(0, data_read, kExtendedFileLength));
+  std::array<char, 32> data_read = {};
+  std::optional<size_t> bytes_read =
+      file.Read(0, as_writable_byte_span(data_read).first(kExtendedFileLength));
   EXPECT_EQ(bytes_read, kExtendedFileLength);
   auto [front, back] = base::span(data_read).split_at(test_data.size());
   EXPECT_EQ(front, test_data);
@@ -3157,14 +3396,15 @@ TEST_F(FileUtilTest, AllocateFileRegionTest_NonZeroOffset) {
   ASSERT_GE(file.GetLength(), 0);
   ASSERT_EQ(checked_cast<size_t>(file.GetLength()), test_data.size());
 
-  const int kExtensionOffset = 5;
-  const int kExtensionSize = 10;
+  constexpr size_t kExtensionOffset = 5;
+  constexpr size_t kExtensionSize = 10;
   ASSERT_TRUE(AllocateFileRegion(&file, kExtensionOffset, kExtensionSize));
-  const int kExtendedFileLength = kExtensionOffset + kExtensionSize;
+  constexpr size_t kExtendedFileLength = kExtensionOffset + kExtensionSize;
   EXPECT_EQ(file.GetLength(), kExtendedFileLength);
 
-  char data_read[32] = {};
-  int bytes_read = UNSAFE_TODO(file.Read(0, data_read, kExtendedFileLength));
+  std::array<char, 32> data_read = {};
+  std::optional<size_t> bytes_read =
+      file.Read(0, as_writable_byte_span(data_read).first(kExtendedFileLength));
   EXPECT_EQ(bytes_read, kExtendedFileLength);
   auto [front, back] = base::span(data_read).split_at(test_data.size());
   EXPECT_EQ(front, test_data);
@@ -3594,8 +3834,7 @@ TEST_F(FileUtilTest, ReadFileToStringWithUnknownFileSize) {
 }
 #endif  // !BUILDFLAG(IS_WIN)
 
-#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_NACL) && !BUILDFLAG(IS_FUCHSIA) && \
-    !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_IOS)
 #define ChildMain WriteToPipeChildMain
 #define ChildMainString "WriteToPipeChildMain"
 
@@ -3742,8 +3981,7 @@ TEST_F(FileUtilTest, ReadFileToStringWithNamedPipe) {
 
   ASSERT_EQ(0, unlink(pipe_path.value().c_str()));
 }
-#endif  // !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_NACL) && !BUILDFLAG(IS_FUCHSIA)
-        // && !BUILDFLAG(IS_IOS)
+#endif  // !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_IOS)
 
 #if BUILDFLAG(IS_WIN)
 #define ChildMain WriteToPipeChildMain
@@ -4452,10 +4690,8 @@ TEST_F(FileUtilTest, ValidContentUriTest) {
   // We should be able to read the file.
   File file(path, File::FLAG_OPEN | File::FLAG_READ);
   EXPECT_TRUE(file.IsValid());
-  auto buffer = std::make_unique<char[]>(image_size.value());
-  // SAFETY: required for test.
-  EXPECT_TRUE(
-      UNSAFE_BUFFERS(file.ReadAtCurrentPos(buffer.get(), image_size.value())));
+  std::vector<uint8_t> buffer(image_size.value());
+  EXPECT_TRUE(file.ReadAtCurrentPos(buffer));
 }
 
 TEST_F(FileUtilTest, WriteContentUri) {
@@ -4874,8 +5110,7 @@ TEST_F(FileUtilTest, CopyFileContentsWithSendfileSocket) {
 TEST_F(FileUtilTest, CopyFileContentsWithSendfileSeqFile) {
   // This test verifies the special case where we have a regular file with zero
   // length that might actually have contents (such as a seq_file).
-  for (auto* const file : {"/proc/meminfo", "/proc/self/cmdline",
-                           "/proc/self/environ", "/proc/self/auxv"}) {
+  for (auto* const file : {"/proc/meminfo", "/proc/self/cmdline"}) {
     FilePath proc_file_from(file);
     File from(proc_file_from, File::FLAG_OPEN | File::FLAG_READ);
     ASSERT_TRUE(from.IsValid()) << "could not open " << file;
@@ -4901,6 +5136,36 @@ TEST_F(FileUtilTest, CopyFileContentsWithSendfileSeqFile) {
 
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
         // BUILDFLAG(IS_ANDROID)
+
+// Validates that a new file can be created with the same name as a recently
+// deleted one. This behavior became the default on Windows at some point during
+// Windows 10's lifetime. See FILE_DISPOSITION_POSIX_SEMANTICS:
+// https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex#remarks
+// Note that as of Windows 11 25H this behavior still only seems to apply to
+// deleting a file using the path and not setting the file dispositions
+// directly.
+TEST_F(FileUtilTest, CreatingFileWithSameNameAfterDelete) {
+  static constexpr FilePath::CharType kFileBaseName[] =
+      FILE_PATH_LITERAL("file");
+  const FilePath file_path = temp_dir_.GetPath().Append(kFileBaseName);
+  const auto byte_span = byte_span_from_cstring("CONTENT");
+  const auto file_flags =
+      File::FLAG_OPEN_ALWAYS | File::FLAG_WRITE | File::FLAG_WIN_SHARE_DELETE;
+
+  File first_file(file_path, file_flags);
+  ASSERT_TRUE(first_file.IsValid());
+  ASSERT_THAT(first_file.Write(0, byte_span),
+              testing::Optional(byte_span.size()));
+
+  ASSERT_TRUE(DeleteFile(file_path));
+
+  File second_file(file_path, file_flags);
+  ASSERT_TRUE(second_file.IsValid());
+
+  // `second_file` is a completely new file. It doesn't have the same content as
+  // `first_file`.
+  ASSERT_EQ(second_file.GetLength(), 0);
+}
 
 }  // namespace
 

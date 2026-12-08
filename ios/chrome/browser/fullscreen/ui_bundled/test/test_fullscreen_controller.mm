@@ -8,9 +8,11 @@
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller_observer.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_model.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_model_observer.h"
+#import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_reason.h"
+#import "ios/chrome/browser/toolbar/legacy/ui_bundled/fullscreen/toolbars_size_browser_agent.h"
 
-TestFullscreenController::TestFullscreenController()
-    : FullscreenController(),
+TestFullscreenController::TestFullscreenController(Browser* browser)
+    : FullscreenController(browser),
       model_(std::make_unique<FullscreenModel>()),
       broadcaster_([[ChromeBroadcaster alloc] init]) {}
 
@@ -18,6 +20,28 @@ TestFullscreenController::~TestFullscreenController() {
   for (auto& observer : observers_) {
     observer.FullscreenControllerWillShutDown(this);
   }
+}
+
+// static
+void TestFullscreenController::CreateForBrowser(Browser* browser) {
+  DCHECK(!FullscreenController::FromBrowser(browser));
+  ToolbarsSizeBrowserAgent::CreateForBrowser(browser);
+  browser->SetUserData(UserDataKey(),
+                       std::make_unique<TestFullscreenController>(browser));
+}
+
+// static
+TestFullscreenController* TestFullscreenController::FromBrowser(
+    Browser* browser) {
+  return static_cast<TestFullscreenController*>(
+      browser->GetUserData(UserDataKey()));
+}
+
+// static
+const TestFullscreenController* TestFullscreenController::FromBrowser(
+    const Browser* browser) {
+  return static_cast<const TestFullscreenController*>(
+      browser->GetUserData(UserDataKey()));
 }
 
 ChromeBroadcaster* TestFullscreenController::broadcaster() {
@@ -62,10 +86,6 @@ void TestFullscreenController::SetToolbarsSize(ToolbarsSize* toolbars_size) {
   toolbars_size_ = toolbars_size;
 }
 
-// Needs to be cleanup after internal test changes.
-void TestFullscreenController::SetToolbarUIState(
-    ToolbarUIState* toolbar_ui_state) {}
-
 void TestFullscreenController::BrowserTraitCollectionChangedBegin() {}
 
 void TestFullscreenController::BrowserTraitCollectionChangedEnd() {}
@@ -93,6 +113,13 @@ void TestFullscreenController::EnterFullscreen() {
 }
 
 void TestFullscreenController::ExitFullscreen() {
+  if (model_) {
+    model_->ResetForNavigation();
+  }
+}
+
+void TestFullscreenController::ExitFullscreen(
+    FullscreenExitReason fullscreen_exit_reason) {
   if (model_) {
     model_->ResetForNavigation();
   }

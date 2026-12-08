@@ -24,7 +24,8 @@ import org.chromium.base.test.util.UrlUtils;
 import org.chromium.blink.mojom.AuthenticationExtensionsClientInputs;
 import org.chromium.blink.mojom.AuthenticatorAttachment;
 import org.chromium.blink.mojom.AuthenticatorSelectionCriteria;
-import org.chromium.blink.mojom.CableAuthentication;
+import org.chromium.blink.mojom.AuthenticatorStatus;
+import org.chromium.blink.mojom.CredentialInfo;
 import org.chromium.blink.mojom.GetAssertionAuthenticatorResponse;
 import org.chromium.blink.mojom.MakeCredentialAuthenticatorResponse;
 import org.chromium.blink.mojom.PaymentCredentialInstrument;
@@ -439,10 +440,11 @@ public class Fido2ApiTestHelper {
     private static final int[] TEST_USER_VERIFICATION_METHOD = new int[] {0x00000002, 0x00000200};
     private static final short[] TEST_KEY_PROTECTION_TYPE = new short[] {0x0002, 0x0001};
     private static final short[] TEST_MATCHER_PROTECTION_TYPE = new short[] {0x0004, 0x0001};
-    private static final String TEST_SERIALIZED_MAKE_CREDENTIAL_REQUEST_JSON =
+    public static final String TEST_SERIALIZED_MAKE_CREDENTIAL_REQUEST_JSON =
             "{serialized_make_request}";
     private static final String TEST_SERIALIZED_GET_ASSERTION_REQUEST_JSON =
             "{serialized_get_request}";
+    public static final String TEST_SERIALIZED_REPORT_REQUEST_JSON = "{serialized_report_request}";
 
     /**
      * Builds a test intent to be returned by a successful call to makeCredential.
@@ -493,10 +495,9 @@ public class Fido2ApiTestHelper {
      *
      * @return Options for the Fido2 API.
      */
-    public static PublicKeyCredentialCreationOptions createDefaultMakeCredentialOptions()
-            throws Exception {
+    public static PublicKeyCredentialCreationOptions createDefaultMakeCredentialOptions() {
         PublicKeyCredentialCreationOptions options = new PublicKeyCredentialCreationOptions();
-        options.challenge = "climb a mountain".getBytes("UTF8");
+        options.challenge = "climb a mountain".getBytes(UTF_8);
         options.hints = new int[0];
 
         options.relyingParty = new PublicKeyCredentialRpEntity();
@@ -504,7 +505,7 @@ public class Fido2ApiTestHelper {
         options.relyingParty.name = "Acme";
 
         options.user = new PublicKeyCredentialUserEntity();
-        options.user.id = "1098237235409872".getBytes("UTF8");
+        options.user.id = "1098237235409872".getBytes(UTF_8);
         options.user.name = "avery.a.jones@example.com";
         options.user.displayName = "Avery A. Jones";
 
@@ -550,11 +551,10 @@ public class Fido2ApiTestHelper {
      *
      * @return Options for the Fido2 API
      */
-    public static PublicKeyCredentialRequestOptions createDefaultGetAssertionOptions()
-            throws Exception {
+    public static PublicKeyCredentialRequestOptions createDefaultGetAssertionOptions() {
         PublicKeyCredentialRequestOptions options = new PublicKeyCredentialRequestOptions();
         options.extensions = new AuthenticationExtensionsClientInputs();
-        options.challenge = "climb a mountain".getBytes("UTF8");
+        options.challenge = "climb a mountain".getBytes(UTF_8);
         options.timeout = new TimeDelta();
         options.timeout.microseconds = TimeUnit.MILLISECONDS.toMicros(TIMEOUT_MS);
         options.relyingPartyId = "subdomain.example.test";
@@ -566,7 +566,6 @@ public class Fido2ApiTestHelper {
         descriptor.transports = new int[] {0};
         options.allowCredentials = new PublicKeyCredentialDescriptor[] {descriptor};
 
-        options.extensions.cableAuthenticationData = new CableAuthentication[] {};
         options.extensions.prfInputs = new PrfValues[] {};
         return options;
     }
@@ -739,6 +738,7 @@ public class Fido2ApiTestHelper {
         options.instrument.displayName = "MaxPay";
         options.instrument.icon = new Url();
         options.instrument.icon.url = "https://www.google.com/icon.png";
+        options.instrument.details = "instrument details";
         options.payeeOrigin = new org.chromium.url.internal.mojom.Origin();
         options.payeeOrigin.scheme = "https";
         options.payeeOrigin.host = "test.example";
@@ -769,6 +769,11 @@ public class Fido2ApiTestHelper {
         ClientDataJsonImplJni.setInstanceForTesting(clientDataJsonJni);
     }
 
+    /** Mocks ClientDataJson with the default test value. */
+    public static void mockClientDataJson() {
+        mockClientDataJson(new String(TEST_CLIENT_DATA_JSON));
+    }
+
     /**
      * Creates a {@link WebauthnCredentailDetails} object for testing.
      *
@@ -782,6 +787,7 @@ public class Fido2ApiTestHelper {
         credential.mCredentialId = new byte[] {8, 7, 6};
         credential.mIsDiscoverable = true;
         credential.mIsPayment = false;
+        credential.mLastUsedTimeMs = 42;
         return credential;
     }
 
@@ -807,6 +813,11 @@ public class Fido2ApiTestHelper {
                     public byte[] getCredentialResponseFromJson(String json) {
                         return TEST_SERIALIZED_CREDMAN_GET_CREDENTIAL_RESPONSE;
                     }
+
+                    @Override
+                    public String reportOptionsToJson(ByteBuffer serializedOptions) {
+                        return TEST_SERIALIZED_REPORT_REQUEST_JSON;
+                    }
                 };
         Fido2CredentialRequestJni.setInstanceForTesting(fido2CredentialRequestJni);
     }
@@ -821,6 +832,7 @@ public class Fido2ApiTestHelper {
         private Integer mOutcome;
         private MakeCredentialAuthenticatorResponse mMakeCredentialResponse;
         private GetAssertionAuthenticatorResponse mGetAssertionAuthenticatorResponse;
+        private CredentialInfo mPasswordCredential;
         private List<byte[]> mGetMatchingCredentialIdsResponse;
 
         // Signals when request is complete.
@@ -835,7 +847,18 @@ public class Fido2ApiTestHelper {
             unblock();
         }
 
-        public void onSignResponse(int status, GetAssertionAuthenticatorResponse response) {
+        public void onSignResponse(
+                @Nullable GetAssertionAuthenticatorResponse response,
+                @Nullable CredentialInfo passwordCredential) {
+            assert mStatus == null;
+            mStatus = AuthenticatorStatus.SUCCESS;
+            mGetAssertionAuthenticatorResponse = response;
+            mPasswordCredential = passwordCredential;
+            unblock();
+        }
+
+        public void onSignResponseWithStatus(
+                int status, GetAssertionAuthenticatorResponse response) {
             assert mStatus == null;
             mStatus = status;
             mGetAssertionAuthenticatorResponse = response;
@@ -848,6 +871,12 @@ public class Fido2ApiTestHelper {
         }
 
         public void onError(int status) {
+            assert mStatus == null;
+            mStatus = status;
+            unblock();
+        }
+
+        public void onReportOutcome(int status) {
             assert mStatus == null;
             mStatus = status;
             unblock();
@@ -872,6 +901,10 @@ public class Fido2ApiTestHelper {
 
         public GetAssertionAuthenticatorResponse getGetAssertionResponse() {
             return mGetAssertionAuthenticatorResponse;
+        }
+
+        public CredentialInfo getGetAssertionPasswordCredential() {
+            return mPasswordCredential;
         }
 
         public List<byte[]> getGetMatchingCredentialIdsResponse() {

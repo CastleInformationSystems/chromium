@@ -25,6 +25,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/test_launcher_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/cdm/common/buildflags.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -46,6 +47,16 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #error This file needs to be updated to run on Android.
+#endif
+
+#if BUILDFLAG(ENABLE_PLAYREADY)
+#include "media/base/win/mf_feature_checks.h"
+#endif
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/profiles/profile.h"
+#include "components/policy/core/common/policy_pref_names.h"
+#include "components/prefs/pref_service.h"
 #endif
 
 namespace {
@@ -156,6 +167,23 @@ const char16_t kUnexpectedResult16[] = u"unexpected result";
 #define EXPECT_WV_HW_SECURE_PERSISTENT_SESSION EXPECT_UNSUPPORTED
 #endif
 
+#if BUILDFLAG(ENABLE_PLAYREADY)
+#define SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE()            \
+  if (!media::SupportMediaFoundationEncryptedPlayback()) {  \
+    GTEST_SKIP() << "This PlayReady implementation is not"  \
+                 << "available on this version of Windows"; \
+    return;                                                 \
+  }
+
+const char kPlayReadyKeySystemBase[] = "com.microsoft.playready";
+const char kPlayReadyKeySystemRecommendationDefault[] =
+    "com.microsoft.playready.recommendation";
+const char kPlayReadyKeySystemRecommendationHWSecure[] =
+    "com.microsoft.playready.recommendation.3000";
+const char kPlayReadySoftwareSecureRobustness[] = "2000";
+const char kPlayReadyHardwareSecureRobustness[] = "3000";
+#endif  // BUILDFLAG(ENABLE_PLAYREADY)
+
 }  // namespace
 
 class EncryptedMediaSupportedTypesTest : public InProcessBrowserTest {
@@ -193,7 +221,6 @@ class EncryptedMediaSupportedTypesTest : public InProcessBrowserTest {
     vp9_profile0_codecs_.push_back("vp09.00.10.08");
 
     // VP9 profile 2 is supported in WebM/MP4 with ClearKey/ExternalClearKey.
-    // TODO(crbug.com/40513453): Add support in Widevine CDM.
     vp9_profile2_codecs_.push_back("vp09.02.10.10");
 
     // AV1 codec string: https://aomediacodec.github.io/av1-isobmff/#codecsparam
@@ -231,7 +258,7 @@ class EncryptedMediaSupportedTypesTest : public InProcessBrowserTest {
     invalid_codecs_.push_back("hvc1");
     invalid_codecs_.push_back("hvc1.");
 
-    // Profile 1 and 3 are not supported by EME. See https://crbug.com/898298.
+    // Profile 1 and 3 are not supported by EME. See https://crbug.com/41422352.
     invalid_codecs_.push_back("vp09.01.10.08");
     invalid_codecs_.push_back("vp09.03.10.10");
   }
@@ -595,6 +622,29 @@ class EncryptedMediaSupportedTypesWidevineTest
   }
 };
 
+#if BUILDFLAG(ENABLE_PLAYREADY)
+class EncryptedMediaSupportedTypesPlayReadyTest
+    : public EncryptedMediaSupportedTypesTest {
+ public:
+  EncryptedMediaSupportedTypesPlayReadyTest(
+      const EncryptedMediaSupportedTypesPlayReadyTest&) = delete;
+  EncryptedMediaSupportedTypesPlayReadyTest& operator=(
+      const EncryptedMediaSupportedTypesPlayReadyTest&) = delete;
+
+ protected:
+  EncryptedMediaSupportedTypesPlayReadyTest() = default;
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    EncryptedMediaSupportedTypesTest::SetUpCommandLine(command_line);
+    // Use this switch to always allow the protected media identifier for
+    // testing purpose. Note that the test page is hosted on "127.0.0.1". See
+    // net::EmbeddedTestServer for details.
+    command_line->AppendSwitchASCII(
+        switches::kUnsafelyAllowProtectedMediaIdentifierForDomain, "127.0.0.1");
+  }
+};
+#endif  // BUILDFLAG(ENABLE_PLAYREADY)
+
 #if BUILDFLAG(IS_CHROMEOS)
 class EncryptedMediaSupportedTypesDevModeTest
     : public EncryptedMediaSupportedTypesTest {
@@ -701,6 +751,9 @@ class EncryptedMediaSupportedTypesWidevineHwSecureExperimentTest
  protected:
   EncryptedMediaSupportedTypesWidevineHwSecureExperimentTest() {
     EnableFeature(media::kHardwareSecureDecryptionExperiment);
+#if BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
+    EnableFeature(media::kPlatformEncryptedDolbyVision);
+#endif
   }
 
   void SetUpCommandLine(base::CommandLine* command_line) override {
@@ -710,7 +763,7 @@ class EncryptedMediaSupportedTypesWidevineHwSecureExperimentTest
     // audio.
     command_line->AppendSwitchASCII(
         switches::kOverrideHardwareSecureCodecsForTesting,
-        "vp8,vp9,av01-no-clearlead,vorbis");
+        "vp8,vp9,av01-no-clearlead,dolbyvision,vorbis");
   }
 };
 
@@ -732,6 +785,54 @@ class EncryptedMediaSupportedTypesWidevineHwSecureDefaultAndExperimentTest
         "vp8,vp9,av01-no-clearlead,vorbis");
   }
 };
+
+#if BUILDFLAG(ENABLE_PLAYREADY)
+class EncryptedMediaSupportedTypesPlayReadyHwSecureTest
+    : public EncryptedMediaSupportedTypesPlayReadyTest {
+ public:
+  EncryptedMediaSupportedTypesPlayReadyHwSecureTest(
+      const EncryptedMediaSupportedTypesPlayReadyHwSecureTest&) = delete;
+  EncryptedMediaSupportedTypesPlayReadyHwSecureTest& operator=(
+      const EncryptedMediaSupportedTypesPlayReadyHwSecureTest&) = delete;
+
+ protected:
+  EncryptedMediaSupportedTypesPlayReadyHwSecureTest() {
+    EnableFeature(media::kHardwareSecureDecryption);
+#if BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
+    EnableFeature(media::kPlatformEncryptedDolbyVision);
+#endif
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    EncryptedMediaSupportedTypesPlayReadyTest::SetUpCommandLine(command_line);
+    // Pretend that we support hardware secure decryption for vp8, vp9 and
+    // dolbyvision, but not for avc1. This will also pretend that there is
+    // support for vorbis audio.
+    command_line->AppendSwitchASCII(
+        switches::kOverrideHardwareSecureCodecsForTesting,
+        "vp8,vp9,av01-no-clearlead,dolbyvision,vorbis");
+  }
+};
+
+class EncryptedMediaSupportedTypesPlayReadyHwSecureForceClearLeadSupportTest
+    : public EncryptedMediaSupportedTypesPlayReadyTest {
+ protected:
+  EncryptedMediaSupportedTypesPlayReadyHwSecureForceClearLeadSupportTest() {
+    enabled_features_.push_back({media::kHardwareSecureDecryption,
+                                 {{"force_support_clear_lead", "true"}}});
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    EncryptedMediaSupportedTypesPlayReadyTest::SetUpCommandLine(command_line);
+    // Pretend that we support hardware secure decryption for vp8 and vp9 with
+    // clearlead fix supported and av01 without clear lead support. This will
+    // also pretend that there is support for vorbis audio.
+    command_line->AppendSwitchASCII(
+        switches::kOverrideHardwareSecureCodecsForTesting,
+        "vp8,vp9,av01-no-clearlead,vorbis");
+  }
+};
+#endif  // BUILDFLAG(ENABLE_PLAYREADY)
 
 #if BUILDFLAG(ENABLE_LIBRARY_CDMS)
 // Registers ClearKey CDM with the wrong path (filename).
@@ -759,6 +860,18 @@ class EncryptedMediaSupportedTypesClearKeyCdmRegisteredWithWrongPathTest
   }
 };
 #endif  // BUILDFLAG(ENABLE_LIBRARY_CDMS)
+
+class EncryptedMediaSupportedTypesWidevinePersistentLicenseNotSupported
+    : public EncryptedMediaSupportedTypesWidevineTest {
+ protected:
+  EncryptedMediaSupportedTypesWidevinePersistentLicenseNotSupported() {
+    DisableFeature(media::kWidevinePersistentLicenseSupport);
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    EncryptedMediaSupportedTypesTest::SetUpCommandLine(command_line);
+  }
+};
 
 IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesClearKeyTest, Basic) {
   EXPECT_SUCCESS(IsSupportedByKeySystem(kClearKey, kVideoWebMMimeType,
@@ -1895,6 +2008,248 @@ IN_PROC_BROWSER_TEST_F(
 #endif  // BUILDFLAG(IS_WIN)
 }
 
+#if BUILDFLAG(ENABLE_PLAYREADY)
+//
+// PlayReady test cases.
+//
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       Robustness_HardwareSecure) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  // com.microsoft.playready.recommendation.3000 does not require a robustness
+  // level to be specified. If a robustness is specified then only "3000" is
+  // allowed.
+  EXPECT_SUCCESS(IsVideoRobustnessSupported(
+      kPlayReadyKeySystemRecommendationHWSecure, nullptr));
+  EXPECT_SUCCESS(
+      IsVideoRobustnessSupported(kPlayReadyKeySystemRecommendationHWSecure,
+                                 kPlayReadyHardwareSecureRobustness));
+  EXPECT_SUCCESS(IsAudioRobustnessSupported(
+      kPlayReadyKeySystemRecommendationHWSecure, nullptr));
+  EXPECT_SUCCESS(
+      IsAudioRobustnessSupported(kPlayReadyKeySystemRecommendationHWSecure,
+                                 kPlayReadyHardwareSecureRobustness));
+
+  // This is not a valid keysystem + robustness combination.
+  EXPECT_UNSUPPORTED(
+      IsVideoRobustnessSupported(kPlayReadyKeySystemRecommendationHWSecure,
+                                 kPlayReadySoftwareSecureRobustness));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       Robustness_RecommendationDefault) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  EXPECT_SUCCESS(
+      IsVideoRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
+                                 kPlayReadyHardwareSecureRobustness));
+  EXPECT_SUCCESS(
+      IsAudioRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
+                                 kPlayReadyHardwareSecureRobustness));
+
+  // Software secure PlayReady should not be supported.
+  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(
+      kPlayReadyKeySystemRecommendationDefault, nullptr));
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(
+      kPlayReadyKeySystemRecommendationDefault, nullptr));
+  EXPECT_UNSUPPORTED(
+      IsVideoRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
+                                 kPlayReadySoftwareSecureRobustness));
+  EXPECT_UNSUPPORTED(
+      IsAudioRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
+                                 kPlayReadySoftwareSecureRobustness));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       Robustness_Base) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  // Verify that the base key system is not supported.
+  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(
+      kPlayReadyKeySystemBase, kPlayReadyHardwareSecureRobustness));
+  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(
+      kPlayReadyKeySystemBase, kPlayReadySoftwareSecureRobustness));
+  EXPECT_UNSUPPORTED(
+      IsVideoRobustnessSupported(kPlayReadyKeySystemBase, nullptr));
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(
+      kPlayReadyKeySystemBase, kPlayReadyHardwareSecureRobustness));
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(
+      kPlayReadyKeySystemBase, kPlayReadySoftwareSecureRobustness));
+  EXPECT_UNSUPPORTED(
+      IsAudioRobustnessSupported(kPlayReadyKeySystemBase, nullptr));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       SessionType_HardwareSecure) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  // Temporary session is always supported for hardware secure key systems.
+  EXPECT_SUCCESS(IsSessionTypeSupported(
+      kPlayReadyKeySystemRecommendationHWSecure, SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_SUCCESS(IsSessionTypeSupported(
+      kPlayReadyKeySystemRecommendationHWSecure, SessionType::kTemporary));
+
+  // Persistent license is not supported for hardware secure key systems
+  EXPECT_UNSUPPORTED(IsSessionTypeSupported(
+      kPlayReadyKeySystemRecommendationHWSecure,
+      SessionType::kPersistentLicense, kPlayReadyHardwareSecureRobustness));
+  EXPECT_UNSUPPORTED(
+      IsSessionTypeSupported(kPlayReadyKeySystemRecommendationHWSecure,
+                             SessionType::kPersistentLicense));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       SessionType_RecommendationDefault) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  // Temporary session is always supported for hardware secure key systems.
+  EXPECT_SUCCESS(IsSessionTypeSupported(
+      kPlayReadyKeySystemRecommendationDefault, SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+
+  // Software secure PlayReady is not supported.
+  EXPECT_UNSUPPORTED(IsSessionTypeSupported(
+      kPlayReadyKeySystemRecommendationDefault, SessionType::kTemporary));
+
+  // Persistent license is not supported for hardware secure key systems
+  EXPECT_UNSUPPORTED(IsSessionTypeSupported(
+      kPlayReadyKeySystemRecommendationDefault, SessionType::kPersistentLicense,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_UNSUPPORTED(
+      IsSessionTypeSupported(kPlayReadyKeySystemRecommendationDefault,
+                             SessionType::kPersistentLicense));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       SupportedCodecs_HardwareSecure) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  // This test checks that the playready implementation works
+  // as expected with the command line overridden codecs which
+  // are supplied in the EncryptedMediaSupportedTypesPlayReadyHwSecureTest
+  // constructor. AV1 codecs are not supported in this test because
+  // they are marked as not supporting clear lead and the
+  // force_support_clear_lead flag has not been set (defaults to false).
+
+  EXPECT_SUCCESS(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kVideoWebMMimeType, video_webm_codecs()));
+  EXPECT_UNSUPPORTED(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kVideoMP4MimeType, video_mp4_codecs()));
+  EXPECT_UNSUPPORTED(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kAudioMP4MimeType, audio_mp4_codecs()));
+  EXPECT_SUCCESS(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kAudioWebMMimeType, audio_webm_codecs()));
+  EXPECT_UNSUPPORTED(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kAudioMP4MimeType, audio_mp4_flac_codecs()));
+  EXPECT_SUCCESS(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kVideoWebMMimeType, vp9_profile2_codecs()));
+  EXPECT_SUCCESS(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kVideoMP4MimeType, vp9_profile2_codecs()));
+  EXPECT_UNSUPPORTED(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kVideoMP4MimeType, av1_codecs()));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       SupportedCodecs_RecommendationDefault) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  // This test checks that the playready implementation works
+  // as expected with the command line overridden codecs which
+  // are supplied in the EncryptedMediaSupportedTypesPlayReadyHwSecureTest
+  // constructor. AV1 codecs are not supported in this test because
+  // they are marked as not supporting clear lead and the
+  // force_support_clear_lead flag has not been set (defaults to false).
+
+  EXPECT_SUCCESS(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kVideoWebMMimeType,
+      video_webm_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kVideoMP4MimeType,
+      video_mp4_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kAudioMP4MimeType,
+      audio_mp4_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_SUCCESS(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kAudioWebMMimeType,
+      audio_webm_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kAudioMP4MimeType,
+      audio_mp4_flac_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_SUCCESS(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kVideoWebMMimeType,
+      vp9_profile2_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_SUCCESS(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kVideoMP4MimeType,
+      vp9_profile2_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kVideoMP4MimeType, av1_codecs(),
+      SessionType::kTemporary, kPlayReadyHardwareSecureRobustness));
+}
+
+#if BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       DolbyVision) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  EXPECT_SUCCESS(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kVideoMP4MimeType,
+      dolby_vision_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+
+  EXPECT_SUCCESS(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kVideoMP4MimeType, dolby_vision_codecs()));
+}
+#endif  // BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
+
+IN_PROC_BROWSER_TEST_F(
+    EncryptedMediaSupportedTypesPlayReadyHwSecureForceClearLeadSupportTest,
+    SupportedCodecs) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  // This test checks that the playready implementation works as expected
+  // with the command line overridden codecs which are supplied in the
+  // EncryptedMediaSupportedTypesPlayReadyHwSecureForceClearLeadSupportTest
+  // constructor. These checks verify that the force_support_clear_lead
+  // HardwareSecureDecryption feature param works as expected with the
+  // playready implementation. For exammple, av1 is supported here
+  // even though it is marked as not supporting clear lead when setting
+  // up the command line overridden codecs.
+
+  EXPECT_SUCCESS(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kVideoWebMMimeType,
+      video_webm_codecs(), SessionType::kTemporary,
+      kPlayReadyHardwareSecureRobustness));
+
+  EXPECT_SUCCESS(IsSupportedByKeySystem(
+      kPlayReadyKeySystemRecommendationDefault, kVideoMP4MimeType, av1_codecs(),
+      SessionType::kTemporary, kPlayReadyHardwareSecureRobustness));
+
+  EXPECT_SUCCESS(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kVideoWebMMimeType, video_webm_codecs()));
+  EXPECT_SUCCESS(
+      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
+                             kVideoMP4MimeType, av1_codecs()));
+}
+#endif  // BUILDFLAG(ENABLE_PLAYREADY)
+
 //
 // Misc failure test cases.
 //
@@ -1927,3 +2282,97 @@ IN_PROC_BROWSER_TEST_F(
 }
 
 #endif  // BUILDFLAG(ENABLE_LIBRARY_CDMS)
+
+IN_PROC_BROWSER_TEST_F(
+    EncryptedMediaSupportedTypesWidevinePersistentLicenseNotSupported,
+    Basic) {
+  EXPECT_UNSUPPORTED(
+      IsSessionTypeSupported(kWidevine, SessionType::kPersistentLicense));
+}
+
+// Testing the Enterprise policy kProtectedContentIdentifiersAllowed
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesWidevineTest,
+                       WidevineHWSecureBlockedWhenPolicyBlocked) {
+  browser()->profile()->GetPrefs()->SetBoolean(
+      policy::policy_prefs::kProtectedContentIdentifiersAllowed, true);
+  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, nullptr));
+  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, ""));
+
+  // Video robustness.
+  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, "SW_SECURE_CRYPTO"));
+  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, "SW_SECURE_DECODE"));
+  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(kWidevine, "HW_SECURE_CRYPTO"));
+  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(kWidevine, "HW_SECURE_ALL"));
+
+  // Audio robustness.
+  EXPECT_WV(IsAudioRobustnessSupported(kWidevine, "SW_SECURE_CRYPTO"));
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(kWidevine, "HW_SECURE_CRYPTO"));
+
+  // Should be unsupported when the protected media identifier is set to be
+  // blocked by enterprise policy.
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(kWidevine, "SW_SECURE_DECODE"));
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(kWidevine, "HW_SECURE_ALL"));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesWidevineTest,
+                       WidevineHWSecureAllowedWhenPolicyAllowed) {
+  browser()->profile()->GetPrefs()->SetBoolean(
+      policy::policy_prefs::kProtectedContentIdentifiersAllowed, true);
+  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, nullptr));
+  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, ""));
+
+  // Video robustness.
+  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, "SW_SECURE_CRYPTO"));
+  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, "SW_SECURE_DECODE"));
+  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(kWidevine, "HW_SECURE_CRYPTO"));
+  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(kWidevine, "HW_SECURE_ALL"));
+
+  // Audio robustness.
+  EXPECT_WV(IsAudioRobustnessSupported(kWidevine, "SW_SECURE_CRYPTO"));
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(kWidevine, "HW_SECURE_CRYPTO"));
+#if BUILDFLAG(IS_CHROMEOS)
+  // "SW_SECURE_DECODE" and "HW_SECURE_ALL" supported on ChromeOS when the
+  // protected media identifier permission is allowed. See
+  // kUnsafelyAllowProtectedMediaIdentifierForDomain used above.
+  EXPECT_WV(IsAudioRobustnessSupported(kWidevine, "SW_SECURE_DECODE"));
+  EXPECT_WV(IsAudioRobustnessSupported(kWidevine, "HW_SECURE_ALL"));
+#else
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(kWidevine, "SW_SECURE_DECODE"));
+  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(kWidevine, "HW_SECURE_ALL"));
+#endif
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(ENABLE_PLAYREADY)
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyTest,
+                       PlayReadyBlockedWhenPolicyBlocked) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  browser()->profile()->GetPrefs()->SetBoolean(
+      policy::policy_prefs::kProtectedContentIdentifiersAllowed, false);
+
+  // PlayReady hardware secure key systems should be blocked.
+  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(
+      kPlayReadyKeySystemRecommendationHWSecure, nullptr));
+  EXPECT_UNSUPPORTED(
+      IsVideoRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
+                                 kPlayReadyHardwareSecureRobustness));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyTest,
+                       PlayReadySuccessWhenPolicyAllowed) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  browser()->profile()->GetPrefs()->SetBoolean(
+      policy::policy_prefs::kProtectedContentIdentifiersAllowed, true);
+
+  // PlayReady hardware secure key systems should succeed.
+  EXPECT_SUCCESS(IsVideoRobustnessSupported(
+      kPlayReadyKeySystemRecommendationHWSecure, nullptr));
+  EXPECT_SUCCESS(
+      IsVideoRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
+                                 kPlayReadyHardwareSecureRobustness));
+}
+#endif  // BUILDFLAG(ENABLE_PLAYREADY)

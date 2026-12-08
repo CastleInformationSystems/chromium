@@ -33,7 +33,7 @@
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
 
-namespace WTF {
+namespace blink {
 
 TEST(StringTest, CreationFromLiteral) {
   String string_from_literal("Explicit construction syntax");
@@ -226,24 +226,105 @@ TEST(WTF, LengthWithStrippedWhiteSpace) {
   EXPECT_EQ(only_spaces.LengthWithStrippedWhiteSpace(), 0u);
 }
 
+TEST(StringTest, Substring) {
+  String str8("abc");
+  EXPECT_EQ(u"abc", str8.Substring(0));
+  EXPECT_EQ("abc", str8.Substring(0));
+  EXPECT_EQ("bc", str8.Substring(1));
+  EXPECT_EQ("c", str8.Substring(2));
+  EXPECT_EQ("", str8.Substring(3));
+  EXPECT_EQ("", str8.Substring(4));
+  EXPECT_EQ("", str8.Substring(3, 1));
+  EXPECT_EQ("ab", str8.Substring(0, 2));
+  EXPECT_EQ("abc", str8.Substring(0, 3));
+  EXPECT_EQ("abc", str8.Substring(0, 4));
+  EXPECT_EQ("b", str8.Substring(1, 1));
+
+  String str16(u"abc");
+  EXPECT_EQ("abc", str16.Substring(0));
+  EXPECT_EQ(u"abc", str16.Substring(0));
+  EXPECT_EQ(u"bc", str16.Substring(1));
+  EXPECT_EQ(u"c", str16.Substring(2));
+  EXPECT_EQ(u"", str16.Substring(3));
+  EXPECT_EQ(u"", str16.Substring(4));
+  EXPECT_EQ(u"", str16.Substring(3, 1));
+  EXPECT_EQ(u"ab", str16.Substring(0, 2));
+  EXPECT_EQ(u"abc", str8.Substring(0, 3));
+  EXPECT_EQ(u"abc", str8.Substring(0, 4));
+  EXPECT_EQ(u"b", str16.Substring(1, 1));
+}
+
+TEST(StringTest, Substr) {
+  String str8("abc");
+  EXPECT_EQ(u"abc", str8.substr(0));
+  EXPECT_EQ("abc", str8.substr(0));
+  EXPECT_EQ("bc", str8.substr(1));
+  EXPECT_EQ("c", str8.substr(2));
+  EXPECT_EQ("", str8.substr(3));
+  EXPECT_EQ("", str8.substr(3, 1));
+  EXPECT_EQ("ab", str8.substr(0, 2));
+  EXPECT_EQ("abc", str8.substr(0, 3));
+  EXPECT_EQ("abc", str8.substr(0, 4));
+  EXPECT_EQ("b", str8.substr(1, 1));
+  EXPECT_DEATH_IF_SUPPORTED(static_cast<void>(str8.substr(4)), "");
+
+  String str16(u"abc");
+  EXPECT_EQ("abc", str16.substr(0));
+  EXPECT_EQ(u"abc", str16.substr(0));
+  EXPECT_EQ(u"bc", str16.substr(1));
+  EXPECT_EQ(u"c", str16.substr(2));
+  EXPECT_EQ(u"", str16.substr(3));
+  EXPECT_EQ(u"", str16.substr(3, 1));
+  EXPECT_EQ(u"ab", str16.substr(0, 2));
+  EXPECT_EQ(u"abc", str8.substr(0, 3));
+  EXPECT_EQ(u"abc", str8.substr(0, 4));
+  EXPECT_EQ(u"b", str16.substr(1, 1));
+  EXPECT_DEATH_IF_SUPPORTED(static_cast<void>(str16.substr(4)), "");
+}
+
+TEST(StringTest, Subview) {
+  String str8("abc");
+  EXPECT_EQ("abc", str8.subview(0));
+  EXPECT_EQ("bc", str8.subview(1));
+  EXPECT_EQ("c", str8.subview(2));
+  EXPECT_EQ("", str8.subview(3));
+  EXPECT_EQ("", str8.subview(3, 1));
+  EXPECT_EQ("ab", str8.subview(0, 2));
+  EXPECT_EQ("abc", str8.subview(0, 3));
+  EXPECT_EQ("abc", str8.subview(0, 4));
+  EXPECT_EQ("b", str8.subview(1, 1));
+  EXPECT_DEATH_IF_SUPPORTED(static_cast<void>(str8.subview(4)), "");
+
+  String str16(u"abc");
+  EXPECT_EQ(u"abc", str16.subview(0));
+  EXPECT_EQ(u"bc", str16.subview(1));
+  EXPECT_EQ(u"c", str16.subview(2));
+  EXPECT_EQ(u"", str16.subview(3));
+  EXPECT_EQ(u"", str16.subview(3, 1));
+  EXPECT_EQ(u"ab", str16.subview(0, 2));
+  EXPECT_EQ(u"abc", str16.subview(0, 3));
+  EXPECT_EQ(u"abc", str16.subview(0, 4));
+  EXPECT_EQ(u"b", str16.subview(1, 1));
+  EXPECT_DEATH_IF_SUPPORTED(static_cast<void>(str16.subview(4)), "");
+}
+
 TEST(WTF, SimplifyWhiteSpace) {
   String extra_spaces("  Hello  world  ");
   EXPECT_EQ(String("Hello world"), extra_spaces.SimplifyWhiteSpace());
   EXPECT_EQ(String("  Hello  world  "),
-            extra_spaces.SimplifyWhiteSpace(WTF::kDoNotStripWhiteSpace));
+            extra_spaces.SimplifyWhiteSpace(kDoNotStripWhiteSpace));
 
   String extra_spaces_and_newlines(" \nHello\n world\n ");
   EXPECT_EQ(String("Hello world"),
             extra_spaces_and_newlines.SimplifyWhiteSpace());
   EXPECT_EQ(
       String("  Hello  world  "),
-      extra_spaces_and_newlines.SimplifyWhiteSpace(WTF::kDoNotStripWhiteSpace));
+      extra_spaces_and_newlines.SimplifyWhiteSpace(kDoNotStripWhiteSpace));
 
   String extra_spaces_and_tabs(" \nHello\t world\t ");
   EXPECT_EQ(String("Hello world"), extra_spaces_and_tabs.SimplifyWhiteSpace());
-  EXPECT_EQ(
-      String("  Hello  world  "),
-      extra_spaces_and_tabs.SimplifyWhiteSpace(WTF::kDoNotStripWhiteSpace));
+  EXPECT_EQ(String("  Hello  world  "),
+            extra_spaces_and_tabs.SimplifyWhiteSpace(kDoNotStripWhiteSpace));
 
   auto is_space_or_g = [](UChar character) {
     return character == ' ' || character == 'G';
@@ -253,7 +334,43 @@ TEST(WTF, SimplifyWhiteSpace) {
             extra_spaces_and_gs.SimplifyWhiteSpace(is_space_or_g));
   EXPECT_EQ(String("     Hello   world    "),
             extra_spaces_and_gs.SimplifyWhiteSpace(is_space_or_g,
-                                                   WTF::kDoNotStripWhiteSpace));
+                                                   kDoNotStripWhiteSpace));
+}
+
+TEST(StringTest, SplitByChar) {
+  Vector<String> result = String("").SplitSkippingEmpty(' ');
+  EXPECT_EQ(0u, result.size());
+
+  result = String("  foo  bar").SplitSkippingEmpty(' ');
+  EXPECT_EQ(2u, result.size());
+  EXPECT_EQ("foo", result[0]);
+  EXPECT_EQ("bar", result[1]);
+
+  result = String("").Split(',');
+  EXPECT_EQ(1u, result.size());
+  EXPECT_EQ("", result[0]);
+
+  result = String("foo,,bar").Split(',');
+  EXPECT_EQ(3u, result.size());
+  EXPECT_EQ("foo", result[0]);
+  EXPECT_EQ("", result[1]);
+  EXPECT_EQ("bar", result[2]);
+}
+
+TEST(StringTest, SplitByString) {
+  Vector<String> result = String("  foo  bar").Split(" ");
+  EXPECT_EQ(5u, result.size());
+  EXPECT_EQ("", result[0]);
+  EXPECT_EQ("", result[1]);
+  EXPECT_EQ("foo", result[2]);
+  EXPECT_EQ("", result[3]);
+  EXPECT_EQ("bar", result[4]);
+
+  result = String("  foo   bar").Split("  ");
+  EXPECT_EQ(3u, result.size());
+  EXPECT_EQ("", result[0]);
+  EXPECT_EQ("foo", result[1]);
+  EXPECT_EQ(" bar", result[2]);
 }
 
 TEST(StringTest, StartsWithIgnoringUnicodeCase) {
@@ -262,76 +379,83 @@ TEST(StringTest, StartsWithIgnoringUnicodeCase) {
                   .DeprecatedStartsWithIgnoringCase("sk"));
 }
 
-TEST(StringTest, StartsWithIgnoringASCIICase) {
+TEST(StringTest, StartsWithIgnoringAsciiCase) {
   String all_ascii("LINK");
   String all_ascii_lower_case("link");
-  EXPECT_TRUE(all_ascii.StartsWithIgnoringASCIICase(all_ascii_lower_case));
+  EXPECT_TRUE(all_ascii.StartsWithIgnoringAsciiCase(all_ascii_lower_case));
   String all_ascii_mixed_case("lInK");
-  EXPECT_TRUE(all_ascii.StartsWithIgnoringASCIICase(all_ascii_mixed_case));
+  EXPECT_TRUE(all_ascii.StartsWithIgnoringAsciiCase(all_ascii_mixed_case));
   String all_ascii_different("foo");
-  EXPECT_FALSE(all_ascii.StartsWithIgnoringASCIICase(all_ascii_different));
+  EXPECT_FALSE(all_ascii.StartsWithIgnoringAsciiCase(all_ascii_different));
   String non_ascii = String::FromUTF8("LIN\xE2\x84\xAA");
-  EXPECT_FALSE(all_ascii.StartsWithIgnoringASCIICase(non_ascii));
+  EXPECT_FALSE(all_ascii.StartsWithIgnoringAsciiCase(non_ascii));
   EXPECT_TRUE(
-      all_ascii.StartsWithIgnoringASCIICase(non_ascii.DeprecatedLower()));
+      all_ascii.StartsWithIgnoringAsciiCase(non_ascii.DeprecatedLower()));
 
-  EXPECT_FALSE(non_ascii.StartsWithIgnoringASCIICase(all_ascii));
-  EXPECT_FALSE(non_ascii.StartsWithIgnoringASCIICase(all_ascii_lower_case));
-  EXPECT_FALSE(non_ascii.StartsWithIgnoringASCIICase(all_ascii_mixed_case));
-  EXPECT_FALSE(non_ascii.StartsWithIgnoringASCIICase(all_ascii_different));
+  EXPECT_FALSE(non_ascii.StartsWithIgnoringAsciiCase(all_ascii));
+  EXPECT_FALSE(non_ascii.StartsWithIgnoringAsciiCase(all_ascii_lower_case));
+  EXPECT_FALSE(non_ascii.StartsWithIgnoringAsciiCase(all_ascii_mixed_case));
+  EXPECT_FALSE(non_ascii.StartsWithIgnoringAsciiCase(all_ascii_different));
 }
 
-TEST(StringTest, EndsWithIgnoringASCIICase) {
+TEST(StringTest, EndsWithIgnoringAsciiCase) {
+  EXPECT_TRUE(String().EndsWithIgnoringAsciiCase(""));
+  EXPECT_TRUE(String().EndsWithIgnoringAsciiCase(StringView()));
+  EXPECT_TRUE(String("").EndsWithIgnoringAsciiCase(""));
+  EXPECT_TRUE(String("").EndsWithIgnoringAsciiCase(StringView()));
+  EXPECT_TRUE(String("foo").EndsWithIgnoringAsciiCase(""));
+  EXPECT_TRUE(String("foo").EndsWithIgnoringAsciiCase(StringView()));
+
   String all_ascii("LINK");
   String all_ascii_lower_case("link");
-  EXPECT_TRUE(all_ascii.EndsWithIgnoringASCIICase(all_ascii_lower_case));
+  EXPECT_TRUE(all_ascii.EndsWithIgnoringAsciiCase(all_ascii_lower_case));
   String all_ascii_mixed_case("lInK");
-  EXPECT_TRUE(all_ascii.EndsWithIgnoringASCIICase(all_ascii_mixed_case));
+  EXPECT_TRUE(all_ascii.EndsWithIgnoringAsciiCase(all_ascii_mixed_case));
   String all_ascii_different("foo");
-  EXPECT_FALSE(all_ascii.EndsWithIgnoringASCIICase(all_ascii_different));
+  EXPECT_FALSE(all_ascii.EndsWithIgnoringAsciiCase(all_ascii_different));
   String non_ascii = String::FromUTF8("LIN\xE2\x84\xAA");
-  EXPECT_FALSE(all_ascii.EndsWithIgnoringASCIICase(non_ascii));
-  EXPECT_TRUE(all_ascii.EndsWithIgnoringASCIICase(non_ascii.DeprecatedLower()));
+  EXPECT_FALSE(all_ascii.EndsWithIgnoringAsciiCase(non_ascii));
+  EXPECT_TRUE(all_ascii.EndsWithIgnoringAsciiCase(non_ascii.DeprecatedLower()));
 
-  EXPECT_FALSE(non_ascii.EndsWithIgnoringASCIICase(all_ascii));
-  EXPECT_FALSE(non_ascii.EndsWithIgnoringASCIICase(all_ascii_lower_case));
-  EXPECT_FALSE(non_ascii.EndsWithIgnoringASCIICase(all_ascii_mixed_case));
-  EXPECT_FALSE(non_ascii.EndsWithIgnoringASCIICase(all_ascii_different));
+  EXPECT_FALSE(non_ascii.EndsWithIgnoringAsciiCase(all_ascii));
+  EXPECT_FALSE(non_ascii.EndsWithIgnoringAsciiCase(all_ascii_lower_case));
+  EXPECT_FALSE(non_ascii.EndsWithIgnoringAsciiCase(all_ascii_mixed_case));
+  EXPECT_FALSE(non_ascii.EndsWithIgnoringAsciiCase(all_ascii_different));
 }
 
-TEST(StringTest, EqualIgnoringASCIICase) {
+TEST(StringTest, EqualIgnoringAsciiCase) {
   String all_ascii("LINK");
   String all_ascii_lower_case("link");
-  EXPECT_TRUE(EqualIgnoringASCIICase(all_ascii, all_ascii_lower_case));
+  EXPECT_TRUE(EqualIgnoringAsciiCase(all_ascii, all_ascii_lower_case));
   String all_ascii_mixed_case("lInK");
-  EXPECT_TRUE(EqualIgnoringASCIICase(all_ascii, all_ascii_mixed_case));
+  EXPECT_TRUE(EqualIgnoringAsciiCase(all_ascii, all_ascii_mixed_case));
   String all_ascii_different("foo");
-  EXPECT_FALSE(EqualIgnoringASCIICase(all_ascii, all_ascii_different));
+  EXPECT_FALSE(EqualIgnoringAsciiCase(all_ascii, all_ascii_different));
   String non_ascii = String::FromUTF8("LIN\xE2\x84\xAA");
-  EXPECT_FALSE(EqualIgnoringASCIICase(all_ascii, non_ascii));
-  EXPECT_TRUE(EqualIgnoringASCIICase(all_ascii, non_ascii.DeprecatedLower()));
+  EXPECT_FALSE(EqualIgnoringAsciiCase(all_ascii, non_ascii));
+  EXPECT_TRUE(EqualIgnoringAsciiCase(all_ascii, non_ascii.DeprecatedLower()));
 
-  EXPECT_FALSE(EqualIgnoringASCIICase(non_ascii, all_ascii));
-  EXPECT_FALSE(EqualIgnoringASCIICase(non_ascii, all_ascii_lower_case));
-  EXPECT_FALSE(EqualIgnoringASCIICase(non_ascii, all_ascii_mixed_case));
-  EXPECT_FALSE(EqualIgnoringASCIICase(non_ascii, all_ascii_different));
+  EXPECT_FALSE(EqualIgnoringAsciiCase(non_ascii, all_ascii));
+  EXPECT_FALSE(EqualIgnoringAsciiCase(non_ascii, all_ascii_lower_case));
+  EXPECT_FALSE(EqualIgnoringAsciiCase(non_ascii, all_ascii_mixed_case));
+  EXPECT_FALSE(EqualIgnoringAsciiCase(non_ascii, all_ascii_different));
 }
 
-TEST(StringTest, FindIgnoringASCIICase) {
+TEST(StringTest, FindIgnoringAsciiCase) {
   String needle = String::FromUTF8("a\xCC\x88qa\xCC\x88");
 
   // Multiple matches, non-overlapping
   String haystack1 = String::FromUTF8(
       "aA\xCC\x88QA\xCC\x88sA\xCC\x88qa\xCC\x88rfi\xC3\xA4q\xC3\xA4");
-  EXPECT_EQ(1u, haystack1.FindIgnoringASCIICase(needle));
-  EXPECT_EQ(7u, haystack1.FindIgnoringASCIICase(needle, 2));
-  EXPECT_EQ(kNotFound, haystack1.FindIgnoringASCIICase(needle, 8));
+  EXPECT_EQ(1u, haystack1.FindIgnoringAsciiCase(needle));
+  EXPECT_EQ(7u, haystack1.FindIgnoringAsciiCase(needle, 2));
+  EXPECT_EQ(kNotFound, haystack1.FindIgnoringAsciiCase(needle, 8));
 
   // Multiple matches, overlapping
   String haystack2 = String::FromUTF8("aA\xCC\x88QA\xCC\x88qa\xCC\x88rfi");
-  EXPECT_EQ(1u, haystack2.FindIgnoringASCIICase(needle));
-  EXPECT_EQ(4u, haystack2.FindIgnoringASCIICase(needle, 2));
-  EXPECT_EQ(kNotFound, haystack2.FindIgnoringASCIICase(needle, 5));
+  EXPECT_EQ(1u, haystack2.FindIgnoringAsciiCase(needle));
+  EXPECT_EQ(4u, haystack2.FindIgnoringAsciiCase(needle, 2));
+  EXPECT_EQ(kNotFound, haystack2.FindIgnoringAsciiCase(needle, 5));
 }
 
 TEST(StringTest, DeprecatedLower) {
@@ -409,6 +533,74 @@ TEST(StringTest, StringPrinter) {
             ToStdStringThroughPrinter(String(base::span(kUnicodeSample))));
 }
 
+TEST(StringTest, FindSubstring) {
+  EXPECT_EQ(0u, String().find(StringView()));
+  EXPECT_EQ(0u, String("").find(StringView()));
+  EXPECT_EQ(0u, String(u"").find(StringView()));
+  EXPECT_EQ(kNotFound, String().find("a"));
+  EXPECT_EQ(kNotFound, String("").find("a"));
+  EXPECT_EQ(kNotFound, String(u"").find("a"));
+
+  String view8("abcdeabcde");
+  ASSERT_TRUE(view8.Is8Bit());
+  EXPECT_EQ(0u, view8.find(""));
+  EXPECT_EQ(4u, view8.find("", 4));
+  EXPECT_EQ(view8.length(), view8.find("", view8.length()));
+  EXPECT_EQ(kNotFound, view8.find("", view8.length() + 1));
+
+  EXPECT_EQ(0u, view8.find("ab"));
+  EXPECT_EQ(5u, view8.find("ab", 1));
+  EXPECT_EQ(5u, view8.find("ab", 5));
+  EXPECT_EQ(kNotFound, view8.find("ab", 6));
+  EXPECT_EQ(kNotFound, view8.find("ab", view8.length() - 1));
+  EXPECT_EQ(kNotFound, view8.find("ab", view8.length()));
+  EXPECT_EQ(kNotFound, view8.find("ab", view8.length() + 1));
+  EXPECT_EQ(0u, view8.find(view8));
+  EXPECT_EQ(kNotFound, view8.find(view8, 1));
+  EXPECT_EQ(kNotFound, view8.find("abcdeabcdea"));
+
+  EXPECT_EQ(0u, view8.find(u"ab"));
+  EXPECT_EQ(5u, view8.find(u"ab", 1));
+  EXPECT_EQ(5u, view8.find(u"ab", 5));
+  EXPECT_EQ(kNotFound, view8.find(u"ab", 6));
+  EXPECT_EQ(kNotFound, view8.find(u"ab", view8.length() - 1));
+  EXPECT_EQ(kNotFound, view8.find(u"ab", view8.length()));
+  EXPECT_EQ(kNotFound, view8.find(u"ab", view8.length() + 1));
+  EXPECT_EQ(0u, view8.find(u"abcdeabcde"));
+  EXPECT_EQ(kNotFound, view8.find(u"abcdeabcde", 1));
+  EXPECT_EQ(kNotFound, view8.find(u"abcdeabcdea"));
+
+  String view8_with_null(base::byte_span_from_cstring("as\0cii"));
+  ASSERT_TRUE(view8_with_null.Is8Bit());
+  EXPECT_EQ(kNotFound, view8_with_null.find("ascii"));
+  const StringView kSNulC(base::byte_span_from_cstring("s\0c"));
+  EXPECT_EQ(1u, view8_with_null.find(kSNulC));
+  EXPECT_EQ(1u, view8_with_null.find(kSNulC, 1));
+  EXPECT_EQ(3u, view8_with_null.find("c"));
+  const StringView kNul(base::byte_span_from_cstring("\0"));
+  EXPECT_EQ(2u, view8_with_null.find(kNul));
+  EXPECT_EQ(kNotFound, view8_with_null.find(kNul, 3));
+
+  String view16(u"abcde\u1234abcde");
+  ASSERT_FALSE(view16.Is8Bit());
+  EXPECT_EQ(0u, view16.find("ab"));
+  EXPECT_EQ(2u, view16.find("cd"));
+  EXPECT_EQ(6u, view16.find("ab", 5));
+  EXPECT_EQ(kNotFound, view16.find("ab", 7));
+  EXPECT_EQ(5u, view16.find(u"\u1234a"));
+  EXPECT_EQ(kNotFound, view16.find("abd"));
+  EXPECT_EQ(kNotFound, view16.find(u"\u1234a", 6));
+
+  String view16_with_null(base::span_from_cstring(u"asci\0i"));
+  ASSERT_FALSE(view16_with_null.Is8Bit());
+  const StringView kNul16(base::span_from_cstring(u"\0"));
+  EXPECT_EQ(4u, view16_with_null.find(kNul));
+  EXPECT_EQ(4u, view16_with_null.find(kNul16));
+  EXPECT_EQ(4u, view16_with_null.find(kNul16, 4));
+  EXPECT_EQ(5u, view16_with_null.find("i", 4));
+  EXPECT_EQ(kNotFound, view16_with_null.find(kNul16, 5));
+}
+
 class TestMatcher {
  public:
   explicit TestMatcher(UChar target) : target_(target) {}
@@ -426,10 +618,21 @@ TEST(StringTest, FindWithCallback) {
   // An instance method.
   TestMatcher matcher('t');
   // Unretained is safe because callback executes synchronously in Find().
-  auto callback =
-      WTF::BindRepeating(&TestMatcher::IsTarget, WTF::Unretained(&matcher));
-  EXPECT_EQ(WTF::kNotFound, test_string1.Find(callback));
+  auto callback = BindRepeating(&TestMatcher::IsTarget, Unretained(&matcher));
+  EXPECT_EQ(kNotFound, test_string1.Find(callback));
   EXPECT_EQ(1U, test_string2.Find(callback));
+}
+
+TEST(StringTest, RfindSubstring) {
+  EXPECT_EQ(0u, String().rfind(""));
+  EXPECT_EQ(0u, String("").rfind(""));
+  EXPECT_EQ(0u, String().rfind(StringView()));
+  EXPECT_EQ(0u, String("").rfind(StringView()));
+  EXPECT_EQ(3u, String("abc").rfind(""));
+  EXPECT_EQ(3u, String("abc").rfind(StringView()));
+  EXPECT_EQ(3u, String("abcdef").rfind("def", 3u));
+  EXPECT_EQ(String::npos, String("abcdef").rfind("def", 2u));
+  EXPECT_EQ(0u, String("abcdef").rfind("abc", 3u));
 }
 
 TEST(StringTest, StartsWithIgnoringCaseAndAccents) {
@@ -451,4 +654,25 @@ TEST(StringTest, StartsWithIgnoringCaseAndAccentsSuffixDiff) {
       String("Donkey").StartsWithIgnoringCaseAndAccents(String("Donka")));
 }
 
-}  // namespace WTF
+TEST(StringTest, ContainsNoAsciiUpper) {
+  EXPECT_TRUE(String().ContainsNoAsciiUpper());
+  EXPECT_TRUE(String("").ContainsNoAsciiUpper());
+  EXPECT_TRUE(String("abc").ContainsNoAsciiUpper());
+  EXPECT_TRUE(String(u"abc").ContainsNoAsciiUpper());
+  EXPECT_TRUE(String("\xA9").ContainsNoAsciiUpper());
+  EXPECT_TRUE(String(u"\u3000").ContainsNoAsciiUpper());
+  EXPECT_TRUE(String("abc\xA9").ContainsNoAsciiUpper());
+  EXPECT_TRUE(String(u"abc\u3000").ContainsNoAsciiUpper());
+
+  EXPECT_FALSE(String("abcD").ContainsNoAsciiUpper());
+  EXPECT_FALSE(String(u"abcD").ContainsNoAsciiUpper());
+  EXPECT_FALSE(String("abcABC\xA9").ContainsNoAsciiUpper());
+  EXPECT_FALSE(String(u"abcD\u3000").ContainsNoAsciiUpper());
+}
+
+// https://issues.chromium.org/u/1/issues/420990876#comment9
+TEST(StringTest, Issue420990876FuzzerCase) {
+  EXPECT_EQ(String(), String::FromUTF8("\364\244\204\244"));
+}
+
+}  // namespace blink

@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/input/mouse_event_manager.h"
 
+#include "base/metrics/histogram_functions.h"
 #include "build/build_config.h"
 #include "third_party/blink/public/platform/web_input_event_result.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_drag_event_init.h"
@@ -27,6 +28,7 @@
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/html/forms/html_label_element.h"
+#include "third_party/blink/renderer/core/html/html_dialog_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
 #include "third_party/blink/renderer/core/input/event_handling_util.h"
@@ -120,8 +122,6 @@ constexpr base::TimeDelta kTextDragDelay = base::Seconds(0.0);
 
 }  // namespace
 
-enum class DragInitiator { kMouse, kTouch };
-
 MouseEventManager::MouseEventManager(LocalFrame& frame,
                                      ScrollManager& scroll_manager)
     : frame_(frame),
@@ -192,7 +192,8 @@ void MouseEventManager::SendBoundaryEvents(EventTarget* exited_target,
       exited_target, original_exited_target_removed, entered_target);
 }
 
-WebInputEventResult MouseEventManager::DispatchMouseEvent(
+std::pair<MouseEvent*, WebInputEventResult>
+MouseEventManager::DispatchMouseEvent(
     EventTarget* target,
     const AtomicString& mouse_event_type,
     const WebMouseEvent& mouse_event,
@@ -200,7 +201,9 @@ WebInputEventResult MouseEventManager::DispatchMouseEvent(
     EventTarget* related_target,
     bool check_for_listener,
     const PointerId& pointer_id,
-    const String& pointer_type) {
+    const String& pointer_type,
+    PointerEventFactory::PointerTarget* pointer_down_target,
+    PointerEventFactory::PointerTarget* pointer_up_target) {
   DCHECK(mouse_event_type == event_type_names::kMouseup ||
          mouse_event_type == event_type_names::kMousedown ||
          mouse_event_type == event_type_names::kMousemove ||
@@ -223,7 +226,6 @@ WebInputEventResult MouseEventManager::DispatchMouseEvent(
         mouse_event_type == event_type_names::kAuxclick) {
       click_count = click_count_;
     }
-    std::optional<EventTiming> event_timing;
     bool should_dispatch =
         !check_for_listener || target->HasEventListeners(mouse_event_type);
     if (mouse_event_type == event_type_names::kContextmenu ||
@@ -240,13 +242,31 @@ WebInputEventResult MouseEventManager::DispatchMouseEvent(
           mouse_event.FromTouch() ? MouseEvent::kFromTouch
                                   : MouseEvent::kRealOrIndistinguishable,
           mouse_event.menu_source_type);
-      if (frame_ && frame_->DomWindow()) {
-        event_timing =
-            EventTiming::TryCreate(frame_->DomWindow(), *event, target);
+
+      // If the target nodes have been removed and a gc has been run, then it is
+      // possible for the pointer targets to be null. In this case, don't run a
+      // light dismiss. Also, in order to match the logic in
+      // MouseEventManager::HandleRemoveSubtree, don't do anything if the
+      // clicked node was removed.
+      bool pointer_down_connected = pointer_down_target &&
+                                    pointer_down_target->node &&
+                                    pointer_down_target->node->isConnected();
+      bool pointer_up_connected = pointer_up_target &&
+                                  pointer_up_target->node &&
+                                  pointer_up_target->node->isConnected();
+      if (RuntimeEnabledFeatures::LightDismissFromClickEnabled() &&
+          mouse_event_type == event_type_names::kClick &&
+          pointer_down_connected && pointer_up_connected) {
+        HTMLElement::HandlePopoverLightDismissForClick(
+            *pointer_down_target->node, *pointer_up_target->node);
+        HTMLDialogElement::HandleDialogLightDismissForClick(
+            *pointer_down_target, *pointer_up_target);
       }
+      UIEventTiming event_timing(frame_, *event, target);
       if (should_dispatch) {
         input_event_result = event_handling_util::ToWebInputEventResult(
             target->DispatchEvent(*event));
+        return {event, input_event_result};
       }
     } else {
       MouseEventInit* initializer = MouseEventInit::Create();
@@ -258,18 +278,16 @@ WebInputEventResult MouseEventManager::DispatchMouseEvent(
           mouse_event.FromTouch() ? MouseEvent::kFromTouch
                                   : MouseEvent::kRealOrIndistinguishable,
           mouse_event.menu_source_type);
-      if (frame_ && frame_->DomWindow()) {
-        event_timing =
-            EventTiming::TryCreate(frame_->DomWindow(), *event, target);
-      }
+      UIEventTiming event_timing(frame_, *event, target);
       if (should_dispatch) {
         input_event_result = event_handling_util::ToWebInputEventResult(
             target->DispatchEvent(*event));
+        return {event, input_event_result};
       }
     }
   }
 
-  return input_event_result;
+  return {nullptr, input_event_result};
 }
 
 // TODO(https://crbug.com/1147674): This bypasses PointerEventManager states!
@@ -279,7 +297,9 @@ WebInputEventResult
 MouseEventManager::SetElementUnderMouseAndDispatchMouseEvent(
     Element* target_element,
     const AtomicString& event_type,
-    const WebMouseEvent& web_mouse_event) {
+    const WebMouseEvent& web_mouse_event,
+    PointerEventFactory::PointerTarget* pointer_down_target,
+    PointerEventFactory::PointerTarget* pointer_up_target) {
   // This method is used by GestureManager::HandleGestureTap to apply hover
   // states based on the tap. Note that we do not want to update the cached
   // mouse position here (using SetLastKnownMousePosition), since that would
@@ -292,31 +312,22 @@ MouseEventManager::SetElementUnderMouseAndDispatchMouseEvent(
 
   SetElementUnderMouse(target_element, web_mouse_event);
   return DispatchMouseEvent(
-      element_under_mouse_, event_type, web_mouse_event, nullptr, nullptr,
-      false, web_mouse_event.id,
-      PointerEventFactory::PointerTypeNameForWebPointPointerType(
-          web_mouse_event.pointer_type));
+             element_under_mouse_, event_type, web_mouse_event, nullptr,
+             nullptr, false, web_mouse_event.id,
+             PointerEventFactory::PointerTypeNameForWebPointPointerType(
+                 web_mouse_event.pointer_type),
+             pointer_down_target, pointer_up_target)
+      .second;
 }
-
-namespace {
-
-bool HasClickListenersInAncestor(Node* node) {
-  for (; node; node = FlatTreeTraversal::Parent(*node)) {
-    if (node->HasEventListeners(event_type_names::kClick)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-}  // namespace
 
 WebInputEventResult MouseEventManager::DispatchMouseClickIfNeeded(
     Element* mouse_release_target,
     Element* captured_click_target,
     const WebMouseEvent& mouse_event,
     const PointerId& pointer_id,
-    const String& pointer_type) {
+    const String& pointer_type,
+    PointerEventFactory::PointerTarget* pointer_down_target,
+    PointerEventFactory::PointerTarget* pointer_up_target) {
   // We only prevent click event when the click may cause contextmenu to popup.
   // However, we always send auxclick.
   bool context_menu_event = false;
@@ -336,15 +347,12 @@ WebInputEventResult MouseEventManager::DispatchMouseClickIfNeeded(
     return WebInputEventResult::kNotHandled;
 
   Node* click_target_node = nullptr;
-  Node* common_ancestor = mouse_release_target->CommonAncestor(
-      *mousedown_element_, event_handling_util::ParentForClickEvent);
-
-  if (RuntimeEnabledFeatures::ClickToCapturedPointerEnabled() &&
-      captured_click_target) {
+  if (captured_click_target) {
     click_target_node = captured_click_target;
   } else if (mousedown_element_->GetDocument() ==
              mouse_release_target->GetDocument()) {
-    click_target_node = common_ancestor;
+    click_target_node = mouse_release_target->CommonAncestor(
+        *mousedown_element_, event_handling_util::ParentForClickEvent);
   }
 
   if (!click_target_node)
@@ -355,16 +363,10 @@ WebInputEventResult MouseEventManager::DispatchMouseClickIfNeeded(
           ? event_type_names::kClick
           : event_type_names::kAuxclick;
 
-  if (captured_click_target && (common_ancestor != captured_click_target) &&
-      (click_event_type == event_type_names::kClick) &&
-      (HasClickListenersInAncestor(common_ancestor) ||
-       HasClickListenersInAncestor(captured_click_target))) {
-    UseCounter::Count(frame_->GetDocument(),
-                      WebFeature::kExplicitPointerCaptureClickTargetDiff);
-  }
-
   return DispatchMouseEvent(click_target_node, click_event_type, mouse_event,
-                            nullptr, nullptr, false, pointer_id, pointer_type);
+                            nullptr, nullptr, false, pointer_id, pointer_type,
+                            pointer_down_target, pointer_up_target)
+      .second;
 }
 
 void MouseEventManager::RecomputeMouseHoverStateIfNeeded() {
@@ -383,8 +385,13 @@ void MouseEventManager::RecomputeMouseHoverState() {
   if (!view)
     return;
 
-  if (!frame_->GetPage() || !frame_->GetPage()->GetFocusController().IsActive())
+  const bool should_page_receive_mouse_hover =
+      frame_->GetPage() &&
+      (RuntimeEnabledFeatures::SyntheticMouseHoverOverInactivePageEnabled() ||
+       frame_->GetPage()->GetFocusController().IsActive());
+  if (!should_page_receive_mouse_hover) {
     return;
+  }
 
   // Don't dispatch a synthetic mouse move event if the mouse cursor is not
   // visible to the user.
@@ -437,33 +444,6 @@ void MouseEventManager::SetElementUnderMouse(
   // Clear the "removed" state for the updated `element_under_mouse_`.
   original_element_under_mouse_removed_ = false;
 
-  // TODO(mustaq): Why do we need the `ScrollableArea` code below and not in
-  // `PointerEventManager::SetElementUnderPointer()`?
-  PaintLayer* layer_for_last_node =
-      event_handling_util::LayerForNode(last_element_under_mouse);
-  PaintLayer* layer_for_node_under_mouse =
-      event_handling_util::LayerForNode(element_under_mouse_.Get());
-  Page* page = frame_->GetPage();
-
-  if (page && (layer_for_last_node &&
-               (!layer_for_node_under_mouse ||
-                layer_for_node_under_mouse != layer_for_last_node))) {
-    // The mouse has moved between layers.
-    if (ScrollableArea* scrollable_area_for_last_node =
-            event_handling_util::AssociatedScrollableArea(layer_for_last_node))
-      scrollable_area_for_last_node->MouseExitedContentArea();
-  }
-
-  if (page && (layer_for_node_under_mouse &&
-               (!layer_for_last_node ||
-                layer_for_node_under_mouse != layer_for_last_node))) {
-    // The mouse has moved between layers.
-    if (ScrollableArea* scrollable_area_for_node_under_mouse =
-            event_handling_util::AssociatedScrollableArea(
-                layer_for_node_under_mouse))
-      scrollable_area_for_node_under_mouse->MouseEnteredContentArea();
-  }
-
   if (last_element_under_mouse &&
       last_element_under_mouse->GetDocument() != frame_->GetDocument()) {
     last_element_under_mouse = nullptr;
@@ -475,39 +455,35 @@ void MouseEventManager::SetElementUnderMouse(
 }
 
 void MouseEventManager::NodeChildrenWillBeRemoved(ContainerNode& container) {
-  if (RuntimeEnabledFeatures::BoundaryEventDispatchTracksNodeRemovalEnabled()) {
-    return;
-  }
-  if (container == mousedown_element_) {
-    return;
-  }
-  if (!mousedown_element_ ||
-      !container.IsShadowIncludingInclusiveAncestorOf(*mousedown_element_)) {
-    return;
-  }
-  mousedown_element_ = nullptr;
+  HandleRemoveSubtree(container, /*include_root=*/false);
 }
 
-void MouseEventManager::NodeWillBeRemoved(Node& node_to_be_removed) {
-  if (mousedown_element_ &&
-      node_to_be_removed.IsShadowIncludingInclusiveAncestorOf(
-          *mousedown_element_)) {
+void MouseEventManager::NodeWillBeRemoved(Node& node) {
+  HandleRemoveSubtree(node, /*include_root=*/true);
+}
+
+void MouseEventManager::HandleRemoveSubtree(Node& node, bool include_root) {
+  Node* remaining_node = include_root ? node.parentNode() : &node;
+  if (mousedown_element_ && (include_root || mousedown_element_ != node) &&
+      node.IsShadowIncludingInclusiveAncestorOf(*mousedown_element_)) {
     // We don't dispatch click events if the mousedown node is removed
     // before a mouseup event. It is compatible with IE and Firefox.
     mousedown_element_ = nullptr;
   }
-  if (mouse_press_node_ &&
-      node_to_be_removed.IsShadowIncludingInclusiveAncestorOf(
-          *mouse_press_node_)) {
+  if (mouse_press_node_ && (include_root || mouse_press_node_ != node) &&
+      node.IsShadowIncludingInclusiveAncestorOf(*mouse_press_node_)) {
     // If the mouse_press_node_ is removed, we should dispatch future default
     // keyboard actions (i.e. scrolling) to the still connected parent.
-    mouse_press_node_ = node_to_be_removed.parentNode();
+    mouse_press_node_ = remaining_node;
   }
   if (RuntimeEnabledFeatures::BoundaryEventDispatchTracksNodeRemovalEnabled() &&
-      element_under_mouse_ &&
-      node_to_be_removed.IsShadowIncludingInclusiveAncestorOf(
-          *element_under_mouse_)) {
-    element_under_mouse_ = node_to_be_removed.parentElement();
+      element_under_mouse_ && (include_root || element_under_mouse_ != node) &&
+      node.IsShadowIncludingInclusiveAncestorOf(*element_under_mouse_)) {
+    Element* remaining_element = DynamicTo<Element>(remaining_node);
+    if (!remaining_element) {
+      remaining_element = remaining_node->ParentOrShadowHostElement();
+    }
+    element_under_mouse_ = remaining_element;
     original_element_under_mouse_removed_ = true;
   }
 }
@@ -540,11 +516,7 @@ WebInputEventResult MouseEventManager::HandleMouseFocus(
         element->IsShadowHostWithDelegatesFocus()) {
       break;
     }
-    if (RuntimeEnabledFeatures::MouseFocusFlatTreeParentEnabled()) {
-      element = FlatTreeTraversal::ParentElement(*element);
-    } else {
-      element = element->ParentOrShadowHostElement();
-    }
+    element = FlatTreeTraversal::ParentElement(*element);
   }
   DCHECK(!element || element->IsMouseFocusable() ||
          element->IsShadowHostWithDelegatesFocus());
@@ -558,7 +530,7 @@ WebInputEventResult MouseEventManager::HandleMouseFocus(
   // crbug.com/657237 for details.
   if (element &&
       frame_->Selection().ComputeVisibleSelectionInDOMTree().IsRange()) {
-    // Don't check for scroll controls pseudo elements, since they can't
+    // Don't check for scroll controls pseudo-elements, since they can't
     // be in selection, until we support selecting their content.
     // Just clear the selection, since it won't be cleared otherwise.
     if (RuntimeEnabledFeatures::PseudoElementsFocusableEnabled() &&
@@ -587,12 +559,26 @@ WebInputEventResult MouseEventManager::HandleMouseFocus(
   // If focus shift is blocked, we eat the event. Note we should never
   // clear swallowEvent if the page already set it (e.g., by canceling
   // default behavior).
-  if (element && !element->IsMouseFocusable() &&
-      SlideFocusOnShadowHostIfNecessary(*element)) {
-    return RuntimeEnabledFeatures::
-                   SelectionOnShadowDOMWithDelegatesFocusEnabled()
-               ? WebInputEventResult::kNotHandled
-               : WebInputEventResult::kHandledSystem;
+  if (element && !element->IsMouseFocusable()) {
+    if (Element* delegated_target = element->GetFocusableArea()) {
+      // If element has a shadow host with a delegated target, we should slide
+      // focus on this target only if it is not already focused.
+      if (delegated_target->IsFocusedElementInDocument()) {
+        return WebInputEventResult::kNotHandled;
+      }
+      // Use FocusType::kMouse instead of FocusType::kForward
+      // in order to prevent :focus-visible from being set
+      delegated_target->Focus(FocusParams(
+          SelectionBehaviorOnFocus::kReset, mojom::blink::FocusType::kMouse,
+          nullptr, FocusOptions::Create(), FocusTrigger::kUserGesture));
+      // If the delegated target is a text control element such as input text,
+      // the event is handled.
+      if (delegated_target->IsTextControl()) {
+        return WebInputEventResult::kHandledSystem;
+      }
+      // Else, we should mark it not handled so its selection can be set.
+      return WebInputEventResult::kNotHandled;
+    }
   }
 
   // We call setFocusedElement even with !element in order to blur
@@ -605,19 +591,6 @@ WebInputEventResult MouseEventManager::HandleMouseFocus(
                       mojom::blink::FocusType::kMouse, source_capabilities)))
     return WebInputEventResult::kHandledSystem;
   return WebInputEventResult::kNotHandled;
-}
-
-bool MouseEventManager::SlideFocusOnShadowHostIfNecessary(
-    const Element& element) {
-  if (Element* delegated_target = element.GetFocusableArea()) {
-    // Use FocusType::kMouse instead of FocusType::kForward
-    // in order to prevent :focus-visible from being set
-    delegated_target->Focus(FocusParams(
-        SelectionBehaviorOnFocus::kReset, mojom::blink::FocusType::kMouse,
-        nullptr, FocusOptions::Create(), FocusTrigger::kUserGesture));
-    return true;
-  }
-  return false;
 }
 
 void MouseEventManager::HandleMouseReleaseEventUpdateStates() {
@@ -765,8 +738,9 @@ void MouseEventManager::UpdateSelectionForMouseDrag() {
                                    last_known_mouse_position_in_root_frame_);
 }
 
-bool MouseEventManager::HandleDragDropIfPossible(
-    const GestureEventWithHitTestResults& targeted_event) {
+DragHandlingResult MouseEventManager::HandleDragDropIfPossible(
+    const GestureEventWithHitTestResults& targeted_event,
+    PointerId pointer_id) {
   const WebGestureEvent& gesture_event = targeted_event.Event();
   unsigned modifiers = gesture_event.GetModifiers();
 
@@ -782,7 +756,7 @@ bool MouseEventManager::HandleDragDropIfPossible(
       WebPointerProperties::Button::kLeft, 1,
       modifiers | WebInputEvent::Modifiers::kLeftButtonDown |
           WebInputEvent::Modifiers::kIsCompatibilityEventForTouch,
-      base::TimeTicks::Now());
+      base::TimeTicks::Now(), pointer_id);
   HitTestRequest request(HitTestRequest::kReadOnly);
   MouseEventWithHitTestResults mev =
       event_handling_util::PerformMouseEventHitTest(frame_, request,
@@ -791,7 +765,10 @@ bool MouseEventManager::HandleDragDropIfPossible(
   ResetDragSource();
   mouse_down_pos_ = frame_->View()->ConvertFromRootFrame(
       gfx::ToFlooredPoint(mouse_drag_event.PositionInRootFrame()));
-  return HandleDrag(mev, DragInitiator::kTouch);
+  return HandleDrag(mev, gesture_event.primary_pointer_type ==
+                                 blink::WebPointerProperties::PointerType::kPen
+                             ? DragAndDropToolType::kStylusViaGesture
+                             : DragAndDropToolType::kFinger);
 }
 
 void MouseEventManager::FocusDocumentView() {
@@ -836,10 +813,12 @@ WebInputEventResult MouseEventManager::HandleMouseDraggedEvent(
   should_handle_drag = !is_pen;
 #endif
 
-  if (should_handle_drag && HandleDrag(event, DragInitiator::kMouse)) {
-    // `HandleDrag()` returns true for both kHandledApplication and
-    // kHandledSystem.  We are returning kHandledApplication here to make the
-    // UseCounter in the caller work.
+  if (should_handle_drag &&
+      HandleDrag(event, is_pen ? DragAndDropToolType::kStylusViaButton
+                               : DragAndDropToolType::kMouse) !=
+          DragHandlingResult::kNotHandled) {
+    // We are returning kHandledApplication here to make the UseCounter
+    // in the caller work.
     return WebInputEventResult::kHandledApplication;
   }
 
@@ -899,17 +878,17 @@ WebInputEventResult MouseEventManager::HandleMouseDraggedEvent(
   return selection_controller_drag_result;
 }
 
-// TODO(mustaq@chromium.org): The return value here is questionable.  Why even a
-// failing `TryStartDrag()` below returns a `true` here?
-bool MouseEventManager::HandleDrag(const MouseEventWithHitTestResults& event,
-                                   DragInitiator initiator) {
+DragHandlingResult MouseEventManager::HandleDrag(
+    const MouseEventWithHitTestResults& event,
+    DragAndDropToolType initiator) {
   DCHECK(event.Event().GetType() == WebInputEvent::Type::kMouseMove);
   // Callers must protect the reference to LocalFrameView, since this function
   // may dispatch DOM events, causing page/LocalFrameView to go away.
   DCHECK(frame_);
   DCHECK(frame_->View());
-  if (!frame_->GetPage())
-    return false;
+  if (!frame_->GetPage()) {
+    return DragHandlingResult::kNotHandled;
+  }
 
   if (mouse_down_may_start_drag_) {
     HitTestRequest request(HitTestRequest::kReadOnly);
@@ -934,22 +913,27 @@ bool MouseEventManager::HandleDrag(const MouseEventWithHitTestResults& event,
       mouse_down_may_start_drag_ = false;  // no element is draggable
   }
 
+  const bool initiated_by_button_press =
+      initiator == DragAndDropToolType::kMouse ||
+      initiator == DragAndDropToolType::kStylusViaButton;
   if (!mouse_down_may_start_drag_) {
-    return initiator == DragInitiator::kMouse &&
-           !frame_->GetEventHandler()
-                .GetSelectionController()
-                .MouseDownMayStartSelect() &&
-           !mouse_down_may_start_autoscroll_;
+    const bool mouse_down_suppressed = initiated_by_button_press &&
+                                       !frame_->GetEventHandler()
+                                            .GetSelectionController()
+                                            .MouseDownMayStartSelect() &&
+                                       !mouse_down_may_start_autoscroll_;
+    return mouse_down_suppressed ? DragHandlingResult::kHandledDragNotStarted
+                                 : DragHandlingResult::kNotHandled;
   }
 
-  if (initiator == DragInitiator::kMouse &&
-      !DragThresholdExceeded(
-          gfx::ToFlooredPoint(event.Event().PositionInRootFrame()))) {
+  if (initiated_by_button_press && !DragThresholdExceeded(gfx::ToFlooredPoint(
+                                       event.Event().PositionInRootFrame()))) {
     ResetDragSource();
-    return true;
+    return DragHandlingResult::kHandledDragNotStarted;
   }
 
-  if (!TryStartDrag(event)) {
+  const bool drag_started = TryStartDrag(event);
+  if (!drag_started) {
     // Something failed to start the drag, clean up.
     ClearDragDataTransfer();
     ResetDragSource();
@@ -958,21 +942,37 @@ bool MouseEventManager::HandleDrag(const MouseEventWithHitTestResults& event,
     // as a click.
     InvalidateClick();
 
-    // Since drag operation started we need to send a pointercancel for the
-    // corresponding pointer.
-    if (initiator == DragInitiator::kMouse) {
+    if (RuntimeEnabledFeatures::SuppressPointerStreamAfterDragEnabled()) {
+      const auto pointerType = initiator == DragAndDropToolType::kMouse
+                                   ? WebPointerProperties::PointerType::kMouse
+                               : initiator == DragAndDropToolType::kFinger
+                                   ? WebPointerProperties::PointerType::kTouch
+                                   : WebPointerProperties::PointerType::kPen;
+      // When a drag starts we need to suppress the pointer event stream for the
+      // corresponding pointer.
       frame_->GetEventHandler().HandlePointerEvent(
           WebPointerEvent::CreatePointerCausesUaActionEvent(
-              WebPointerProperties::PointerType::kMouse,
-              event.Event().TimeStamp()),
+              pointerType, event.Event().TimeStamp()),
           Vector<WebPointerEvent>(), Vector<WebPointerEvent>());
+    } else {
+      // TODO(crbug.com/452372355): Remove this branch of the `if` once the
+      // suppression feature flag is enabled by default.
+      // Since drag operation started we need to send a pointercancel for the
+      // corresponding pointer.
+      if (initiated_by_button_press) {
+        frame_->GetEventHandler().HandlePointerEvent(
+            WebPointerEvent::CreatePointerCausesUaActionEvent(
+                WebPointerProperties::PointerType::kMouse,
+                event.Event().TimeStamp()),
+            Vector<WebPointerEvent>(), Vector<WebPointerEvent>());
+      }
     }
+    drag_initiator_ = initiator;
   }
 
   mouse_down_may_start_drag_ = false;
-  // Whether or not the drag actually started, no more default handling (like
-  // selection).
-  return true;
+  return drag_started ? DragHandlingResult::kHandledDragStarted
+                      : DragHandlingResult::kHandledDragNotStarted;
 }
 
 DataTransfer* MouseEventManager::CreateDraggingDataTransfer() const {
@@ -1089,7 +1089,17 @@ WebInputEventResult MouseEventManager::DispatchDragEvent(
   initializer->setRelatedTarget(related_target);
   initializer->setView(frame_->GetDocument()->domWindow());
   initializer->setComposed(true);
-  initializer->setGetDataTransfer(data_transfer);
+  // Per the DnD spec, these events have a default `dropEffect`.
+  if (RuntimeEnabledFeatures::SetDefaultDropEffectEnabled()) {
+    if (event_type == event_type_names::kDragenter ||
+        event_type == event_type_names::kDragover) {
+      data_transfer->SetDestinationOperationFromEffectAllowed();
+    } else if (event_type == event_type_names::kDragleave) {
+      data_transfer->SetDestinationOperation(
+          ui::mojom::blink::DragOperation::kNone);
+    }
+  }
+  initializer->setDataTransfer(data_transfer);
   initializer->setSourceCapabilities(
       frame_->GetDocument()->domWindow()
           ? frame_->GetDocument()
@@ -1105,8 +1115,17 @@ WebInputEventResult MouseEventManager::DispatchDragEvent(
                                         ? MouseEvent::kFromTouch
                                         : MouseEvent::kRealOrIndistinguishable);
 
-  return event_handling_util::ToWebInputEventResult(
+  const auto event_result = event_handling_util::ToWebInputEventResult(
       drag_target->DispatchEvent(*me));
+  // If the drop effect was overridden to none for a dragLeave, reset it to
+  // an uninitialized state. In cases where a drag leaves a target, having
+  // dropEffect explicitly set to none would be incorrect and may
+  // cause unintended behavior when the dataTransfer object is reused.
+  if (RuntimeEnabledFeatures::SetDefaultDropEffectEnabled() &&
+      event_type == event_type_names::kDragleave) {
+    data_transfer->resetDropEffect();
+  }
+  return event_result;
 }
 
 void MouseEventManager::ClearDragDataTransfer() {
@@ -1127,6 +1146,7 @@ void MouseEventManager::DragSourceEndedAt(
     // The return value is ignored because dragend is not cancelable.
     DispatchDragSrcEvent(event_type_names::kDragend, event);
   }
+  ReportDragEnd();
   ClearDragDataTransfer();
   ResetDragSource();
   // In case the drag was ended due to an escape key press we need to ensure
@@ -1230,6 +1250,11 @@ void MouseEventManager::SetClickCount(int click_count) {
 
 bool MouseEventManager::MouseDownMayStartDrag() {
   return mouse_down_may_start_drag_;
+}
+
+void MouseEventManager::ReportDragEnd() {
+  base::UmaHistogramEnumeration("Event.DragDrop.Tool", drag_initiator_);
+  drag_initiator_ = DragAndDropToolType::kUnknown;
 }
 
 }  // namespace blink

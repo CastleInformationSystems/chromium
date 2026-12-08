@@ -4,17 +4,17 @@
 
 #include "gpu/command_buffer/service/shared_image/video_image_reader_image_backing.h"
 
+#include <android/hardware_buffer.h>
+
 #include <utility>
 
-#include "base/android/android_hardware_buffer_compat.h"
 #include "base/android/scoped_hardware_buffer_fence_sync.h"
 #include "base/android/scoped_hardware_buffer_handle.h"
-#include "base/debug/dump_without_crashing.h"
+#include "base/notimplemented.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "components/viz/common/gpu/vulkan_context_provider.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
-#include "gpu/command_buffer/service/abstract_texture_android.h"
 #include "gpu/command_buffer/service/ahardwarebuffer_utils.h"
 #include "gpu/command_buffer/service/dawn_context_provider.h"
 #include "gpu/command_buffer/service/memory_tracking.h"
@@ -37,7 +37,9 @@
 #include "third_party/skia/include/gpu/ganesh/vk/GrVkBackendSurface.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
 #include "ui/gl/android/egl_fence_utils.h"
+#include "ui/gl/gl_fence_egl.h"
 #include "ui/gl/gl_utils.h"
+#include "ui/gl/scoped_binders.h"
 #include "ui/gl/scoped_restore_texture.h"
 
 #if BUILDFLAG(SKIA_USE_DAWN)
@@ -50,9 +52,6 @@ namespace {
 void CreateAndBindEglImageFromAHB(AHardwareBuffer* buffer, GLuint service_id) {
   DCHECK(buffer);
 
-  AHardwareBuffer_Desc desc;
-
-  base::AndroidHardwareBufferCompat::GetInstance().Describe(buffer, &desc);
   auto egl_image = CreateEGLImageFromAHardwareBuffer(buffer);
   if (egl_image.is_valid()) {
     // We should never alter gl binding without updating state tracking, which
@@ -64,6 +63,19 @@ void CreateAndBindEglImageFromAHB(AHardwareBuffer* buffer, GLuint service_id) {
   } else {
     LOG(ERROR) << "Failed to create EGL image ";
   }
+}
+
+GLuint CreateTextureWithLinearFilter() {
+  const auto target = GL_TEXTURE_EXTERNAL_OES;
+  GLuint service_id = 0;
+  auto* api = gl::g_current_gl_context;
+  api->glGenTexturesFn(1, &service_id);
+  gl::ScopedTextureBinder binder(target, service_id);
+  api->glTexParameteriFn(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  api->glTexParameteriFn(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  api->glTexParameteriFn(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  api->glTexParameteriFn(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  return service_id;
 }
 
 class VideoImage : public base::RefCounted<VideoImage> {
@@ -175,20 +187,23 @@ class VideoImageReaderImageBacking::GLTextureVideoImageRepresentation
     : public GLTextureImageRepresentation,
       public RefCountedLockHelperDrDc {
  public:
-  GLTextureVideoImageRepresentation(
-      SharedImageManager* manager,
-      VideoImageReaderImageBacking* backing,
-      MemoryTypeTracker* tracker,
-      std::unique_ptr<AbstractTextureAndroid> texture,
-      scoped_refptr<RefCountedLock> drdc_lock)
+  GLTextureVideoImageRepresentation(SharedImageManager* manager,
+                                    VideoImageReaderImageBacking* backing,
+                                    MemoryTypeTracker* tracker,
+                                    scoped_refptr<RefCountedLock> drdc_lock)
       : GLTextureImageRepresentation(manager, backing, tracker),
-        RefCountedLockHelperDrDc(std::move(drdc_lock)),
-        texture_(std::move(texture)) {}
+        RefCountedLockHelperDrDc(std::move(drdc_lock)) {
+    texture_ = gpu::gles2::CreateGLES2TextureWithLightRef(
+        CreateTextureWithLinearFilter(), GL_TEXTURE_EXTERNAL_OES);
+    gfx::Rect cleared_rect;
+    texture_->SetLevelInfo(GL_TEXTURE_EXTERNAL_OES, 0, GL_RGBA, size().width(),
+                           size().height(), 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                           cleared_rect);
+    texture_->SetImmutable(true, false);
+  }
 
   ~GLTextureVideoImageRepresentation() override {
-    if (!has_context()) {
-      texture_->NotifyOnContextLost();
-    }
+    texture_.ExtractAsDangling()->RemoveLightweightRef(has_context());
   }
 
   // Disallow copy and assign.
@@ -199,11 +214,7 @@ class VideoImageReaderImageBacking::GLTextureVideoImageRepresentation
 
   gles2::Texture* GetTexture(int plane_index) override {
     DCHECK_EQ(plane_index, 0);
-
-    auto* texture = gles2::Texture::CheckedCast(texture_->GetTextureBase());
-    DCHECK(texture);
-
-    return texture;
+    return texture_;
   }
 
   bool BeginAccess(GLenum mode) override {
@@ -235,7 +246,7 @@ class VideoImageReaderImageBacking::GLTextureVideoImageRepresentation
   }
 
  private:
-  std::unique_ptr<AbstractTextureAndroid> texture_;
+  raw_ptr<gles2::Texture> texture_ = nullptr;
   std::unique_ptr<base::android::ScopedHardwareBufferFenceSync>
       scoped_hardware_buffer_;
 };
@@ -249,20 +260,19 @@ class VideoImageReaderImageBacking::GLTexturePassthroughVideoImageRepresentation
       SharedImageManager* manager,
       VideoImageReaderImageBacking* backing,
       MemoryTypeTracker* tracker,
-      std::unique_ptr<AbstractTextureAndroid> abstract_texture,
       scoped_refptr<RefCountedLock> drdc_lock)
       : GLTexturePassthroughImageRepresentation(manager, backing, tracker),
         RefCountedLockHelperDrDc(std::move(drdc_lock)),
-        abstract_texture_(std::move(abstract_texture)),
-        passthrough_texture_(gles2::TexturePassthrough::CheckedCast(
-            abstract_texture_->GetTextureBase())) {
+        passthrough_texture_(base::MakeRefCounted<gles2::TexturePassthrough>(
+            CreateTextureWithLinearFilter(),
+            GL_TEXTURE_EXTERNAL_OES)) {
     // TODO(crbug.com/40166788): Remove this CHECK.
     CHECK(passthrough_texture_);
   }
 
   ~GLTexturePassthroughVideoImageRepresentation() override {
     if (!has_context()) {
-      abstract_texture_->NotifyOnContextLost();
+      passthrough_texture_->MarkContextLost();
     }
   }
 
@@ -308,7 +318,6 @@ class VideoImageReaderImageBacking::GLTexturePassthroughVideoImageRepresentation
   }
 
  private:
-  std::unique_ptr<AbstractTextureAndroid> abstract_texture_;
   scoped_refptr<gles2::TexturePassthrough> passthrough_texture_;
   std::unique_ptr<base::android::ScopedHardwareBufferFenceSync>
       scoped_hardware_buffer_;
@@ -370,7 +379,7 @@ class VideoImageReaderImageBacking::SkiaGraphiteDawnImageRepresentation
 
     // Set the Dawn texture and SharedTextureMemory parameters.
 
-    wgpu::TextureFormat webgpu_format = wgpu::TextureFormat::External;
+    wgpu::TextureFormat webgpu_format = wgpu::TextureFormat::OpaqueYCbCrAndroid;
     auto device = context_state_->dawn_context_provider()->GetDevice();
 
     wgpu::TextureDescriptor texture_descriptor;
@@ -381,9 +390,7 @@ class VideoImageReaderImageBacking::SkiaGraphiteDawnImageRepresentation
     // NOTE: size() is not guaranteed to match the size of the AHB. The size of
     // the AHB must be used here, as the Dawn texture descriptor's size must
     // match that of the SharedTextureMemory (which comes from the AHB).
-    AHardwareBuffer_Desc ahb_desc = {};
-    base::AndroidHardwareBufferCompat::GetInstance().Describe(
-        scoped_hardware_buffer_->buffer(), &ahb_desc);
+    AHardwareBuffer_Desc ahb_desc = scoped_hardware_buffer_->Describe();
     texture_descriptor.size = {ahb_desc.width, ahb_desc.height, 1};
 
     texture_descriptor.mipLevelCount = 1;
@@ -431,7 +438,6 @@ class VideoImageReaderImageBacking::SkiaGraphiteDawnImageRepresentation
     wgpu::SharedTextureMemoryAHardwareBufferDescriptor
         stm_ahardwarebuffer_desc = {};
     stm_ahardwarebuffer_desc.handle = scoped_hardware_buffer_->buffer();
-    stm_ahardwarebuffer_desc.useExternalFormat = true;
     desc.nextInChain = &stm_ahardwarebuffer_desc;
     shared_texture_memory_ = device.ImportSharedTextureMemory(&desc);
 
@@ -440,10 +446,6 @@ class VideoImageReaderImageBacking::SkiaGraphiteDawnImageRepresentation
     if (shared_texture_memory_.BeginAccess(texture_, &begin_access_desc) !=
         wgpu::Status::Success) {
       LOG(ERROR) << "Failed to begin access for texture";
-      // TODO(crbug.com/377489264): Remove after ensuring that all samsung
-      // devices which are failing AHB size vs VkImage size checks have the
-      // check disabled.
-      base::debug::DumpWithoutCrashing();
       ResetStorage();
       return {};
     }
@@ -459,9 +461,9 @@ class VideoImageReaderImageBacking::SkiaGraphiteDawnImageRepresentation
 
     // Wrap the Dawn texture in a Skia texture, passing the YCbCr info.
     skgpu::graphite::DawnTextureInfo dawn_texture_info(
-        /*sampleCount=*/1, skgpu::Mipmapped::kNo, webgpu_format, webgpu_format,
-        texture_descriptor.usage, wgpu::TextureAspect::All, /*slice=*/0,
-        ahb_properties.yCbCrInfo);
+        skgpu::graphite::SampleCount::k1, skgpu::Mipmapped::kNo, webgpu_format,
+        webgpu_format, texture_descriptor.usage, wgpu::TextureAspect::All,
+        /*slice=*/0, ahb_properties.yCbCrInfo);
     return {base::MakeRefCounted<GraphiteTextureHolder>(
         skgpu::graphite::BackendTextures::MakeDawn(
             SkISize::Make(ahb_desc.width, ahb_desc.height), dawn_texture_info,
@@ -642,13 +644,8 @@ VideoImageReaderImageBacking::ProduceGLTexture(SharedImageManager* manager,
   if (!stream_texture_sii_->HasTextureOwner())
     return nullptr;
 
-  // Generate an abstract texture.
-  auto texture = GenAbstractTexture(/*passthrough=*/false);
-  if (!texture)
-    return nullptr;
-
   return std::make_unique<GLTextureVideoImageRepresentation>(
-      manager, this, tracker, std::move(texture), GetDrDcLock());
+      manager, this, tracker, GetDrDcLock());
 }
 
 std::unique_ptr<GLTexturePassthroughImageRepresentation>
@@ -663,13 +660,8 @@ VideoImageReaderImageBacking::ProduceGLTexturePassthrough(
   if (!stream_texture_sii_->HasTextureOwner())
     return nullptr;
 
-  // Generate an abstract texture.
-  auto texture = GenAbstractTexture(/*passthrough=*/true);
-  if (!texture)
-    return nullptr;
-
   return std::make_unique<GLTexturePassthroughVideoImageRepresentation>(
-      manager, this, tracker, std::move(texture), GetDrDcLock());
+      manager, this, tracker, GetDrDcLock());
 }
 
 std::unique_ptr<SkiaGaneshImageRepresentation>
@@ -693,23 +685,19 @@ VideoImageReaderImageBacking::ProduceSkiaGanesh(
   }
 
   DCHECK(context_state->GrContextIsGL());
-  auto* texture_base = stream_texture_sii_->GetTextureBase();
-  DCHECK(texture_base);
-  const bool passthrough =
-      (texture_base->GetType() == gpu::TextureBase::Type::kPassthrough);
 
-  auto texture = GenAbstractTexture(passthrough);
-  if (!texture)
-    return nullptr;
+  gles2::FeatureInfo* feature_info = context_state->feature_info();
+  const bool passthrough =
+      (feature_info && feature_info->is_passthrough_cmd_decoder());
 
   std::unique_ptr<gpu::GLTextureImageRepresentationBase> gl_representation;
   if (passthrough) {
     gl_representation =
         std::make_unique<GLTexturePassthroughVideoImageRepresentation>(
-            manager, this, tracker, std::move(texture), GetDrDcLock());
+            manager, this, tracker, GetDrDcLock());
   } else {
     gl_representation = std::make_unique<GLTextureVideoImageRepresentation>(
-        manager, this, tracker, std::move(texture), GetDrDcLock());
+        manager, this, tracker, GetDrDcLock());
   }
   return SkiaGLImageRepresentation::Create(std::move(gl_representation),
                                            std::move(context_state), manager,
@@ -876,6 +864,91 @@ VideoImageReaderImageBacking::ProduceLegacyOverlay(
     gpu::MemoryTypeTracker* tracker) {
   return std::make_unique<LegacyOverlayVideoImageRepresentation>(
       manager, this, tracker, GetDrDcLock());
+}
+
+class VideoImageReaderImageBacking::VideoRepresentation
+    : public gpu::VideoImageRepresentation,
+      public RefCountedLockHelperDrDc {
+ public:
+  VideoRepresentation(gpu::SharedImageManager* manager,
+                      VideoImageReaderImageBacking* backing,
+                      gpu::MemoryTypeTracker* tracker,
+                      scoped_refptr<RefCountedLock> drdc_lock)
+      : gpu::VideoImageRepresentation(manager, backing, tracker),
+        RefCountedLockHelperDrDc(std::move(drdc_lock)) {}
+
+  ~VideoRepresentation() override {
+    if (scoped_hardware_buffer_) {
+      EndReadAccess();
+    }
+  }
+
+  VideoRepresentation(const VideoRepresentation&) = delete;
+  VideoRepresentation& operator=(const VideoRepresentation&) = delete;
+
+ protected:
+  AHardwareBuffer* GetAHardwareBuffer() const override {
+    if (!scoped_hardware_buffer_) {
+      return nullptr;
+    }
+    return scoped_hardware_buffer_->buffer();
+  }
+
+  bool BeginWriteAccess() override {
+    NOTIMPLEMENTED();
+    return false;
+  }
+
+  void EndWriteAccess() override { NOTIMPLEMENTED(); }
+
+  bool BeginReadAccess() override {
+    base::AutoLockMaybe auto_lock(GetDrDcLockPtr());
+    auto* video_backing = static_cast<VideoImageReaderImageBacking*>(backing());
+    scoped_hardware_buffer_ =
+        video_backing->stream_texture_sii_->GetAHardwareBuffer();
+
+    if (!scoped_hardware_buffer_) {
+      return false;
+    }
+
+    auto fence_fd = scoped_hardware_buffer_->TakeFence();
+    if (fence_fd.is_valid()) {
+      // This code assumes existence of an active GL context, which is true
+      // for cases when NDK VEA calls here. `GLFence::ServerWait` instructs
+      // the GL context to wait for `fence_fd` before executing any further
+      // GL commands that potentially use the `AHadwareBuffer`.
+      // No sync wait is happening here.
+      gfx::GpuFenceHandle handle;
+      handle.Adopt(std::move(fence_fd));
+      gfx::GpuFence gpu_fence(std::move(handle));
+      std::unique_ptr<gl::GLFence> gl_fence =
+          gl::GLFence::CreateFromGpuFence(gpu_fence);
+      gl_fence->ServerWait();
+    }
+    return true;
+  }
+
+  void EndReadAccess() override {
+    DCHECK(scoped_hardware_buffer_);
+
+    base::ScopedFD sync_fd = gl::CreateEglFenceAndExportFd();
+    scoped_hardware_buffer_->SetReadFence(std::move(sync_fd));
+    base::AutoLockMaybe auto_lock(GetDrDcLockPtr());
+    scoped_hardware_buffer_ = nullptr;
+  }
+
+ private:
+  std::unique_ptr<base::android::ScopedHardwareBufferFenceSync>
+      scoped_hardware_buffer_;
+};
+
+std::unique_ptr<VideoImageRepresentation>
+VideoImageReaderImageBacking::ProduceVideo(SharedImageManager* manager,
+                                           MemoryTypeTracker* tracker,
+                                           VideoDevice device) {
+  DCHECK(!device);
+  return std::make_unique<VideoRepresentation>(manager, this, tracker,
+                                               GetDrDcLock());
 }
 
 VideoImageReaderImageBacking::ContextLostObserverHelper::

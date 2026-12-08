@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <objbase.h>
 
 #include <unknwn.h>
@@ -26,9 +21,12 @@
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/containers/span_writer.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
+#include "base/numerics/byte_conversions.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -43,14 +41,14 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/importer/ie_importer_utils_win.h"
-#include "chrome/common/importer/imported_bookmark_entry.h"
 #include "chrome/common/importer/importer_bridge.h"
-#include "chrome/common/importer/importer_data_types.h"
 #include "chrome/common/importer/importer_test_registry_overrider_win.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/favicon_base/favicon_usage_data.h"
 #include "components/search_engines/template_url.h"
+#include "components/user_data_importer/common/imported_bookmark_entry.h"
+#include "components/user_data_importer/common/importer_data_types.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -125,8 +123,9 @@ const FaviconGroup kIEFaviconGroup[2] = {
 bool CreateOrderBlob(const base::FilePath& favorites_folder,
                      const std::wstring& path,
                      const std::vector<std::wstring>& entries) {
-  if (entries.size() > 255)
+  if (entries.size() > 255) {
     return false;
+  }
 
   // Create a binary sequence for setting a specific order of favorites.
   // The format depends on the version of Shell32.dll, so we cannot embed
@@ -142,29 +141,38 @@ bool CreateOrderBlob(const base::FilePath& favorites_folder,
     // element array.
     size_t id_list_size = id_list->mkid.cb + sizeof(id_list->mkid.cb);
 
-    blob.resize(blob.size() + 8);
-    uint32_t total_size = id_list_size + 8;
-    memcpy(&blob[blob.size() - 8], &total_size, 4);
-    uint32_t sort_index = i;
-    memcpy(&blob[blob.size() - 4], &sort_index, 4);
-    blob.resize(blob.size() + id_list_size);
-    memcpy(&blob[blob.size() - id_list_size], id_list, id_list_size);
-    ILFree(id_list_full);
+    // Expand the vector for the new entry: 8 bytes (metadata) + id_list_size.
+    size_t entry_total_size = 8 + id_list_size;
+    size_t write_offset = blob.size();
+    blob.resize(write_offset + entry_total_size);
+
+    auto writer = base::SpanWriter(base::span(blob).subspan(write_offset));
+
+    writer.WriteU32LittleEndian(static_cast<uint32_t>(entry_total_size));
+    writer.WriteU32LittleEndian(static_cast<uint32_t>(i));
+
+    // SAFETY: This part is safe because we are trusting Win32's
+    // id_list_size calculation.
+    auto data_src_span = UNSAFE_BUFFERS(
+        base::span(reinterpret_cast<const uint8_t*>(id_list), id_list_size));
+
+    writer.Write(data_src_span);
+    ::ILFree(id_list_full);
   }
 
   std::wstring key_path(importer::GetIEFavoritesOrderKey());
-  if (!path.empty())
+  if (!path.empty()) {
     key_path += L"\\" + path;
+  }
+
   base::win::RegKey key;
   if (key.Create(HKEY_CURRENT_USER, key_path.c_str(), KEY_WRITE) !=
       ERROR_SUCCESS) {
     return false;
   }
-  if (key.WriteValue(L"Order", &blob[0], blob.size(), REG_BINARY) !=
-      ERROR_SUCCESS) {
-    return false;
-  }
-  return true;
+
+  return key.WriteValue(L"Order", blob.data(), static_cast<DWORD>(blob.size()),
+                        REG_BINARY) == ERROR_SUCCESS;
 }
 
 bool CreateUrlFileWithFavicon(const base::FilePath& file,
@@ -235,18 +243,20 @@ class TestObserver : public ProfileWriter,
 
   // importer::ImporterProgressObserver:
   void ImportStarted() override {}
-  void ImportItemStarted(importer::ImportItem item) override {}
-  void ImportItemEnded(importer::ImportItem item) override {}
+  void ImportItemStarted(user_data_importer::ImportItem item) override {}
+  void ImportItemEnded(user_data_importer::ImportItem item) override {}
   void ImportEnded() override {
     std::move(quit_closure_).Run();
-    if (importer_items_ & importer::FAVORITES) {
+    if (importer_items_ & user_data_importer::FAVORITES) {
       EXPECT_EQ(std::size(kIEBookmarks), bookmark_count_);
       EXPECT_EQ(std::size(kIEFaviconGroup), favicon_count_);
     }
-    if (importer_items_ & importer::HISTORY)
+    if (importer_items_ & user_data_importer::HISTORY) {
       EXPECT_EQ(2u, history_count_);
-    if (importer_items_ & importer::HOME_PAGE)
+    }
+    if (importer_items_ & user_data_importer::HOME_PAGE) {
       EXPECT_EQ(1u, homepage_count_);
+    }
   }
 
   // ProfileWriter:
@@ -283,15 +293,16 @@ class TestObserver : public ProfileWriter,
     EXPECT_EQ(history::SOURCE_IE_IMPORTED, visit_source);
   }
 
-  void AddBookmarks(const std::vector<ImportedBookmarkEntry>& bookmarks,
-                    const std::u16string& top_level_folder_name) override {
+  void AddBookmarks(
+      const std::vector<user_data_importer::ImportedBookmarkEntry>& bookmarks,
+      const std::u16string& top_level_folder_name) override {
     ASSERT_LE(bookmark_count_ + bookmarks.size(), std::size(kIEBookmarks));
     // Importer should import the IE Favorites folder the same as the list,
     // in the same order.
     for (size_t i = 0; i < bookmarks.size(); ++i) {
-      EXPECT_NO_FATAL_FAILURE(
-          TestEqualBookmarkEntry(bookmarks[i],
-                                 kIEBookmarks[bookmark_count_])) << i;
+      EXPECT_NO_FATAL_FAILURE(TestEqualBookmarkEntry(
+          bookmarks[i], UNSAFE_TODO(kIEBookmarks[bookmark_count_])))
+          << i;
       ++bookmark_count_;
     }
   }
@@ -299,10 +310,12 @@ class TestObserver : public ProfileWriter,
   void AddFavicons(const favicon_base::FaviconUsageDataList& usage) override {
     // Importer should group the favicon information for each favicon URL.
     for (size_t i = 0; i < std::size(kIEFaviconGroup); ++i) {
-      GURL favicon_url(kIEFaviconGroup[i].favicon_url);
+      GURL favicon_url(UNSAFE_TODO(kIEFaviconGroup[i]).favicon_url);
       std::set<GURL> urls;
-      for (size_t j = 0; j < std::size(kIEFaviconGroup[i].site_url); ++j)
-        urls.insert(GURL(kIEFaviconGroup[i].site_url[j]));
+      for (size_t j = 0;
+           j < std::size(UNSAFE_TODO(kIEFaviconGroup[i]).site_url); ++j) {
+        urls.insert(GURL(UNSAFE_TODO(kIEFaviconGroup[i].site_url[j])));
+      }
 
       SCOPED_TRACE(testing::Message() << "Expected Favicon: " << favicon_url);
 
@@ -348,8 +361,8 @@ class MalformedFavoritesRegistryTestObserver
 
   // importer::ImporterProgressObserver:
   void ImportStarted() override {}
-  void ImportItemStarted(importer::ImportItem item) override {}
-  void ImportItemEnded(importer::ImportItem item) override {}
+  void ImportItemStarted(user_data_importer::ImportItem item) override {}
+  void ImportItemEnded(user_data_importer::ImportItem item) override {}
   void ImportEnded() override {
     std::move(quit_closure_).Run();
     EXPECT_EQ(std::size(kIESortedBookmarks), bookmark_count_);
@@ -363,14 +376,15 @@ class MalformedFavoritesRegistryTestObserver
                       history::VisitSource visit_source) override {}
   void AddKeywords(TemplateURLService::OwnedTemplateURLVector template_urls,
                    bool unique_on_host_and_path) override {}
-  void AddBookmarks(const std::vector<ImportedBookmarkEntry>& bookmarks,
-                    const std::u16string& top_level_folder_name) override {
+  void AddBookmarks(
+      const std::vector<user_data_importer::ImportedBookmarkEntry>& bookmarks,
+      const std::u16string& top_level_folder_name) override {
     ASSERT_LE(bookmark_count_ + bookmarks.size(),
               std::size(kIESortedBookmarks));
     for (size_t i = 0; i < bookmarks.size(); ++i) {
-      EXPECT_NO_FATAL_FAILURE(
-          TestEqualBookmarkEntry(bookmarks[i],
-                                 kIESortedBookmarks[bookmark_count_])) << i;
+      EXPECT_NO_FATAL_FAILURE(TestEqualBookmarkEntry(
+          bookmarks[i], UNSAFE_TODO(kIESortedBookmarks[bookmark_count_])))
+          << i;
       ++bookmark_count_;
     }
   }
@@ -469,15 +483,17 @@ IN_PROC_BROWSER_TEST_F(IEImporterBrowserTest, IEImporter) {
   ExternalProcessImporterHost* host = new ExternalProcessImporterHost;
   base::RunLoop loop;
   TestObserver* observer = new TestObserver(
-      importer::HISTORY | importer::FAVORITES, loop.QuitWhenIdleClosure());
+      user_data_importer::HISTORY | user_data_importer::FAVORITES,
+      loop.QuitWhenIdleClosure());
   host->set_observer(observer);
 
-  importer::SourceProfile source_profile;
-  source_profile.importer_type = importer::TYPE_IE;
+  user_data_importer::SourceProfile source_profile;
+  source_profile.importer_type = user_data_importer::TYPE_IE;
   source_profile.source_path = temp_dir_.GetPath();
 
-  host->StartImportSettings(source_profile, browser()->profile(),
-                            importer::HISTORY | importer::FAVORITES, observer);
+  host->StartImportSettings(
+      source_profile, browser()->profile(),
+      user_data_importer::HISTORY | user_data_importer::FAVORITES, observer);
   loop.Run();
 
   // Cleans up.
@@ -537,8 +553,8 @@ IN_PROC_BROWSER_TEST_F(IEImporterBrowserTest,
     ASSERT_EQ(ERROR_SUCCESS,
               key.Create(HKEY_CURRENT_USER, key_path.c_str(), KEY_WRITE));
     ASSERT_EQ(ERROR_SUCCESS,
-              key.WriteValue(L"Order", kBadBinary[i].data, kBadBinary[i].length,
-                             REG_BINARY));
+              key.WriteValue(L"Order", UNSAFE_TODO(kBadBinary[i]).data,
+                             UNSAFE_TODO(kBadBinary[i]).length, REG_BINARY));
 
     // Starts to import the above settings.
     // Deletes itself.
@@ -548,15 +564,12 @@ IN_PROC_BROWSER_TEST_F(IEImporterBrowserTest,
         new MalformedFavoritesRegistryTestObserver(loop.QuitWhenIdleClosure());
     host->set_observer(observer);
 
-    importer::SourceProfile source_profile;
-    source_profile.importer_type = importer::TYPE_IE;
+    user_data_importer::SourceProfile source_profile;
+    source_profile.importer_type = user_data_importer::TYPE_IE;
     source_profile.source_path = temp_dir_.GetPath();
 
-    host->StartImportSettings(
-        source_profile,
-        browser()->profile(),
-        importer::FAVORITES,
-        observer);
+    host->StartImportSettings(source_profile, browser()->profile(),
+                              user_data_importer::FAVORITES, observer);
     loop.Run();
   }
 }
@@ -566,8 +579,8 @@ IN_PROC_BROWSER_TEST_F(IEImporterBrowserTest, IEImporterHomePageTest) {
   // Deletes itself.
   ExternalProcessImporterHost* host = new ExternalProcessImporterHost;
   base::RunLoop loop;
-  TestObserver* observer =
-      new TestObserver(importer::HOME_PAGE, loop.QuitWhenIdleClosure());
+  TestObserver* observer = new TestObserver(user_data_importer::HOME_PAGE,
+                                            loop.QuitWhenIdleClosure());
   host->set_observer(observer);
 
   std::wstring key_path(importer::GetIESettingsKey());
@@ -576,14 +589,11 @@ IN_PROC_BROWSER_TEST_F(IEImporterBrowserTest, IEImporterHomePageTest) {
             key.Create(HKEY_CURRENT_USER, key_path.c_str(), KEY_WRITE));
   key.WriteValue(L"Start Page", L"http://www.test.com/");
 
-  importer::SourceProfile source_profile;
-  source_profile.importer_type = importer::TYPE_IE;
+  user_data_importer::SourceProfile source_profile;
+  source_profile.importer_type = user_data_importer::TYPE_IE;
   source_profile.source_path = temp_dir_.GetPath();
 
-  host->StartImportSettings(
-      source_profile,
-      browser()->profile(),
-      importer::HOME_PAGE,
-      observer);
+  host->StartImportSettings(source_profile, browser()->profile(),
+                            user_data_importer::HOME_PAGE, observer);
   loop.Run();
 }

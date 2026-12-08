@@ -25,6 +25,7 @@
 class ScopedProfileKeepAlive;
 
 class ForceSigninUIError;
+class SigninUIError;
 
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
@@ -39,6 +40,17 @@ enum class ProfilePickerAction {
   kMaxValue = kDeleteProfile,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/profile/enums.xml:ProfilePickerAction)
+
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(ProfilePickerOpenAllProfilesButtonAction)
+enum class ProfilePickerOpenAllProfilesButtonAction {
+  kShown = 0,
+  kClicked = 1,
+  kMaxValue = kClicked,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/profile/enums.xml:ProfilePickerOpenAllProfilesButtonAction)
 
 void RecordProfilePickerAction(ProfilePickerAction action);
 
@@ -60,10 +72,13 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
 
   // Displays an error dialog on top of the profile picker based on the error
   // enum.
-  // Empty `profile_path` will not show an additional "Sign in" button that
-  // allows to reach reauth step.
-  void DisplayForceSigninErrorDialog(const base::FilePath& profile_path,
-                                     const ForceSigninUIError& error);
+  // `profile_path` is only used when the error is `ForceSigninUIError`.
+  // When `error` contains a `ForceSigninUIError`, using an empty `profile_path`
+  // will not show an additional "Sign in" button that allows to reach reauth
+  // step.
+  void DisplaySigninErrorDialog(
+      const base::FilePath& profile_path,
+      const std::variant<ForceSigninUIError, SigninUIError>& error);
 
   // content::WebUIMessageHandler:
   void RegisterMessages() override;
@@ -76,6 +91,7 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   friend class ProfilePickerCreationFlowBrowserTest;
   friend class ProfilePickerEnterpriseCreationFlowBrowserTest;
   friend class StartupBrowserCreatorPickerInfobarTest;
+  friend class StartupBrowserCreatorOpenUrlsInNextProfileCreatedTest;
   friend class SupervisedProfilePickerHideGuestModeTest;
   FRIEND_TEST_ALL_PREFIXES(ProfilePickerHandlerInUserProfileTest,
                            HandleExtendedAccountInformation);
@@ -84,7 +100,7 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   FRIEND_TEST_ALL_PREFIXES(ProfilePickerCreationFlowBrowserTest, DeleteProfile);
   FRIEND_TEST_ALL_PREFIXES(ProfilePickerCreationFlowBrowserTest,
                            DeleteProfileFromOwnTab);
-  FRIEND_TEST_ALL_PREFIXES(ProfilePickerCreationFlowBrowserTest,
+  FRIEND_TEST_ALL_PREFIXES(ProfilePickerWithGlicParamBrowserTest,
                            GlicLearnMoreClicked);
   FRIEND_TEST_ALL_PREFIXES(
       ProfilePickerEnterpriseCreationFlowBrowserTest,
@@ -93,40 +109,45 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
       ProfilePickerEnterpriseCreationFlowBrowserTest,
       CreateSignedInProfileSigninAlreadyExists_CancelSwitch);
 
-  void HandleMainViewInitialize(const base::Value::List& args);
+  void HandleMainViewInitialize(const base::ListValue& args);
   void HandleLaunchSelectedProfile(bool open_settings,
-                                   const base::Value::List& args);
-  void HandleLaunchGuestProfile(const base::Value::List& args);
-  void HandleAskOnStartupChanged(const base::Value::List& args);
-  void HandleRemoveProfile(const base::Value::List& args);
-  void HandleGetProfileStatistics(const base::Value::List& args);
-  void HandleCloseProfileStatistics(const base::Value::List& args);
-  void HandleSetProfileName(const base::Value::List& args);
-  void HandleUpdateProfileOrder(const base::Value::List& args);
-  void HandleOnLearnMoreClicked(const base::Value::List& args);
+                                   const base::ListValue& args);
+  void HandleLaunchGuestProfile(const base::ListValue& args);
+  void HandleLaunchAllProfiles(const base::ListValue& args);
+  void HandleRecordOpenAllProfilesButtonShown(const base::ListValue& args);
+  void HandleAskOnStartupChanged(const base::ListValue& args);
+  void HandleRemoveProfile(const base::ListValue& args);
+  void HandleGetProfileStatistics(const base::ListValue& args);
+  void HandleCloseProfileStatistics(const base::ListValue& args);
+  void HandleSetProfileName(const base::ListValue& args);
+  void HandleUpdateProfileOrder(const base::ListValue& args);
+  void HandleOnLearnMoreClicked(const base::ListValue& args);
 
-  void HandleSelectNewAccount(const base::Value::List& args);
-  void HandleGetNewProfileSuggestedThemeInfo(const base::Value::List& args);
-  void HandleGetProfileThemeInfo(const base::Value::List& args);
-  void HandleGetAvailableIcons(const base::Value::List& args);
-  void HandleContinueWithoutAccount(const base::Value::List& args);
+  void HandleSelectNewAccount(const base::ListValue& args);
+  void HandleGetNewProfileSuggestedThemeInfo(const base::ListValue& args);
+  void HandleGetProfileThemeInfo(const base::ListValue& args);
+  void HandleGetAvailableIcons(const base::ListValue& args);
+  void HandleContinueWithoutAccount(const base::ListValue& args);
+  void HandleGetProfileState(const base::ListValue& args);
+
+  void DisplayForceSigninErrorDialog(const base::FilePath& profile_path,
+                                     const ForceSigninUIError& error);
 
   // Profile switch screen:
-  void HandleGetSwitchProfile(const base::Value::List& args);
-  void HandleConfirmProfileSwitch(const base::Value::List& args);
-  void HandleCancelProfileSwitch(const base::Value::List& args);
+  void HandleConfirmProfileSwitch(const base::ListValue& args);
+  void HandleCancelProfileSwitch(const base::ListValue& args);
 
   // |args| is unused.
-  void HandleRecordSignInPromoImpression(const base::Value::List& args);
+  void HandleRecordSignInPromoImpression(const base::ListValue& args);
 
   void OnLoadSigninFinished(bool success);
+  void OnResetPickerButtons(bool success);
   void GatherProfileStatistics(Profile* profile);
   void OnProfileStatisticsReceived(const base::FilePath& profile_path,
                                    profiles::ProfileCategoryStats result);
 
-  void OnProfileCreationFinished(bool finished_successfully);
   void PushProfilesList();
-  base::Value::List GetProfilesList();
+  base::ListValue GetProfilesList();
   // Adds a profile with `profile_path` to `profiles_order_` and notifies
   // the JS listeners on ui updates.
   void AddProfileToListAndPushUpdates(const base::FilePath& profile_path);
@@ -144,8 +165,7 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
       const base::FilePath& profile_path) override;
   void OnProfileNameChanged(const base::FilePath& profile_path,
                             const std::u16string& old_profile_name) override;
-  void OnProfileHostedDomainChanged(
-      const base::FilePath& profile_path) override;
+  void OnProfileIsManagedChanged(const base::FilePath& profile_path) override;
   void OnProfileSupervisedUserIdChanged(
       const base::FilePath& profile_path) override;
 
@@ -157,9 +177,12 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   // the picker when it was first shown.
   void SetProfilesOrder(const std::vector<ProfileAttributesEntry*>& entries);
 
-  // Displays either a sign-in or an error dialog within the profile picker
-  // using `profile`.
-  void OnProfileForDialogLoaded(Profile* profile);
+  // Checks the state of `entry` to determine how to handle the locked state.
+  // Either shows an error dialog with the appropriate information, or attempts
+  // to run the signin/reauth flows.
+  void TryLaunchLockedProfile(ProfileAttributesEntry& entry);
+  // Callback with the loaded profile to start the reauth flow.
+  void OnProfileLoadedForSwitchToReauth(Profile* profile);
 
   // Updates if guest mode is available following a profile addition, removal,
   // or changed supervision status.
@@ -167,7 +190,9 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
 
   // Returns the list of profiles in the same order as when the picker
   // was first shown.
-  std::vector<ProfileAttributesEntry*> GetProfileAttributes();
+  // Filters out profiles that are not eligible to be shown: e.g. omitted
+  // profiles and glic ineligible profiles if applicable.
+  std::vector<ProfileAttributesEntry*> GetProfilesAttributesForDisplay();
 
   const bool is_glic_version_;
 
@@ -179,8 +204,6 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   // Creation time of the handler, to measure performance on startup. Only set
   // when the picker is shown on startup.
   base::TimeTicks creation_time_on_startup_;
-
-  bool main_view_initialized_ = false;
 
   // Keep alive used when displaying the profile statistics in the profile
   // deletion dialog. Released when the dialog or the Picker is closed, which

@@ -7,12 +7,14 @@
 
 #include <map>
 #include <set>
+#include <variant>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/bookmarks/bookmark_merged_surface_service.h"
 #include "chrome/browser/bookmarks/bookmark_merged_surface_service_observer.h"
+#include "chrome/browser/bookmarks/bookmark_parent_folder.h"
 #include "chrome/browser/ui/bookmarks/bookmark_stats.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_context_menu.h"
@@ -23,6 +25,7 @@
 #include "ui/views/controls/menu/menu_delegate.h"
 #include "ui/views/view.h"
 
+class BookmarkMergedSurfaceService;
 class Browser;
 class Profile;
 
@@ -305,6 +308,17 @@ class BookmarkMenuDelegate : public BookmarkMergedSurfaceServiceObserver,
   views::MenuItemView* UpdateOtherNodeSeparator();
   void BuildOtherNodeMenuHeader(views::MenuItemView* menu);
 
+  // For bookmark folders that are direct children of the bookmarks bar,
+  // we may add items at the start to open all (top level) URLs. These
+  // functions help with the management of those items.
+  void InsertOpenAllCommandItems(views::MenuItemView* menu,
+                                 const BookmarkParentFolder& folder,
+                                 int open_count);
+  void MaybeAppendOpenAllCommandItems(views::MenuItemView* menu,
+                                      const BookmarkParentFolder& folder);
+  void UpdateOpenAllCommands(views::MenuItemView* menu,
+                             const BookmarkParentFolder& folder);
+
   const raw_ptr<Browser> browser_;
   raw_ptr<Profile> profile_;
 
@@ -362,6 +376,9 @@ class BookmarkMenuDelegate : public BookmarkMergedSurfaceServiceObserver,
   // BookmarkMenuDelegate will be the root, client code does not currently
   // enable mnemonics.
   bool menu_uses_mnemonics_ = false;
+
+  base::ScopedObservation<BookmarkContextMenu, BookmarkContextMenuObserver>
+      bookmark_context_menu_observation_{this};
 
   base::ScopedObservation<BookmarkMergedSurfaceService,
                           BookmarkMergedSurfaceServiceObserver>

@@ -11,11 +11,14 @@
 
 #include "ash/constants/web_app_id_constants.h"
 #include "base/check.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/time_formatting.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
+#include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
@@ -26,8 +29,10 @@
 #include "chrome/browser/extensions/api/passwords_private/passwords_private_event_router_factory.h"
 #include "chrome/browser/extensions/profile_util.h"
 #include "chrome/browser/password_manager/account_password_store_factory.h"
+#include "chrome/browser/password_manager/chrome_password_change_service.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
-#include "chrome/browser/password_manager/password_sender_service_factory.h"
+#include "chrome/browser/password_manager/factories/password_sender_service_factory.h"
+#include "chrome/browser/password_manager/password_change_service_factory.h"
 #include "chrome/browser/password_manager/profile_password_store_factory.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
@@ -38,8 +43,10 @@
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/hats/trust_safety_sentiment_service.h"
 #include "chrome/browser/ui/hats/trust_safety_sentiment_service_factory.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_dialog_utils.h"
 #include "chrome/browser/web_applications/web_app_install_params.h"
@@ -54,6 +61,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
+#include "components/feature_engagement/public/feature_constants.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/features/password_manager_features_util.h"
@@ -66,6 +74,8 @@
 #include "components/password_manager/core/browser/sharing/recipients_fetcher_impl.h"
 #include "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #include "components/password_manager/core/browser/ui/credential_utils.h"
+#include "components/password_manager/core/browser/ui/passwords_provider.h"
+#include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 #include "components/password_manager/core/common/password_manager_constants.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
@@ -78,6 +88,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "device/fido/public/features.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/gurl.h"
@@ -287,15 +298,19 @@ std::u16string GetMessageForBiometricAuthenticationBeforeFillingSetting(
 
 void MaybeShowProfileSwitchIPH(Profile* profile) {
 #if !BUILDFLAG(IS_CHROMEOS)
-  Browser* launched_app = web_app::AppBrowserController::FindForWebApp(
-      *profile, ash::kPasswordManagerAppId);
+  BrowserWindowInterface* launched_app =
+      web_app::AppBrowserController::FindForWebApp(*profile,
+                                                   ash::kPasswordManagerAppId);
 
   // Try to show promo only if there is profile menu button and there are
   // multiple profiles.
-  if (launched_app && launched_app->app_controller() &&
-      launched_app->app_controller()->HasProfileMenuButton() &&
+  if (launched_app && web_app::AppBrowserController::IsWebApp(launched_app) &&
+      web_app::AppBrowserController::From(launched_app)
+          ->HasProfileMenuButton() &&
       extensions::profile_util::GetNumberOfProfiles() > 1) {
-    launched_app->window()->MaybeShowProfileSwitchIPH();
+    launched_app->GetBrowserForMigrationOnly()
+        ->window()
+        ->MaybeShowProfileSwitchIPH();
   }
 #endif
 }
@@ -303,37 +318,6 @@ void MaybeShowProfileSwitchIPH(Profile* profile) {
 // Returns a passkey model instance if the feature is enabled.
 webauthn::PasskeyModel* MaybeGetPasskeyModel(Profile* profile) {
   return PasskeyModelFactory::GetInstance()->GetForProfile(profile);
-}
-
-std::string GetGroupIconUrl(const password_manager::AffiliatedGroup& group,
-                            const syncer::SyncService* sync_service) {
-  if (!sync_service) {
-    return group.GetFallbackIconURL().spec();
-  }
-
-  if (sync_service->GetUserSettings()->IsUsingExplicitPassphrase()) {
-    // Users with explicit passphrase should only use fallback icon.
-    return group.GetFallbackIconURL().spec();
-  }
-
-  // TODO(crbug.com/40067296): Migrate away from `ConsentLevel::kSync` on
-  // desktop platforms.
-  if (password_manager::sync_util::IsSyncFeatureEnabledIncludingPasswords(
-          sync_service)) {
-    // Syncing users can use icon provided by the affiliation service.
-    return group.GetIconURL().spec();
-  }
-
-  for (const CredentialUIEntry& credential : group.GetCredentials()) {
-    if (credential.stored_in.contains(
-            password_manager::PasswordForm::Store::kAccountStore)) {
-      // If at least one credential is stored in the account, icon provided by
-      // the affiliation service can be used for the whole group.
-      return group.GetIconURL().spec();
-    }
-  }
-
-  return group.GetFallbackIconURL().spec();
 }
 
 }  // namespace
@@ -410,6 +394,11 @@ PasswordsPrivateDelegateImpl::GetDeviceAuthenticator(
 }
 #endif
 
+password_manager::SavedPasswordsPresenter*
+PasswordsPrivateDelegateImpl::GetSavedPasswordsPresenter() {
+  return &saved_passwords_presenter_;
+}
+
 void PasswordsPrivateDelegateImpl::GetSavedPasswordsList(
     UiEntriesCallback callback) {
   if (current_entries_initialized_) {
@@ -427,7 +416,8 @@ PasswordsPrivateDelegateImpl::GetCredentialGroups() {
     api::passwords_private::CredentialGroup group_api;
     group_api.name = group.GetDisplayName();
     group_api.icon_url =
-        GetGroupIconUrl(group, SyncServiceFactory::GetForProfile(profile_));
+        group.GetAllowedIconUrl(SyncServiceFactory::GetForProfile(profile_))
+            .spec();
 
     CHECK(!group.GetCredentials().empty());
     for (const CredentialUIEntry& credential : group.GetCredentials()) {
@@ -555,6 +545,15 @@ void PasswordsPrivateDelegateImpl::RemoveCredential(
     base::RecordAction(
         base::UserMetricsAction("PasswordManager_RemoveSavedPassword"));
   }
+}
+
+void PasswordsPrivateDelegateImpl::RemoveBackupPassword(int id) {
+  const CredentialUIEntry* entry = credential_id_generator_.TryGetKey(id);
+  if (!entry || !entry->backup_password) {
+    return;
+  }
+
+  saved_passwords_presenter_.RemoveBackupPassword(*entry);
 }
 
 void PasswordsPrivateDelegateImpl::RemovePasswordException(int id) {
@@ -703,7 +702,7 @@ void PasswordsPrivateDelegateImpl::MovePasswordsToAccount(
   auto* client = ChromePasswordManagerClient::FromWebContents(web_contents);
   DCHECK(client);
 
-  if (!client->GetPasswordFeatureManager()->IsAccountStorageEnabled()) {
+  if (!client->GetPasswordFeatureManager()->IsAccountStorageActive()) {
     return;
   }
 
@@ -717,10 +716,7 @@ void PasswordsPrivateDelegateImpl::MovePasswordsToAccount(
     credentials_to_move.push_back(*entry);
   }
 
-  saved_passwords_presenter_.MoveCredentialsToAccount(
-      credentials_to_move,
-      password_manager::metrics_util::MoveToAccountStoreTrigger::
-          kExplicitlyTriggeredInSettings);
+  saved_passwords_presenter_.MoveCredentialsToAccount(credentials_to_move);
 }
 
 void PasswordsPrivateDelegateImpl::FetchFamilyMembers(
@@ -834,9 +830,9 @@ PasswordsPrivateDelegateImpl::GetExportProgressStatus() {
   return ConvertStatus(password_manager_porter_->GetExportProgressStatus());
 }
 
-bool PasswordsPrivateDelegateImpl::IsAccountStorageEnabled() {
-  return password_manager::features_util::IsAccountStorageEnabled(
-      profile_->GetPrefs(), SyncServiceFactory::GetForProfile(profile_));
+bool PasswordsPrivateDelegateImpl::IsAccountStorageActive() {
+  return password_manager::features_util::IsAccountStorageActive(
+      SyncServiceFactory::GetForProfile(profile_));
 }
 
 void PasswordsPrivateDelegateImpl::SetAccountStorageEnabled(
@@ -844,13 +840,20 @@ void PasswordsPrivateDelegateImpl::SetAccountStorageEnabled(
     content::WebContents* web_contents) {
   auto* client = ChromePasswordManagerClient::FromWebContents(web_contents);
   DCHECK(client);
+  // TODO(crbug.com/470332074): Verify whether this should check for "enabled"
+  // instead of "active".
   if (enabled ==
-      client->GetPasswordFeatureManager()->IsAccountStorageEnabled()) {
+      client->GetPasswordFeatureManager()->IsAccountStorageActive()) {
     return;
   }
   SyncServiceFactory::GetForProfile(profile_)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kPasswords, enabled);
+}
+
+bool PasswordsPrivateDelegateImpl::ShouldShowAccountStorageSettingToggle() {
+  return password_manager::features_util::ShouldShowAccountStorageSettingToggle(
+      SyncServiceFactory::GetForProfile(profile_));
 }
 
 std::vector<api::passwords_private::PasswordUiEntry>
@@ -884,6 +887,26 @@ void PasswordsPrivateDelegateImpl::StartPasswordCheck(
     return;
   }
   sentiment_service->RanPasswordCheck();
+}
+
+void PasswordsPrivateDelegateImpl::StartPasswordChange(
+    int credential_id,
+    content::WebContents* web_contents) {
+  CHECK(web_contents);
+  const CredentialUIEntry* credential =
+      credential_id_generator_.TryGetKey(credential_id);
+  if (!credential) {
+    // TODO(crbug.com/485620841): Show error, instead of returning.
+    // There should always be a credential, unless something went wrong.
+    return;
+  }
+
+  auto* password_change_service =
+      PasswordChangeServiceFactory::GetForProfile(profile_);
+  if (password_change_service) {
+    password_change_service->StartPasswordChangeFromCheckup(*credential,
+                                                            web_contents);
+  }
 }
 
 api::passwords_private::PasswordCheckStatus
@@ -977,7 +1000,7 @@ bool PasswordsPrivateDelegateImpl::IsConnectedToCloudAuthenticator(
     return false;
   }
 
-  return enclave_manager->is_registered();
+  return enclave_manager->IsRegistered();
 }
 
 void PasswordsPrivateDelegateImpl::DeleteAllPasswordManagerData(
@@ -1029,6 +1052,18 @@ PasswordsPrivateDelegateImpl::AsWeakPtr() {
   return weak_ptr_factory_.GetWeakPtr();
 }
 
+void PasswordsPrivateDelegateImpl::CopyPlaintextBackupPassword(
+    int id,
+    content::WebContents* web_contents,
+    base::OnceCallback<void(bool)> callback) {
+  AuthenticateUser(
+      web_contents, kPasswordManagerAuthValidity,
+      GetReauthPurpose(api::passwords_private::PlaintextReason::kCopy),
+      base::BindOnce(
+          &PasswordsPrivateDelegateImpl::OnCopyBackupPasswordAuthResult,
+          weak_ptr_factory_.GetWeakPtr(), id, std::move(callback)));
+}
+
 password_manager::InsecureCredentialsManager*
 PasswordsPrivateDelegateImpl::GetInsecureCredentialsManager() {
   return password_check_delegate_.GetInsecureCredentialsManager();
@@ -1047,7 +1082,7 @@ void PasswordsPrivateDelegateImpl::MaybeShowPasswordShareButtonIPH(
   if (!browser || !browser->window()) {
     return;
   }
-  browser->window()->MaybeShowFeaturePromo(
+  BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
       feature_engagement::kIPHPasswordSharingFeature);
 }
 
@@ -1089,6 +1124,27 @@ void PasswordsPrivateDelegateImpl::OnRequestPlaintextPasswordAuthResult(
     std::move(callback).Run(entry->password);
   }
   EmitHistogramsForCredentialAccess(*entry, reason);
+}
+
+void PasswordsPrivateDelegateImpl::OnCopyBackupPasswordAuthResult(
+    int id,
+    base::OnceCallback<void(bool)> callback,
+    bool authenticated) {
+  if (!authenticated) {
+    std::move(callback).Run(false);
+    return;
+  }
+
+  const CredentialUIEntry* entry = credential_id_generator_.TryGetKey(id);
+  if (!entry || !entry->backup_password) {
+    std::move(callback).Run(false);
+    return;
+  }
+
+  ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kCopyPaste);
+  clipboard_writer.WriteText(entry->backup_password->value);
+  clipboard_writer.MarkAsConfidential();
+  std::move(callback).Run(true);
 }
 
 void PasswordsPrivateDelegateImpl::OnRequestCredentialDetailsAuthResult(
@@ -1175,7 +1231,9 @@ void PasswordsPrivateDelegateImpl::OnStateChanged(
   PasswordsPrivateEventRouter* router =
       PasswordsPrivateEventRouterFactory::GetForProfile(profile_);
   if (router) {
-    router->OnAccountStorageEnabledStateChanged(IsAccountStorageEnabled());
+    router->OnAccountStorageActiveStateChanged(IsAccountStorageActive());
+    router->OnShouldShowAccountStorageSettingToggleChanged(
+        ShouldShowAccountStorageSettingToggle());
   }
 }
 
@@ -1309,6 +1367,21 @@ PasswordsPrivateDelegateImpl::CreatePasswordUiEntryFromCredentialUiEntry(
   std::optional<GURL> change_password_url = credential.GetChangePasswordURL();
   if (change_password_url.has_value()) {
     entry.change_password_url = change_password_url->spec();
+  }
+  if (credential.backup_password.has_value()) {
+    api::passwords_private::BackupPasswordInfo backup_password_info;
+    backup_password_info.value =
+        base::UTF16ToUTF8(credential.backup_password->value);
+    backup_password_info.creation_date =
+        base::UTF16ToUTF8(base::LocalizedTimeFormatWithPattern(
+            credential.backup_password->creation_timestamp,
+            /*pattern=*/"MMM dd"));
+    entry.backup_password = std::move(backup_password_info);
+  }
+  // Gate this behind a flag since other clients may be setting `hidden` to
+  // `true` before the Chrome desktop feature is ready.
+  if (base::FeatureList::IsEnabled(device::kWebAuthnSignalApiHidePasskeys)) {
+    entry.hidden = credential.hidden;
   }
   entry.id = credential_id_generator_.GenerateId(std::move(credential));
   return entry;

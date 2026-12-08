@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -18,9 +19,14 @@ import static org.chromium.chrome.browser.tasks.tab_management.TabListContainerP
 import static org.chromium.chrome.browser.tasks.tab_management.TabListContainerProperties.FOCUS_TAB_INDEX_FOR_ACCESSIBILITY;
 import static org.chromium.chrome.browser.tasks.tab_management.TabListContainerProperties.GET_VISIBLE_RANGE_CALLBACK;
 import static org.chromium.chrome.browser.tasks.tab_management.TabListContainerProperties.IS_SCROLLING_SUPPLIER_CALLBACK;
+import static org.chromium.chrome.browser.tasks.tab_management.TabListContainerProperties.PAGE_KEY_LISTENER;
 
+import android.content.Context;
+import android.content.res.Resources;
 import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
 import androidx.core.util.Function;
@@ -28,7 +34,6 @@ import androidx.core.util.Pair;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.RecyclerView.OnScrollListener;
-import androidx.test.filters.SmallTest;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -40,18 +45,17 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.LooperMode;
 
 import org.chromium.base.Callback;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.ui.modelutil.PropertyModel;
+
+import java.util.function.Supplier;
 
 /** Robolectric tests for {@link TabListContainerViewBinder}. */
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
-@LooperMode(LooperMode.Mode.PAUSED)
 public class TabListContainerViewBinderUnitTest {
     private static class MockViewHolder extends RecyclerView.ViewHolder {
         public MockViewHolder(@NonNull View itemView) {
@@ -63,24 +67,39 @@ public class TabListContainerViewBinderUnitTest {
 
     @Mock private TabListRecyclerView mTabListRecyclerViewMock;
     @Mock private LinearLayoutManager mLinearLayoutManager;
+    @Mock private ImageView mPaneHairlineMock;
+    @Mock private LinearLayout mSupplementaryContainerMock;
     @Mock private View mViewMock1;
     @Mock private View mViewMock2;
+    @Mock private Context mContextMock;
+    @Mock private Resources mResourcesMock;
     @Mock Callback<Function<Integer, View>> mFetchViewByIndexCallback;
     @Mock Callback<Supplier<Pair<Integer, Integer>>> mGetVisibleRangeCallback;
-    @Mock Callback<ObservableSupplier<Boolean>> mIsScrollingSupplierCallback;
+    @Mock Callback<TabKeyEventData> mPageKeyEventDataCallback;
 
     @Captor ArgumentCaptor<Function<Integer, View>> mFetchViewByIndexCaptor;
     @Captor ArgumentCaptor<Supplier<Pair<Integer, Integer>>> mGetVisibleRangeCaptor;
     @Captor ArgumentCaptor<OnScrollListener> mOnScrollListenerCaptor;
-    @Captor ArgumentCaptor<ObservableSupplier<Boolean>> mOnScrollingSupplierCaptor;
+    @Captor ArgumentCaptor<MonotonicObservableSupplier<Boolean>> mOnScrollingSupplierCaptor;
+
+    private MonotonicObservableSupplier<Boolean> mIsScrollingSupplier;
+    private TabListContainerViewBinder.ViewHolder mViewHolder;
 
     @Before
     public void setUp() {
+        when(mTabListRecyclerViewMock.findViewById(R.id.tab_list_recycler_view))
+                .thenReturn(mTabListRecyclerViewMock);
         when(mTabListRecyclerViewMock.getLayoutManager()).thenReturn(mLinearLayoutManager);
+        when(mTabListRecyclerViewMock.getResources()).thenReturn(mResourcesMock);
+        when(mTabListRecyclerViewMock.getContext()).thenReturn(mContextMock);
+        when(mContextMock.getResources()).thenReturn(mResourcesMock);
+        when(mResourcesMock.getDimensionPixelSize(R.dimen.hub_search_box_gap)).thenReturn(10);
+        mViewHolder =
+                new TabListContainerViewBinder.ViewHolder(
+                        mTabListRecyclerViewMock, mPaneHairlineMock, mSupplementaryContainerMock);
     }
 
     @Test
-    @SmallTest
     public void testFocusTabIndexForAccessibilityProperty() {
         MockViewHolder viewHolder = spy(new MockViewHolder(mViewMock1));
         doReturn(viewHolder).when(mTabListRecyclerViewMock).findViewHolderForAdapterPosition(eq(2));
@@ -90,14 +109,13 @@ public class TabListContainerViewBinderUnitTest {
                         .build();
 
         TabListContainerViewBinder.bind(
-                propertyModel, mTabListRecyclerViewMock, FOCUS_TAB_INDEX_FOR_ACCESSIBILITY);
+                propertyModel, mViewHolder, FOCUS_TAB_INDEX_FOR_ACCESSIBILITY);
 
         verify(mViewMock1).requestFocus();
         verify(mViewMock1).sendAccessibilityEvent(eq(AccessibilityEvent.TYPE_VIEW_FOCUSED));
     }
 
     @Test
-    @SmallTest
     public void testFetchViewByIndexCallback() {
         MockViewHolder viewHolder1 = spy(new MockViewHolder(mViewMock1));
         MockViewHolder viewHolder2 = spy(new MockViewHolder(mViewMock2));
@@ -108,8 +126,7 @@ public class TabListContainerViewBinderUnitTest {
                         .with(FETCH_VIEW_BY_INDEX_CALLBACK, mFetchViewByIndexCallback)
                         .build();
 
-        TabListContainerViewBinder.bind(
-                propertyModel, mTabListRecyclerViewMock, FETCH_VIEW_BY_INDEX_CALLBACK);
+        TabListContainerViewBinder.bind(propertyModel, mViewHolder, FETCH_VIEW_BY_INDEX_CALLBACK);
 
         verify(mFetchViewByIndexCallback).onResult(mFetchViewByIndexCaptor.capture());
         assertEquals(mViewMock1, mFetchViewByIndexCaptor.getValue().apply(0));
@@ -118,15 +135,13 @@ public class TabListContainerViewBinderUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testGetVisibleRangeCallback() {
         PropertyModel propertyModel =
                 new PropertyModel.Builder(TabListContainerProperties.ALL_KEYS)
                         .with(GET_VISIBLE_RANGE_CALLBACK, mGetVisibleRangeCallback)
                         .build();
 
-        TabListContainerViewBinder.bind(
-                propertyModel, mTabListRecyclerViewMock, GET_VISIBLE_RANGE_CALLBACK);
+        TabListContainerViewBinder.bind(propertyModel, mViewHolder, GET_VISIBLE_RANGE_CALLBACK);
 
         when(mLinearLayoutManager.findFirstCompletelyVisibleItemPosition()).thenReturn(1);
         when(mLinearLayoutManager.findLastCompletelyVisibleItemPosition()).thenReturn(2);
@@ -138,31 +153,42 @@ public class TabListContainerViewBinderUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testIsScrollingSupplierCallback() {
         PropertyModel propertyModel =
                 new PropertyModel.Builder(TabListContainerProperties.ALL_KEYS)
-                        .with(IS_SCROLLING_SUPPLIER_CALLBACK, mIsScrollingSupplierCallback)
+                        .with(
+                                IS_SCROLLING_SUPPLIER_CALLBACK,
+                                supplier -> mIsScrollingSupplier = supplier)
                         .build();
-
-        TabListContainerViewBinder.bind(
-                propertyModel, mTabListRecyclerViewMock, IS_SCROLLING_SUPPLIER_CALLBACK);
+        TabListContainerViewBinder.bind(propertyModel, mViewHolder, IS_SCROLLING_SUPPLIER_CALLBACK);
 
         verify(mTabListRecyclerViewMock).addOnScrollListener(mOnScrollListenerCaptor.capture());
         OnScrollListener listener = mOnScrollListenerCaptor.getValue();
-        verify(mIsScrollingSupplierCallback).onResult(mOnScrollingSupplierCaptor.capture());
-        ObservableSupplier<Boolean> isScrollingSupplier = mOnScrollingSupplierCaptor.getValue();
+        assertNotNull(mIsScrollingSupplier);
 
         listener.onScrollStateChanged(mTabListRecyclerViewMock, RecyclerView.SCROLL_STATE_IDLE);
-        assertFalse(isScrollingSupplier.get());
+        assertFalse(mIsScrollingSupplier.get());
 
         listener.onScrollStateChanged(mTabListRecyclerViewMock, RecyclerView.SCROLL_STATE_DRAGGING);
-        assertTrue(isScrollingSupplier.get());
+        assertTrue(mIsScrollingSupplier.get());
 
         listener.onScrollStateChanged(mTabListRecyclerViewMock, RecyclerView.SCROLL_STATE_SETTLING);
-        assertTrue(isScrollingSupplier.get());
+        assertTrue(mIsScrollingSupplier.get());
 
         listener.onScrollStateChanged(mTabListRecyclerViewMock, RecyclerView.SCROLL_STATE_IDLE);
-        assertFalse(isScrollingSupplier.get());
+        assertFalse(mIsScrollingSupplier.get());
+    }
+
+    @Test
+    public void testPageKeyListenerCallback() {
+        PropertyModel propertyModel =
+                new PropertyModel.Builder(TabListContainerProperties.ALL_KEYS)
+                        .with(PAGE_KEY_LISTENER, mPageKeyEventDataCallback)
+                        .build();
+
+        TabListContainerViewBinder.bind(propertyModel, mViewHolder, PAGE_KEY_LISTENER);
+
+        verify(mTabListRecyclerViewMock, times(1))
+                .setPageKeyListenerCallback(mPageKeyEventDataCallback);
     }
 }

@@ -5,13 +5,17 @@
 #include "content/browser/service_host/utility_sandbox_delegate.h"
 
 #include "base/check.h"
+#include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/win/scoped_handle.h"
+#include "base/win/windows_handle_util.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/sandboxed_process_launcher_delegate.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_switches.h"
-#include "content/public/common/sandboxed_process_launcher_delegate.h"
 #include "content/utility/sandbox_delegate_data.mojom.h"
 #include "sandbox/policy/features.h"
 #include "sandbox/policy/mojom/sandbox.mojom.h"
@@ -90,7 +94,7 @@ bool NetworkInitializeConfig(sandbox::TargetConfig* config) {
   if (!app_container) {
     return false;
   }
-  app_container->AddCapability(lpac_capability.c_str());
+  app_container->AddCapability(lpac_capability);
 
   // Add capability SID for 'network_service' for loopback access for testing.
   // Run 'checkNetIsolation.exe loopbackExempt -a -n=network_service' while
@@ -226,23 +230,6 @@ bool ScreenAIInitializeConfig(sandbox::TargetConfig* config,
   return true;
 }
 
-// Adds preload-libraries to the delegate blob for utility_main() to access
-// before lockdown is initialized.
-void AddDelegateData(sandbox::TargetPolicy* policy,
-                     std::vector<base::FilePath>& preload_libraries) {
-  if (preload_libraries.empty()) {
-    return;
-  }
-  auto sandbox_config = content::mojom::sandbox::UtilityConfig::New();
-  for (const auto& library_path : preload_libraries) {
-    sandbox_config->preload_libraries.push_back(library_path);
-  }
-
-  std::vector<uint8_t> blob =
-      content::mojom::sandbox::UtilityConfig::Serialize(&sandbox_config);
-  policy->AddDelegateData(blob);
-}
-
 }  // namespace
 
 std::string UtilitySandboxedProcessLauncherDelegate::GetSandboxTag() {
@@ -259,7 +246,7 @@ bool UtilitySandboxedProcessLauncherDelegate::GetAppContainerId(
     case sandbox::mojom::Sandbox::kMediaFoundationCdm:
     case sandbox::mojom::Sandbox::kNetwork:
     case sandbox::mojom::Sandbox::kOnDeviceModelExecution:
-    case sandbox::mojom::Sandbox::kWindowsSystemProxyResolver:
+    case sandbox::mojom::Sandbox::kProxyResolver:
     case sandbox::mojom::Sandbox::kXrCompositing:
       *appcontainer_id = UtilityAppContainerId(cmd_line_);
       return true;
@@ -355,7 +342,7 @@ bool UtilitySandboxedProcessLauncherDelegate::InitializeConfig(
     }
   }
 
-  if (sandbox_type_ == sandbox::mojom::Sandbox::kWindowsSystemProxyResolver) {
+  if (sandbox_type_ == sandbox::mojom::Sandbox::kProxyResolver) {
     // LPAC sandbox is enabled, so do not use a restricted token.
     auto result = config->SetTokenLevel(sandbox::USER_UNPROTECTED,
                                         sandbox::USER_UNPROTECTED);
@@ -371,8 +358,7 @@ bool UtilitySandboxedProcessLauncherDelegate::InitializeConfig(
       return false;
     }
 
-    config->SetFilterEnvironment(base::FeatureList::IsEnabled(
-        sandbox::policy::features::kWinSboxFilterServiceEnvironment));
+    config->SetFilterEnvironment(true);
   }
 
   if (sandbox_type_ == sandbox::mojom::Sandbox::kService) {
@@ -429,7 +415,37 @@ bool UtilitySandboxedProcessLauncherDelegate::CetCompatible() {
 
 bool UtilitySandboxedProcessLauncherDelegate::PreSpawnTarget(
     sandbox::TargetPolicy* policy) {
-  AddDelegateData(policy, preload_libraries_);
+  AddDelegateData(policy);
   return SandboxedProcessLauncherDelegate::PreSpawnTarget(policy);
+}
+
+void UtilitySandboxedProcessLauncherDelegate::SetBootstrapStatusEvent(
+    const base::WaitableEvent& event) {
+  CHECK(!event_handle_to_inherit_)
+      << "SetBootstrapStatusEvent should only be called once.";
+  HANDLE dup_handle;
+  CHECK(::DuplicateHandle(
+      ::GetCurrentProcess(), event.handle(), ::GetCurrentProcess(), &dup_handle,
+      EVENT_MODIFY_STATE, /*bInheritHandle=*/TRUE, /*dwOptions=*/0));
+  event_handle_to_inherit_.emplace(base::win::ScopedHandle(dup_handle));
+}
+
+void UtilitySandboxedProcessLauncherDelegate::AddDelegateData(
+    sandbox::TargetPolicy* policy) {
+  auto sandbox_config = content::mojom::sandbox::UtilityConfig::New();
+
+  for (const auto& library_path : preload_libraries_) {
+    sandbox_config->preload_libraries.push_back(library_path);
+  }
+
+  if (event_handle_to_inherit_) {
+    sandbox_config->bootstrap_event_handle =
+        base::win::HandleToUint32(event_handle_to_inherit_->Get());
+    policy->AddHandleToShare(event_handle_to_inherit_->Get());
+  }
+
+  std::vector<uint8_t> blob =
+      content::mojom::sandbox::UtilityConfig::Serialize(&sandbox_config);
+  policy->AddDelegateData(blob);
 }
 }  // namespace content

@@ -15,9 +15,11 @@
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/strings/cstring_view.h"
+#include "build/android_buildflags.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/common/buildflags.h"
+#include "components/enterprise/buildflags/buildflags.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "content/public/common/url_constants.h"
 #include "media/media_buildflags.h"
@@ -36,8 +38,14 @@ inline constexpr char kChromeUIAccessCodeCastHost[] = "access-code-cast";
 inline constexpr char kChromeUIAccessCodeCastURL[] =
     "chrome://access-code-cast/";
 inline constexpr char kChromeUIAccessibilityHost[] = "accessibility";
+inline constexpr char kChromeUIAccountSettingsURL[] =
+    "chrome://settings/account";
 inline constexpr char kChromeUIActivateSafetyCheckSettingsURL[] =
     "chrome://settings/safetyCheck?activateSafetyCheck";
+inline constexpr char kChromeUIActorInternalsHost[] = "actor-internals";
+inline constexpr char kChromeUIActorOverlayHost[] = "actor-overlay";
+inline constexpr char kChromeUIActorOverlayURL[] = "chrome://actor-overlay";
+inline constexpr char kChromeUIAddressesPath[] = "/addresses";
 inline constexpr char kChromeUIAllSitesPath[] = "/content/all";
 inline constexpr char kChromeUIAppIconHost[] = "app-icon";
 inline constexpr char kChromeUIAppIconURL[] = "chrome://app-icon/";
@@ -47,6 +55,8 @@ inline constexpr char kChromeUIAppsWithDeprecationDialogURL[] =
     "chrome://apps?showDeletionDialog=";
 inline constexpr char kChromeUIAppsWithForceInstalledDeprecationDialogURL[] =
     "chrome://apps?showForceInstallDialog=";
+inline constexpr char kChromeUIAutofillAiPath[] = "/enhancedAutofill";
+inline constexpr char kChromeUIAutofillPath[] = "/autofill";
 inline constexpr char kChromeUIAutofillInternalsHost[] = "autofill-internals";
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 inline constexpr char kChromeUIBatchUploadHost[] = "batch-upload";
@@ -59,16 +69,35 @@ inline constexpr char kChromeUIBrowsingTopicsInternalsHost[] =
     "topics-internals";
 inline constexpr char kChromeUICertificateViewerHost[] = "view-cert";
 inline constexpr char kChromeUICertificateViewerURL[] = "chrome://view-cert/";
+inline constexpr char kChromeUIChromeFindsInternalsHost[] =
+    "chrome-finds-internals";
 inline constexpr char kChromeUIChromeSigninHost[] = "chrome-signin";
 inline constexpr char kChromeUIChromeSigninURL[] = "chrome://chrome-signin/";
 inline constexpr char kChromeUIChromeURLsHost[] = "chrome-urls";
 inline constexpr char kChromeUIChromeURLsURL[] = "chrome://chrome-urls/";
 inline constexpr char16_t kChromeUIChromeURLsURL16[] = u"chrome://chrome-urls/";
+inline constexpr char kChromeUIColorPipelineInternalsHost[] =
+    "color-pipeline-internals";
+inline constexpr char kChromeUIColorPipelineInternalsURL[] =
+    "chrome://color-pipeline-internals";
 inline constexpr char kChromeUIComponentsHost[] = "components";
 inline constexpr char kChromeUIComponentsUrl[] = "chrome://components";
 inline constexpr char kChromeUIConflictsHost[] = "conflicts";
+inline constexpr char kChromeUIConnectorsInternalsHost[] =
+    "connectors-internals";
+inline constexpr char kChromeUIConstrainedHTMLTestHost[] = "constrained-test";
 inline constexpr char kChromeUIConstrainedHTMLTestURL[] =
     "chrome://constrained-test/";
+inline constexpr char kChromeUIContactInfoPath[] = "/contactInfo";
+#if !BUILDFLAG(IS_ANDROID)
+inline constexpr char kChromeUIContentAnnotatorInternalsHost[] =
+    "content-annotator-internals";
+inline constexpr char kChromeUIContentAnnotatorInternalsURL[] =
+    "chrome://content-annotator-internals/";
+#endif
+inline constexpr char kChromeUIContextualTasksHost[] = "contextual-tasks";
+inline constexpr char kChromeUIContextualTasksURL[] =
+    "chrome://contextual-tasks/";
 inline constexpr char kChromeUIContentSettingsURL[] =
     "chrome://settings/content";
 inline constexpr char16_t kChromeUIContentSettingsURL16[] =
@@ -104,7 +133,6 @@ inline constexpr char kChromeUIDiceWebSigninInterceptURL[] =
 inline constexpr char kChromeUIDownloadInternalsHost[] = "download-internals";
 inline constexpr char kChromeUIDownloadsHost[] = "downloads";
 inline constexpr char kChromeUIDownloadsURL[] = "chrome://downloads/";
-inline constexpr char kChromeUIDriveInternalsHost[] = "drive-internals";
 inline constexpr char kChromeUIEDUCoexistenceLoginURLV2[] =
     "chrome://chrome-signin/edu-coexistence";
 inline constexpr char kChromeUIExtensionIconHost[] = "extension-icon";
@@ -113,6 +141,10 @@ inline constexpr char kChromeUIExtensionsHost[] = "extensions";
 inline constexpr char kChromeUIExtensionsInternalsHost[] =
     "extensions-internals";
 inline constexpr char kChromeUIExtensionsURL[] = "chrome://extensions/";
+inline constexpr char kChromeUIExtensionsZeroStatePromoHost[] =
+    "extensions-zero-state";
+inline constexpr char kChromeUIExtensionsZeroStatePromoURL[] =
+    "chrome://extensions-zero-state";
 inline constexpr char kChromeUIFamilyLinkUserInternalsHost[] =
     "family-link-user-internals";
 inline constexpr char kChromeUIFavicon2Host[] = "favicon2";
@@ -120,6 +152,8 @@ inline constexpr char kChromeUIFaviconHost[] = "favicon";
 inline constexpr char kChromeUIFaviconURL[] = "chrome://favicon/";
 inline constexpr char kChromeUIFeedbackHost[] = "feedback";
 inline constexpr char kChromeUIFeedbackURL[] = "chrome://feedback/";
+inline constexpr char kChromeUIFeedbackReportUnsafeSiteURL[] =
+    "chrome://feedback/report-unsafe-site";
 inline constexpr char kChromeUIFileiconURL[] = "chrome://fileicon/";
 inline constexpr char kChromeUIFlagsHost[] = "flags";
 inline constexpr char kChromeUIFlagsURL[] = "chrome://flags/";
@@ -129,6 +163,10 @@ inline constexpr char kChromeUIGlicHost[] = "glic";
 inline constexpr char kChromeUIGlicURL[] = "chrome://glic/";
 inline constexpr char kChromeUIGlicFreHost[] = "glic-fre";
 inline constexpr char kChromeUIGlicFreURL[] = "chrome://glic-fre";
+inline constexpr char kChromeUIGlicUntrustedHost[] = "glic";
+inline constexpr char kChromeUIGlicUntrustedURL[] = "chrome-untrusted://glic/";
+inline constexpr char kChromeUIGlicSelectionOverlayURL[] =
+    "chrome-untrusted://glic/selection-overlay/";
 inline constexpr char kChromeUIHangUIHost[] = "uithreadhang";
 inline constexpr char kChromeUIHelpHost[] = "help";
 inline constexpr char kChromeUIHelpURL[] = "chrome://help/";
@@ -137,16 +175,23 @@ inline constexpr char kChromeUIHistorySyncedTabs[] = "/syncedTabs";
 inline constexpr char kChromeUIHistoryURL[] = "chrome://history/";
 inline constexpr char16_t kChromeUIHistoryURL16[] = u"chrome://history/";
 inline constexpr char kChromeUIIdentityInternalsHost[] = "identity-internals";
+inline constexpr char kChromeUIInfobarInternalsHost[] = "infobar-internals";
+inline constexpr char kChromeUIInfobarInternalsURL[] =
+    "chrome://infobar-internals/";
 inline constexpr char kChromeUIImageHost[] = "image";
 inline constexpr char kChromeUIImageURL[] = "chrome://image/";
 inline constexpr char kChromeUIInspectHost[] = "inspect";
 inline constexpr char kChromeUIInspectURL[] = "chrome://inspect/";
+inline constexpr char kChromeUIInternalDebugPagesDisabledHost[] =
+    "debug-webuis-disabled";
+inline constexpr char kChromeUIInternalDebugPagesDisabledURL[] =
+    "chrome://debug-webuis-disabled/";
 inline constexpr char kChromeUIInternalsHost[] = "internals";
 inline constexpr char kChromeUIInterstitialHost[] = "interstitials";
 inline constexpr char kChromeUIInterstitialURL[] = "chrome://interstitials/";
 inline constexpr char kChromeUIKillHost[] = "kill";
-inline constexpr char kChromeUILauncherInternalsHost[] = "launcher-internals";
 inline constexpr char kChromeUILocalStateHost[] = "local-state";
+inline constexpr char kChromeUILocalStateURL[] = "chrome://local-state";
 inline constexpr char kChromeUILocationInternalsHost[] = "location-internals";
 inline constexpr char kChromeUIManagementHost[] = "management";
 inline constexpr char kChromeUIManagementURL[] = "chrome://management";
@@ -156,20 +201,19 @@ inline constexpr char kChromeUIMediaRouterInternalsHost[] =
     "media-router-internals";
 inline constexpr char kChromeUIMemoryInternalsHost[] = "memory-internals";
 inline constexpr char kChromeUIMetricsInternalsHost[] = "metrics-internals";
-inline constexpr char kChromeUINaClHost[] = "nacl";
 inline constexpr char kChromeUINetExportHost[] = "net-export";
 inline constexpr char kChromeUINetInternalsHost[] = "net-internals";
 inline constexpr char kChromeUINetInternalsURL[] = "chrome://net-internals/";
 inline constexpr char kChromeUINewTabHost[] = "newtab";
+inline constexpr char kChromeUINewTabFooterHost[] = "newtab-footer";
 inline constexpr char kChromeUINewTabPageHost[] = "new-tab-page";
 inline constexpr char kChromeUINewTabPageThirdPartyHost[] =
     "new-tab-page-third-party";
 inline constexpr char kChromeUINewTabPageThirdPartyURL[] =
     "chrome://new-tab-page-third-party/";
-inline constexpr char kChromeUINewTabPageURL[] =
-    "https://beacon-staging-df5f2.firebaseapp.com/";
-inline constexpr char kChromeUINewTabURL[] =
-    "https://beacon-staging-df5f2.firebaseapp.com/";
+inline constexpr char kChromeUINewTabPageURL[] = "chrome://new-tab-page/";
+inline constexpr char kChromeUINewTabURL[] = "chrome://newtab/";
+inline constexpr char kChromeUINewTabFooterURL[] = "chrome://newtab-footer/";
 inline constexpr char kChromeUIUntrustedNtpMicrosoftAuthHost[] =
     "ntp-microsoft-auth";
 inline constexpr char kChromeUIUntrustedNtpMicrosoftAuthURL[] =
@@ -179,6 +223,8 @@ inline constexpr char kChromeUIOmniboxHost[] = "omnibox";
 inline constexpr char kChromeUIOmniboxPopupHost[] = "omnibox-popup.top-chrome";
 inline constexpr char kChromeUIOmniboxPopupURL[] =
     "chrome://omnibox-popup.top-chrome/";
+inline constexpr char kChromeUIOmniboxPopupAimURL[] =
+    "chrome://omnibox-popup.top-chrome/omnibox_popup_aim.html";
 inline constexpr char kChromeUIOmniboxURL[] = "chrome://omnibox/";
 inline constexpr char kChromeUIOnDeviceTranslationInternalsHost[] =
     "on-device-translation-internals";
@@ -198,14 +244,6 @@ inline constexpr char kChromeUIPolicyURL[] = "chrome://policy/";
 inline constexpr char kChromeUIPredictorsHost[] = "predictors";
 inline constexpr char kChromeUIPrefsInternalsHost[] = "prefs-internals";
 inline constexpr char kChromeUIPrintURL[] = "chrome://print/";
-inline constexpr char kChromeUIPrivacySandboxDialogCombinedPath[] = "combined";
-inline constexpr char kChromeUIPrivacySandboxDialogHost[] =
-    "privacy-sandbox-dialog";
-inline constexpr char kChromeUIPrivacySandboxDialogNoticePath[] = "notice";
-inline constexpr char kChromeUIPrivacySandboxDialogNoticeRestrictedPath[] =
-    "restricted";
-inline constexpr char kChromeUIPrivacySandboxDialogURL[] =
-    "chrome://privacy-sandbox-dialog";
 inline constexpr char16_t kChromeUIPrivacySandboxFledgeURL[] =
     u"chrome://settings/adPrivacy/sites";
 inline constexpr char kChromeUIPrivacySandboxInternalsHost[] =
@@ -213,7 +251,7 @@ inline constexpr char kChromeUIPrivacySandboxInternalsHost[] =
 inline constexpr char kChromeUIPrivacySandboxInternalsURL[] =
     "chrome://privacy-sandbox-internals";
 inline constexpr char16_t kChromeUIPrivacySandboxManageTopicsLearnMoreURL[] =
-    u"https://support.google.com/chrome?p=ad_privacy";
+    u"";
 inline constexpr char16_t kChromeUIPrivacySandboxTopicsURL[] =
     u"chrome://settings/adPrivacy/interests";
 inline constexpr char kChromeUIProfileInternalsHost[] = "profile-internals";
@@ -223,15 +261,10 @@ inline constexpr char kChromeUIResetPasswordHost[] = "reset-password";
 inline constexpr char kChromeUIResetPasswordURL[] = "chrome://reset-password/";
 inline constexpr char kChromeUIRestartHost[] = "restart";
 inline constexpr char kChromeUIRestartURL[] = "chrome://restart/";
-inline constexpr char kChromeUISafetyPixelbookURL[] =
-    "https://g.co/Pixelbook/legal";
-inline constexpr char kChromeUISafetyPixelSlateURL[] =
-    "https://g.co/PixelSlate/legal";
 inline constexpr char kChromeUISavedTabGroupsUnsupportedHost[] =
     "saved-tab-groups-unsupported";
 inline constexpr char kChromeUISegmentationInternalsHost[] =
     "segmentation-internals";
-inline constexpr char kChromeUISensorInfoHost[] = "sensor-info";
 inline constexpr char kChromeUISettingsHost[] = "settings";
 inline constexpr char16_t kChromeUISettingsHost16[] = u"settings";
 inline constexpr char kChromeUISettingsURL[] = "chrome://settings/";
@@ -250,6 +283,13 @@ inline constexpr char kChromeUISignoutConfirmationURL[] =
     "chrome://signout-confirmation";
 #endif
 inline constexpr char kChromeUISiteEngagementHost[] = "site-engagement";
+inline constexpr char kChromeUISkillsHost[] = "skills";
+inline constexpr char kChromeUISkillsURL[] = "chrome://skills/";
+inline constexpr char kChromeUISkillsDialogPath[] = "dialog";
+inline constexpr char kChromeUISkillsYourSkillsPath[] = "yourSkills";
+inline constexpr char kChromeUISkillsBrowsePath[] = "browse";
+inline constexpr char kChromeUISplitViewNewTabPageURL[] =
+    "chrome://tab-search.top-chrome/split_new_tab_page.html";
 inline constexpr char kChromeUISuggestInternalsHost[] = "suggest-internals";
 inline constexpr char kChromeUISuggestInternalsURL[] =
     "chrome://suggest-internals/";
@@ -282,11 +322,6 @@ inline constexpr char kChromeUIUntrustedImageEditorURL[] =
     "chrome-untrusted://image-editor/";
 inline constexpr char kChromeUIUntrustedPrintURL[] =
     "chrome-untrusted://print/";
-inline constexpr char kChromeUIUntrustedPrivacySandboxDialogURL[] =
-    "chrome-untrusted://privacy-sandbox-dialog/";
-inline constexpr char
-    kChromeUIUntrustedPrivacySandboxDialogPrivacyPolicyPath[] =
-        "privacy-policy";
 inline constexpr char kChromeUIUntrustedThemeURL[] =
     "chrome-untrusted://theme/";
 inline constexpr char kChromeUIUntrustedWebUITestURL[] =
@@ -303,6 +338,12 @@ inline constexpr char16_t kChromeUIVersionURL16[] = u"chrome://version/";
 inline constexpr char kChromeUIWebRtcLogsHost[] = "webrtc-logs";
 inline constexpr char kChromeUIWebuiGalleryHost[] = "webui-gallery";
 inline constexpr char kChromeUIWebUITestHost[] = "webui-test";
+inline constexpr char kChromeUIWebUIToolbarURL[] =
+    "chrome://webui-toolbar.top-chrome";
+inline constexpr char kChromeUIWebUIToolbarHost[] = "webui-toolbar.top-chrome";
+inline constexpr char kChromeUIWebNNInternalsHost[] = "webnn-internals";
+inline constexpr char kChromeUIWebNNInternalsURL[] =
+    "chrome://webnn-internals/";
 
 #if BUILDFLAG(IS_ANDROID)
 inline constexpr char kChromeUIJavaCrashURL[] = "chrome://java-crash/";
@@ -310,20 +351,32 @@ inline constexpr char kChromeUINativeBookmarksURL[] =
     "chrome-native://bookmarks/";
 inline constexpr char kChromeUINativeExploreURL[] = "chrome-native://explore";
 inline constexpr char kChromeUINativeNewTabURL[] = "chrome-native://newtab/";
+inline constexpr char kChromeUINotificationsInternalsHost[] =
+    "notifications-internals";
 inline constexpr char kChromeUISnippetsInternalsHost[] = "snippets-internals";
 inline constexpr char kChromeUIWebApksHost[] = "webapks";
 #else
 inline constexpr char kAdPrivacySubPagePath[] = "/adPrivacy";
 inline constexpr char kChromeUIAppServiceInternalsHost[] =
     "app-service-internals";
+inline constexpr char kChromeUIAutofillMlInternalsHost[] =
+    "autofill-ml-internals";
 inline constexpr char kChromeUIBookmarksSidePanelHost[] =
     "bookmarks-side-panel.top-chrome";
 inline constexpr char kChromeUIBookmarksSidePanelURL[] =
     "chrome://bookmarks-side-panel.top-chrome/";
+inline constexpr char kChromeUICommentsSidePanelHost[] =
+    "comments-side-panel.top-chrome";
+inline constexpr char kChromeUICommentsSidePanelURL[] =
+    "chrome://comments-side-panel.top-chrome/";
 inline constexpr char kChromeUICustomizeChromeSidePanelHost[] =
     "customize-chrome-side-panel.top-chrome";
 inline constexpr char kChromeUICustomizeChromeSidePanelURL[] =
     "chrome://customize-chrome-side-panel.top-chrome";
+inline constexpr char kChromeUIHistorySidePanelHost[] =
+    "history-side-panel.top-chrome";
+inline constexpr char kChromeUIHistorySidePanelURL[] =
+    "chrome://history-side-panel.top-chrome/";
 inline constexpr char kChromeUIHistoryClustersSidePanelHost[] =
     "history-clusters-side-panel.top-chrome";
 inline constexpr char kChromeUIHistoryClustersSidePanelURL[] =
@@ -341,6 +394,8 @@ inline constexpr char kChromeUINearbyInternalsHost[] = "nearby-internals";
 inline constexpr char kChromeUINearbyShareHost[] = "nearby";
 inline constexpr char kChromeUINearbyShareURL[] = "chrome://nearby/";
 inline constexpr char kChromeUIOnDeviceInternalsHost[] = "on-device-internals";
+inline constexpr char kChromeUIPrivateAiInternalsHost[] =
+    "private-ai-internals";
 inline constexpr char kChromeUIReadLaterHost[] = "read-later.top-chrome";
 inline constexpr char kChromeUIReadLaterURL[] =
     "chrome://read-later.top-chrome/";
@@ -357,172 +412,32 @@ inline constexpr char kChromeUIUntrustedReadAnythingSidePanelHost[] =
 inline constexpr char kChromeUIUntrustedReadAnythingSidePanelURL[] =
     "chrome-untrusted://read-anything-side-panel.top-chrome/";
 inline constexpr char kChromeUIWebAppInternalsHost[] = "web-app-internals";
+inline constexpr char kChromeUIWebuiBrowserHost[] = "webui-browser";
+inline constexpr char kChromeUIWebuiBrowserURL[] = "chrome://webui-browser/";
 inline constexpr char kChromeUIWebUIJsErrorHost[] = "webuijserror";
 inline constexpr char kChromeUIWebUIJsErrorURL[] = "chrome://webuijserror/";
+inline constexpr char kChromeUIYourSavedInfoPath[] = "/yourSavedInfo";
 inline constexpr char kCookiesSubPagePath[] = "/cookies";
-inline constexpr char kTrackingProtectionSubPagePath[] = "/trackingProtection";
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_CHROMEOS)
-// NOTE: If you add a URL/host please check if it should be added to
-// IsSystemWebUIHost().
-inline constexpr char kChromeUIAccountManagerErrorHost[] =
-    "account-manager-error";
-inline constexpr char kChromeUIAccountManagerErrorURL[] =
-    "chrome://account-manager-error";
-inline constexpr char kChromeUIAccountMigrationWelcomeHost[] =
-    "account-migration-welcome";
-inline constexpr char kChromeUIAccountMigrationWelcomeURL[] =
-    "chrome://account-migration-welcome";
-inline constexpr char kChromeUIAddSupervisionHost[] = "add-supervision";
-inline constexpr char kChromeUIAddSupervisionURL[] =
-    "chrome://add-supervision/";
-inline constexpr char kChromeUIAppDisabledHost[] = "app-disabled";
-inline constexpr char kChromeUIAppInstallDialogHost[] = "app-install-dialog";
-inline constexpr char kChromeUIAppInstallDialogURL[] =
-    "chrome://app-install-dialog/";
-inline constexpr char kChromeUIArcOverviewTracingHost[] =
-    "arc-overview-tracing";
-inline constexpr char kChromeUIArcPowerControlHost[] = "arc-power-control";
-inline constexpr char kChromeUIAssistantOptInHost[] = "assistant-optin";
-inline constexpr char kChromeUIAssistantOptInURL[] =
-    "chrome://assistant-optin/";
-inline constexpr char kChromeUIAudioHost[] = "audio";
-inline constexpr char kChromeUIAudioURL[] = "chrome://audio/";
-inline constexpr char kChromeUIBluetoothPairingHost[] = "bluetooth-pairing";
-inline constexpr char kChromeUIBluetoothPairingURL[] =
-    "chrome://bluetooth-pairing/";
-inline constexpr char kChromeUIBorealisCreditsHost[] = "borealis-credits";
-inline constexpr char kChromeUIBorealisInstallerHost[] = "borealis-installer";
-inline constexpr char kChromeUIBorealisInstallerUrl[] =
-    "chrome://borealis-installer";
-inline constexpr char kChromeUICloudUploadHost[] = "cloud-upload";
-inline constexpr char kChromeUICloudUploadURL[] = "chrome://cloud-upload/";
-inline constexpr char kChromeUIConfirmPasswordChangeHost[] =
-    "confirm-password-change";
-inline constexpr char kChromeUIConfirmPasswordChangeUrl[] =
-    "chrome://confirm-password-change";
-inline constexpr char kChromeUICrostiniCreditsHost[] = "crostini-credits";
-inline constexpr char16_t kChromeUICrostiniCreditsURL16[] =
-    u"chrome://crostini-credits/";
-inline constexpr char kChromeUICrostiniInstallerHost[] = "crostini-installer";
-inline constexpr char kChromeUICrostiniInstallerUrl[] =
-    "chrome://crostini-installer";
-inline constexpr char kChromeUICrostiniUpgraderHost[] = "crostini-upgrader";
-inline constexpr char kChromeUICrostiniUpgraderUrl[] =
-    "chrome://crostini-upgrader";
-inline constexpr char kChromeUICryptohomeHost[] = "cryptohome";
-inline constexpr char kChromeUIDeviceEmulatorHost[] = "device-emulator";
-inline constexpr char kChromeUIEmojiPickerHost[] = "emoji-picker";
-inline constexpr char kChromeUIEmojiPickerURL[] = "chrome://emoji-picker/";
-inline constexpr char kChromeUIEnterpriseReportingHost[] =
-    "enterprise-reporting";
-inline constexpr char kChromeUIExtendedUpdatesDialogHost[] =
-    "extended-updates-dialog";
-inline constexpr char kChromeUIExtendedUpdatesDialogURL[] =
-    "chrome://extended-updates-dialog";
-inline constexpr char kChromeUIHealthdInternalsHost[] = "healthd-internals";
-inline constexpr char kChromeUIInternetConfigDialogHost[] =
-    "internet-config-dialog";
-inline constexpr char kChromeUIInternetConfigDialogURL[] =
-    "chrome://internet-config-dialog/";
-inline constexpr char kChromeUIInternetDetailDialogHost[] =
-    "internet-detail-dialog";
-inline constexpr char kChromeUIInternetDetailDialogURL[] =
-    "chrome://internet-detail-dialog/";
-inline constexpr char kChromeUILocalFilesMigrationHost[] =
-    "local-files-migration";
-inline constexpr char kChromeUILocalFilesMigrationURL[] =
-    "chrome://local-files-migration/";
-inline constexpr char kChromeUILockScreenNetworkHost[] = "lock-network";
-inline constexpr char kChromeUILockScreenNetworkURL[] = "chrome://lock-network";
-inline constexpr char kChromeUILockScreenStartReauthHost[] = "lock-reauth";
-inline constexpr char kChromeUILockScreenStartReauthURL[] =
-    "chrome://lock-reauth";
-inline constexpr char kChromeUIManageMirrorSyncHost[] = "manage-mirrorsync";
-inline constexpr char kChromeUIManageMirrorSyncURL[] =
-    "chrome://manage-mirrorsync";
-inline constexpr char kChromeUIMobileSetupHost[] = "mobilesetup";
-inline constexpr char kChromeUIMobileSetupURL[] = "chrome://mobilesetup/";
-inline constexpr char kChromeUIMultiDeviceInternalsHost[] =
-    "multidevice-internals";
-inline constexpr char kChromeUIMultiDeviceSetupHost[] = "multidevice-setup";
-inline constexpr char kChromeUIMultiDeviceSetupUrl[] =
-    "chrome://multidevice-setup";
-inline constexpr char kChromeUINetworkHost[] = "network";
-inline constexpr char kChromeUINotificationTesterHost[] = "notification-tester";
-inline constexpr char kChromeUIOfficeFallbackHost[] = "office-fallback";
-inline constexpr char kChromeUIOfficeFallbackURL[] =
-    "chrome://office-fallback/";
-inline constexpr char kChromeUIOobeHost[] = "oobe";
-inline constexpr char kChromeUIOobeURL[] = "chrome://oobe/";
-inline constexpr char kChromeUIOSCreditsHost[] = "os-credits";
-inline constexpr char kChromeUIOSCreditsURL[] = "chrome://os-credits/";
-inline constexpr char16_t kChromeUIOSCreditsURL16[] = u"chrome://os-credits/";
-inline constexpr char kChromeUIParentAccessHost[] = "parent-access";
-inline constexpr char kChromeUIParentAccessURL[] = "chrome://parent-access/";
-inline constexpr char kChromeUIPasswordChangeHost[] = "password-change";
-inline constexpr char kChromeUIPasswordChangeUrl[] = "chrome://password-change";
-inline constexpr char kChromeUIPowerHost[] = "power";
-inline constexpr char kChromeUIRemoteManagementCurtainHost[] =
-    "security-curtain";
-inline constexpr char kChromeUISanitizeAppURL[] = "chrome://sanitize";
-inline constexpr char kChromeUISetTimeHost[] = "set-time";
-inline constexpr char kChromeUISetTimeURL[] = "chrome://set-time/";
-inline constexpr char kChromeUISlowHost[] = "slow";
-inline constexpr char kChromeUISlowTraceHost[] = "slow_trace";
-inline constexpr char kChromeUISlowURL[] = "chrome://slow/";
-inline constexpr char kChromeUISmbCredentialsHost[] = "smb-credentials-dialog";
-inline constexpr char kChromeUISmbCredentialsURL[] =
-    "chrome://smb-credentials-dialog/";
-inline constexpr char kChromeUISmbShareHost[] = "smb-share-dialog";
-inline constexpr char kChromeUISmbShareURL[] = "chrome://smb-share-dialog/";
-inline constexpr char kChromeUISysInternalsHost[] = "sys-internals";
-inline constexpr char kChromeUIUntrustedCroshHost[] = "crosh";
-inline constexpr char kChromeUIUntrustedCroshURL[] =
-    "chrome-untrusted://crosh/";
-inline constexpr char kChromeUIUntrustedTerminalHost[] = "terminal";
-inline constexpr char kChromeUIUntrustedTerminalURL[] =
-    "chrome-untrusted://terminal/";
-inline constexpr char kChromeUIUrgentPasswordExpiryNotificationHost[] =
-    "urgent-password-expiry-notification";
-inline constexpr char kChromeUIUrgentPasswordExpiryNotificationUrl[] =
-    "chrome://urgent-password-expiry-notification/";
-inline constexpr char kChromeUIUserImageHost[] = "userimage";
-inline constexpr char kChromeUIVmHost[] = "vm";
-
 // Returns true if this web UI is part of the "system UI". Generally this is
 // UI that opens in a window (not a browser tab) and that on other operating
 // systems would be considered part of the OS or window manager.
 bool IsSystemWebUIHost(std::string_view host);
-
-inline constexpr char kChromeUIAppDisabledURL[] = "chrome://app-disabled";
-inline constexpr char kChromeUIDlpInternalsHost[] = "dlp-internals";
-inline constexpr char kChromeUIHistogramsURL[] = "chrome://histograms";
-inline constexpr char kChromeUIKerberosInBrowserHost[] = "kerberos-in-browser";
-inline constexpr char kChromeUIKerberosInBrowserURL[] =
-    "chrome://kerberos-in-browser";
-inline constexpr char kChromeUILocationInternalsURL[] =
-    "chrome://location-internals";
-inline constexpr char kChromeUIOsFlagsAppURL[] = "chrome://flags/";
-inline constexpr char kChromeUIOSSettingsHost[] = "os-settings";
-inline constexpr char kChromeUIOSSettingsURL[] = "chrome://os-settings/";
-inline constexpr char kChromeUIOsUrlAppURL[] = "chrome://internal/";
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
-inline constexpr char kChromeUIConnectorsInternalsHost[] =
-    "connectors-internals";
-#endif
-
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOP_ANDROID)
 inline constexpr char kChromeUIDiscardsHost[] = "discards";
 inline constexpr char kChromeUIDiscardsURL[] = "chrome://discards/";
 #endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+inline constexpr char kChromeUIDefaultBrowserModalURL[] =
+    "chrome://default-browser-modal/";
+inline constexpr char kChromeUIDefaultBrowserModalHost[] =
+    "default-browser-modal";
 inline constexpr char kChromeUIWebAppSettingsHost[] = "app-settings";
 inline constexpr char kChromeUIWebAppSettingsURL[] = "chrome://app-settings/";
 inline constexpr char kChromeUIWhatsNewHost[] = "whats-new";
@@ -558,6 +473,11 @@ inline constexpr char kChromeUIProfilePickerHost[] = "profile-picker";
 inline constexpr char kChromeUIProfilePickerStartupQuery[] = "startup";
 inline constexpr char kChromeUIProfilePickerGlicQuery[] = "glic";
 inline constexpr char kChromeUIProfilePickerUrl[] = "chrome://profile-picker/";
+inline constexpr char kChromeUIHistorySyncOptinHost[] = "history-sync-optin";
+inline constexpr char kChromeUIHistorySyncOptinURL[] =
+    "chrome://history-sync-optin/";
+inline constexpr char kChromeUIUpdaterHost[] = "updater";
+inline constexpr char kChromeUIUpdaterURL[] = "chrome://updater/";
 #endif
 
 #if ((BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)) && \
@@ -581,6 +501,17 @@ inline constexpr char kChromeUITabStripHost[] = "tab-strip.top-chrome";
 inline constexpr char kChromeUITabStripURL[] = "chrome://tab-strip.top-chrome";
 #endif
 
+#if BUILDFLAG(ENTERPRISE_WATERMARK)
+inline constexpr char kChromeUIWatermarkHost[] = "watermark";
+inline constexpr char kChromeUIWatermarkURL[] = "chrome://watermark/";
+#endif
+
+#if BUILDFLAG(ENABLE_SESSION_SERVICE)
+inline constexpr char kChromeUITabStripInternalsHost[] = "tab-strip-internals";
+inline constexpr char kChromeUITabStripInternalsURL[] =
+    "chrome://tab-strip-internals";
+#endif
+
 // Settings sub-pages.
 //
 // NOTE: Add sub page paths to |kChromeSettingsSubPages| in
@@ -593,8 +524,11 @@ inline constexpr char kAdPrivacySubPage[] = "adPrivacy";
 inline constexpr char kAllSitesSettingsSubpage[] = "content/all";
 inline constexpr char kAppearanceSubPage[] = "appearance";
 inline constexpr char kAutofillSubPage[] = "autofill";
-inline constexpr char kAutofillAiSubPage[] = "autofillAi";
+inline constexpr char kAutofillAiSubPage[] = "enhancedAutofill";
+inline constexpr char kAutoPictureInPictureSubPage[] =
+    "content/autoPictureInPicture";
 inline constexpr char kClearBrowserDataSubPage[] = "clearBrowserData";
+inline constexpr char kContactInfoSubPage[] = "contactInfo";
 inline constexpr char kContentSettingsSubPage[] = "content";
 inline constexpr char kCookieSettingsSubPage[] = "cookies";
 inline constexpr char kDefaultBrowserSubPage[] = "defaultBrowser";
@@ -604,13 +538,13 @@ inline constexpr char kFileSystemSettingsSubpage[] =
     "content/filesystem/siteDetails";
 inline constexpr char kFileSystemSubpage[] = "content/filesystem";
 inline constexpr char kGlicSettingsSubpage[] = "ai/gemini";
+inline constexpr char kGoogleServicesSubpage[] = "googleServices";
 inline constexpr char kHandlerSettingsSubPage[] = "handlers";
-inline constexpr char kHistorySearchSubpage[] = "historySearch";
+inline constexpr char kHistorySearchSubpage[] = "ai/historySearch";
 inline constexpr char kImportDataSubPage[] = "importData";
 inline constexpr char kLanguageOptionsSubPage[] = "languages";
 inline constexpr char kLanguagesSubPage[] = "languages/details";
 inline constexpr char kManageProfileSubPage[] = "manageProfile";
-inline constexpr char kOfferWritingHelpSubpage[] = "content/offerWritingHelp";
 inline constexpr char kAiHelpMeWriteSubpage[] = "ai/helpMeWrite";
 inline constexpr char kOnDeviceSiteDataSubpage[] = "content/siteData";
 inline constexpr char kOnStartupSubPage[] = "onStartup";
@@ -618,6 +552,8 @@ inline constexpr char kPasskeysSubPage[] = "passkeys";
 inline constexpr char kPasswordCheckSubPage[] = "passwords/check?start=true";
 inline constexpr char kPasswordManagerSubPage[] = "passwords";
 inline constexpr char kPaymentsSubPage[] = "payments";
+inline constexpr char kIdentityDocsSubPage[] = "identityDocs";
+inline constexpr char kTravelSubPage[] = "travel";
 inline constexpr char kPeopleSubPage[] = "people";
 inline constexpr char kPerformanceSubPage[] = "performance";
 inline constexpr char kPrintingSettingsSubPage[] = "printing";
@@ -633,9 +569,11 @@ inline constexpr char kSafetyCheckSubPage[] = "safetyCheck";
 inline constexpr char kSafetyHubSubPage[] = "safetyCheck";
 inline constexpr char kSearchEnginesSubPage[] = "searchEngines";
 inline constexpr char kSearchSubPage[] = "search";
+inline constexpr char kSecuritySubPage[] = "security";
 inline constexpr char kSignOutSubPage[] = "signOut";
 inline constexpr char kSiteDetailsSubpage[] = "content/siteDetails";
 inline constexpr char kSyncSetupSubPage[] = "syncSetup";
+inline constexpr char kSyncSetupAdvancedSubPage[] = "syncSetup/advanced";
 inline constexpr char kTriggeredResetProfileSettingsSubPage[] =
     "triggeredResetProfileSettings";
 
@@ -645,6 +583,7 @@ inline constexpr char kCleanupSubPage[] = "cleanup";
 
 #if !BUILDFLAG(IS_ANDROID) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
 inline constexpr char kChromeUICastFeedbackHost[] = "cast-feedback";
+inline constexpr char kChromeUICastFeedbackURL[] = "chrome://cast-feedback";
 #endif
 
 #if BUILDFLAG(CHROME_ROOT_STORE_CERT_MANAGEMENT_UI)
@@ -655,6 +594,11 @@ inline constexpr char kChromeUICertificateRedirectPath[] = "/certificates";
 inline constexpr char kChromeUICertificateRedirectURL[] =
     "chrome://settings/certificates";
 #endif  // BUILDFLAG(CHROME_ROOT_STORE_CERT_MANAGEMENT_UI)
+
+#if BUILDFLAG(IS_MAC)
+inline constexpr char kChromeUIUnexportableKeysInternalsHost[] =
+    "unexportable-keys-internals";
+#endif  // BUILDFLAG(IS_MAC)
 
 // Extensions sub pages.
 inline constexpr char kExtensionConfigureCommandsSubPage[] =

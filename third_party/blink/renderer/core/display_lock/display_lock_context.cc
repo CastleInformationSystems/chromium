@@ -29,6 +29,7 @@
 #include "third_party/blink/renderer/core/html_element_type_helpers.h"
 #include "third_party/blink/renderer/core/inspector/inspector_trace_events.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_result.h"
 #include "third_party/blink/renderer/core/layout/oof_positioned_node.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
@@ -353,6 +354,12 @@ void DisplayLockContext::DidStyleChildren() {
   element_->MarkAncestorsWithChildNeedsReattachLayoutTree();
 }
 
+bool DisplayLockContext::ShouldActivateForScreenReader() const {
+  return document_->GetStyleEngine().SkippedContainerRecalc() &&
+         IsActivatable(DisplayLockActivationReason::kAccessibility) &&
+         IsScreenReaderActive();
+}
+
 void DisplayLockContext::DidLayoutChildren() {
   // Since we did layout on children already, we'll clear this.
   child_layout_was_blocked_ = false;
@@ -510,8 +517,8 @@ void DisplayLockContext::ScheduleStateChangeEventIfNeeded() {
         ->GetTaskRunner(TaskType::kMiscPlatformAPI)
         ->PostTask(
             FROM_HERE,
-            WTF::BindOnce(&DisplayLockContext::DispatchStateChangeEventIfNeeded,
-                          WrapPersistent(this)));
+            BindOnce(&DisplayLockContext::DispatchStateChangeEventIfNeeded,
+                     WrapPersistent(this)));
     state_change_task_pending_ = true;
   }
 }
@@ -697,6 +704,7 @@ bool DisplayLockContext::MarkForLayoutIfNeeded() {
 bool DisplayLockContext::MarkAncestorsForPrePaintIfNeeded() {
   // TODO(vmpstr): We should add a compositing phase for proper bookkeeping.
   bool compositing_dirtied = MarkForCompositingUpdatesIfNeeded();
+  bool visual_overflow_dirtied = MarkForVisualOverflowRecalcIfNeeded();
 
   if (IsElementDirtyForPrePaint()) {
     auto* layout_object = element_->GetLayoutObject();
@@ -723,9 +731,14 @@ bool DisplayLockContext::MarkAncestorsForPrePaintIfNeeded() {
       // update.
       layout_object->MarkBlockingWheelEventHandlerChanged();
     }
+    if (needs_soft_navigation_context_update_ ||
+        layout_object->SoftNavigationContextChanged() ||
+        layout_object->DescendantSoftNavigationContextChanged()) {
+      layout_object->MarkSoftNavigationContextChanged();
+    }
     return true;
   }
-  return compositing_dirtied;
+  return compositing_dirtied || visual_overflow_dirtied;
 }
 
 bool DisplayLockContext::MarkNeedsRepaintAndPaintArtifactCompositorUpdate() {
@@ -766,6 +779,28 @@ bool DisplayLockContext::MarkForCompositingUpdatesIfNeeded() {
   return false;
 }
 
+bool DisplayLockContext::MarkForVisualOverflowRecalcIfNeeded() {
+  if (!ConnectedToView() || !needs_visual_overflow_recalc_update_) {
+    return false;
+  }
+
+  auto* layout_object = element_->GetLayoutObject();
+  if (!layout_object) {
+    return false;
+  }
+
+  auto* layout_box = DynamicTo<LayoutBoxModelObject>(layout_object);
+  if (layout_box && layout_box->HasSelfPaintingLayer()) {
+    if (needs_visual_overflow_recalc_update_) {
+      layout_box->Layer()->SetNeedsVisualOverflowRecalc();
+    }
+    needs_visual_overflow_recalc_update_ = false;
+
+    return true;
+  }
+  return false;
+}
+
 bool DisplayLockContext::IsElementDirtyForStyleRecalc() const {
   // The |element_| checks could be true even if |blocked_child_recalc_change_|
   // is empty. The reason for this is that the |blocked_child_recalc_change_| is
@@ -794,7 +829,8 @@ bool DisplayLockContext::IsElementDirtyForPrePaint() const {
            PrePaintTreeWalk::ObjectRequiresTreeBuilderContext(*layout_object) ||
            needs_prepaint_subtree_walk_ ||
            needs_effective_allowed_touch_action_update_ ||
-           needs_blocking_wheel_event_handler_update_;
+           needs_blocking_wheel_event_handler_update_ ||
+           needs_soft_navigation_context_update_;
   }
   return false;
 }
@@ -1281,7 +1317,7 @@ bool DisplayLockContext::DescendantIsAnchorTargetFromOutsideDisplayLock() {
       for (const PhysicalBoxFragment& fragment :
            ancestor_box->PhysicalFragments()) {
         // Early out if there are no anchor targets in the subtree.
-        if (!fragment.HasAnchorQuery()) {
+        if (!fragment.HasChildAnchors()) {
           return false;
         }
         // Early out if there are not OOF children.
@@ -1379,7 +1415,8 @@ void DisplayLockContext::RestoreScrollOffsetIfStashed() {
   // Restore the offset and reset the value.
   if (auto* area = GetScrollableArea(element_)) {
     area->SetScrollOffset(*stashed_scroll_offset_,
-                          mojom::blink::ScrollType::kAnchoring);
+                          mojom::blink::ScrollType::kAnchoring,
+                          cc::ScrollSourceType::kStationaryScroll);
     stashed_scroll_offset_.reset();
   }
 }
@@ -1395,6 +1432,11 @@ bool DisplayLockContext::ActivatableDisplayLocksForced() const {
 
 void DisplayLockContext::SetAffectedByAnchorPositioning(bool val) {
   SetRenderAffectingState(RenderAffectingState::kDescendantIsAnchorTarget, val);
+}
+
+bool DisplayLockContext::IsScreenReaderActive() const {
+  return document_->ExistingAXObjectCache() &&
+         document_->ExistingAXObjectCache()->IsScreenReaderActive();
 }
 
 }  // namespace blink

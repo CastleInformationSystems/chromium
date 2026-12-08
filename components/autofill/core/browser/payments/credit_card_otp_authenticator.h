@@ -91,7 +91,7 @@ class CreditCardOtpAuthenticator : public OtpUnmaskDelegate {
   // |SendSelectChallengeOptionRequest()| to send the selected challenge option
   // to server.
   virtual void OnChallengeOptionSelected(
-      const CreditCard* card,
+      const CreditCard& card,
       const CardUnmaskChallengeOption& selected_challenge_option,
       base::WeakPtr<Requester> requester,
       const std::string& context_token,
@@ -140,8 +140,16 @@ class CreditCardOtpAuthenticator : public OtpUnmaskDelegate {
   // response's callback function is |OnDidGetRealPan()|.
   void SendUnmaskCardRequest();
 
+  payments::PaymentsAutofillClient& GetPaymentsAutofillClient() {
+    return *autofill_client_->GetPaymentsAutofillClient();
+  }
+
+  payments::PaymentsNetworkInterface& GetPaymentsNetworkInterface() {
+    return *GetPaymentsAutofillClient().GetPaymentsNetworkInterface();
+  }
+
   // Card being unmasked.
-  raw_ptr<const CreditCard> card_;
+  CreditCard card_;
 
   // User-entered OTP value.
   std::u16string otp_;

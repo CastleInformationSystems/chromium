@@ -9,17 +9,22 @@
 #include <string>
 #include <utility>
 
+#include "base/strings/strcat.h"
 #include "content/services/auction_worklet/auction_v8_helper.h"
 #include "content/services/auction_worklet/public/mojom/auction_shared_storage_host.mojom.h"
 #include "content/services/auction_worklet/webidl_compat.h"
 #include "gin/converter.h"
 #include "gin/handle.h"
+#include "gin/object_template_builder.h"
 #include "gin/public/gin_embedders.h"
+#include "gin/public/wrappable_pointer_tags.h"
 #include "gin/public/wrapper_info.h"
 #include "gin/wrappable.h"
 #include "services/network/public/cpp/shared_storage_utils.h"
 #include "services/network/public/mojom/shared_storage.mojom.h"
 #include "third_party/blink/public/common/features.h"
+#include "v8/include/cppgc/allocation.h"
+#include "v8/include/v8-cppgc.h"
 #include "v8/include/v8-exception.h"
 #include "v8/include/v8-external.h"
 #include "v8/include/v8-function-callback.h"
@@ -286,22 +291,24 @@ CreateMojomClearMethodFromParameters(
 }
 
 // SharedStorageMethod represents a method for modifying shared storage. This
-// class inherits from gin::Wrappable to leverage gin's JavaScript object
-// lifetime management capabilities. When the JavaScript object is garbage
-// collected, the corresponding C++ object will be properly cleaned up.
+// class inherits from gin::Wrappable to leverage gin's JavaScript
+// object lifetime management capabilities. When the JavaScript object is
+// garbage collected, the corresponding C++ object will be properly cleaned up.
 class SharedStorageMethod : public gin::Wrappable<SharedStorageMethod> {
  public:
-  static gin::WrapperInfo kWrapperInfo;
+  static constexpr gin::WrapperInfo kWrapperInfo = {
+      {gin::kEmbedderNativeGin}, gin::kSharedStorageMethod};
 
+  // Make public for cppgc::MakeGarbageCollected.
   SharedStorageMethod(
       v8::Isolate* isolate,
       v8::Local<v8::Object> obj,
       network::mojom::SharedStorageModifierMethodWithOptionsPtr mojom_method)
       : mojom_method_(std::move(mojom_method)) {
-    gin::Handle<SharedStorageMethod> handler = gin::CreateHandle(isolate, this);
-    // Use an index that won't interfere with gin's reserved indexes.
-    obj->SetInternalField(gin::kNumberOfInternalFields, handler.ToV8());
+    SetWrapper(isolate, obj);
   }
+
+  ~SharedStorageMethod() override = default;
 
   const network::mojom::SharedStorageModifierMethodWithOptionsPtr&
   mojom_method() const {
@@ -309,10 +316,19 @@ class SharedStorageMethod : public gin::Wrappable<SharedStorageMethod> {
   }
 
  private:
+  // gin::WrappableBase
+  gin::ObjectTemplateBuilder GetObjectTemplateBuilder(
+      v8::Isolate* isolate) override {
+    return gin::Wrappable<SharedStorageMethod>::GetObjectTemplateBuilder(
+        isolate);
+  }
+
+  const gin::WrapperInfo* wrapper_info() const override {
+    return &kWrapperInfo;
+  }
+
   network::mojom::SharedStorageModifierMethodWithOptionsPtr mojom_method_;
 };
-
-gin::WrapperInfo SharedStorageMethod::kWrapperInfo = {gin::kEmbedderNativeGin};
 
 }  // namespace
 
@@ -332,8 +348,8 @@ SharedStorageBindings::SharedStorageBindings(
 SharedStorageBindings::~SharedStorageBindings() = default;
 
 void SharedStorageBindings::AttachToContext(v8::Local<v8::Context> context) {
-  v8::Local<v8::External> v8_this =
-      v8::External::New(v8_helper_->isolate(), this);
+  v8::Local<v8::External> v8_this = v8::External::New(
+      v8_helper_->isolate(), this, gin::kSharedStorageBindingsTag);
 
   v8::Local<v8::Object> shared_storage = v8::Object::New(v8_helper_->isolate());
 
@@ -397,7 +413,7 @@ void SharedStorageBindings::AttachToContext(v8::Local<v8::Context> context) {
                                   &SharedStorageBindings::SetMethodConstructor,
                                   v8_this);
     set_method_ctor_template->InstanceTemplate()->SetInternalFieldCount(
-        gin::kNumberOfInternalFields + 1);
+        gin::kNumberOfInternalFields);
     set_method_ctor_template->Inherit(base_modifier_method_template);
     set_method_ctor_template->SetClassName(
         v8_helper_->CreateStringFromLiteral(kSharedStorageSetMethodName));
@@ -414,7 +430,7 @@ void SharedStorageBindings::AttachToContext(v8::Local<v8::Context> context) {
             v8_helper_->isolate(),
             &SharedStorageBindings::AppendMethodConstructor, v8_this);
     append_method_ctor_template->InstanceTemplate()->SetInternalFieldCount(
-        gin::kNumberOfInternalFields + 1);
+        gin::kNumberOfInternalFields);
     append_method_ctor_template->Inherit(base_modifier_method_template);
     append_method_ctor_template->SetClassName(
         v8_helper_->CreateStringFromLiteral(kSharedStorageAppendMethodName));
@@ -432,7 +448,7 @@ void SharedStorageBindings::AttachToContext(v8::Local<v8::Context> context) {
             v8_helper_->isolate(),
             &SharedStorageBindings::DeleteMethodConstructor, v8_this);
     delete_method_ctor_template->InstanceTemplate()->SetInternalFieldCount(
-        gin::kNumberOfInternalFields + 1);
+        gin::kNumberOfInternalFields);
     delete_method_ctor_template->Inherit(base_modifier_method_template);
     delete_method_ctor_template->SetClassName(
         v8_helper_->CreateStringFromLiteral(kSharedStorageDeleteMethodName));
@@ -450,7 +466,7 @@ void SharedStorageBindings::AttachToContext(v8::Local<v8::Context> context) {
             v8_helper_->isolate(),
             &SharedStorageBindings::ClearMethodConstructor, v8_this);
     clear_method_ctor_template->InstanceTemplate()->SetInternalFieldCount(
-        gin::kNumberOfInternalFields + 1);
+        gin::kNumberOfInternalFields);
     clear_method_ctor_template->Inherit(base_modifier_method_template);
     clear_method_ctor_template->SetClassName(
         v8_helper_->CreateStringFromLiteral(kSharedStorageClearMethodName));
@@ -471,7 +487,7 @@ void SharedStorageBindings::Reset() {}
 void SharedStorageBindings::Set(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
 
   network::mojom::SharedStorageModifierMethodWithOptionsPtr mojom_method =
@@ -490,7 +506,7 @@ void SharedStorageBindings::Set(
 void SharedStorageBindings::Append(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
 
   network::mojom::SharedStorageModifierMethodWithOptionsPtr mojom_method =
@@ -509,7 +525,7 @@ void SharedStorageBindings::Append(
 void SharedStorageBindings::Delete(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
 
   network::mojom::SharedStorageModifierMethodWithOptionsPtr mojom_method =
@@ -528,7 +544,7 @@ void SharedStorageBindings::Delete(
 void SharedStorageBindings::Clear(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
 
   network::mojom::SharedStorageModifierMethodWithOptionsPtr mojom_method =
@@ -547,7 +563,7 @@ void SharedStorageBindings::Clear(
 void SharedStorageBindings::BatchUpdate(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
   v8::Isolate* isolate = v8_helper->isolate();
 
@@ -564,27 +580,12 @@ void SharedStorageBindings::BatchUpdate(
              mojom_methods,
          v8::Local<v8::Value> method_val) -> IdlConvert::Status {
         v8::Isolate* isolate = v8_helper->isolate();
-        v8::Local<v8::Context> context = isolate->GetCurrentContext();
 
         static constexpr char kTypeConversionError[] =
             "Failed to convert value to 'SharedStorageModifierMethod'";
 
-        v8::Local<v8::Object> method_obj;
-        if (!method_val->ToObject(context).ToLocal(&method_obj)) {
-          return IdlConvert::Status::MakeErrorMessage(kTypeConversionError);
-        }
-
-        if (method_obj->InternalFieldCount() !=
-            gin::kNumberOfInternalFields + 1) {
-          return IdlConvert::Status::MakeErrorMessage(kTypeConversionError);
-        }
-
-        v8::Local<v8::Value> internal_val =
-            method_obj->GetInternalField(gin::kNumberOfInternalFields)
-                .As<v8::Value>();
-
         SharedStorageMethod* modifier_method = nullptr;
-        if (!gin::ConvertFromV8(isolate, internal_val, &modifier_method)) {
+        if (!gin::ConvertFromV8(isolate, method_val, &modifier_method)) {
           return IdlConvert::Status::MakeErrorMessage(kTypeConversionError);
         }
 
@@ -654,6 +655,15 @@ void SharedStorageBindings::BatchUpdate(
     return;
   }
 
+  if (!network::IsValidSharedStorageBatchUpdateMethodsArgument(mojom_methods)) {
+    isolate->ThrowException(v8::Exception::TypeError(gin::StringToV8(
+        isolate,
+        base::StrCat(
+            {kErrorPrefix,
+             network::kBatchUpdateMethodsArgumentValidationErrorMessage}))));
+    return;
+  }
+
   if (network::IsReservedLockName(with_lock)) {
     isolate->ThrowException(v8::Exception::TypeError(gin::StringToV8(
         isolate,
@@ -670,7 +680,7 @@ void SharedStorageBindings::BatchUpdate(
 void SharedStorageBindings::SetMethodConstructor(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
   v8::Isolate* isolate = v8_helper->isolate();
 
@@ -689,7 +699,9 @@ void SharedStorageBindings::SetMethodConstructor(
   }
 
   v8::Local<v8::Object> obj = args.This();
-  new SharedStorageMethod(isolate, obj, std::move(mojom_method));
+  cppgc::MakeGarbageCollected<SharedStorageMethod>(
+      isolate->GetCppHeap()->GetAllocationHandle(), isolate, obj,
+      std::move(mojom_method));
   args.GetReturnValue().Set(obj);
 }
 
@@ -697,7 +709,7 @@ void SharedStorageBindings::SetMethodConstructor(
 void SharedStorageBindings::AppendMethodConstructor(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
   v8::Isolate* isolate = v8_helper->isolate();
 
@@ -716,7 +728,9 @@ void SharedStorageBindings::AppendMethodConstructor(
   }
 
   v8::Local<v8::Object> obj = args.This();
-  new SharedStorageMethod(isolate, obj, std::move(mojom_method));
+  cppgc::MakeGarbageCollected<SharedStorageMethod>(
+      isolate->GetCppHeap()->GetAllocationHandle(), isolate, obj,
+      std::move(mojom_method));
   args.GetReturnValue().Set(obj);
 }
 
@@ -724,7 +738,7 @@ void SharedStorageBindings::AppendMethodConstructor(
 void SharedStorageBindings::DeleteMethodConstructor(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
   v8::Isolate* isolate = v8_helper->isolate();
 
@@ -743,7 +757,9 @@ void SharedStorageBindings::DeleteMethodConstructor(
   }
 
   v8::Local<v8::Object> obj = args.This();
-  new SharedStorageMethod(isolate, obj, std::move(mojom_method));
+  cppgc::MakeGarbageCollected<SharedStorageMethod>(
+      isolate->GetCppHeap()->GetAllocationHandle(), isolate, obj,
+      std::move(mojom_method));
   args.GetReturnValue().Set(obj);
 }
 
@@ -751,7 +767,7 @@ void SharedStorageBindings::DeleteMethodConstructor(
 void SharedStorageBindings::ClearMethodConstructor(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   SharedStorageBindings* bindings = static_cast<SharedStorageBindings*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kSharedStorageBindingsTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
   v8::Isolate* isolate = v8_helper->isolate();
 
@@ -770,7 +786,9 @@ void SharedStorageBindings::ClearMethodConstructor(
   }
 
   v8::Local<v8::Object> obj = args.This();
-  new SharedStorageMethod(isolate, obj, std::move(mojom_method));
+  cppgc::MakeGarbageCollected<SharedStorageMethod>(
+      isolate->GetCppHeap()->GetAllocationHandle(), isolate, obj,
+      std::move(mojom_method));
   args.GetReturnValue().Set(obj);
 }
 

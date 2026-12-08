@@ -4,14 +4,30 @@
 
 package org.chromium.chrome.browser.ui.signin.account_picker;
 
-import org.chromium.base.Callback;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger.FlowVariant;
 import org.chromium.components.signin.base.CoreAccountInfo;
 
 /**
  * This interface abstracts the sign-in logic for the account picker bottom sheet. There is one
  * implementation per {@link EntryPoint}.
  */
+@NullMarked
 public interface AccountPickerDelegate {
+
+    /** A controller for the state of the sign-in flow, e.g. showing error screens. */
+    interface SigninStateController {
+
+        /** Shows the sign-in flow generic error state. */
+        void showGenericError();
+
+        /** Show the sign-in flow auth error state. */
+        void showAuthError();
+
+        /** Must be called when the sign-in flow finishes. */
+        void onSigninComplete();
+    }
+
     /** Releases resources used by this class. */
     void onAccountPickerDestroy();
 
@@ -28,18 +44,19 @@ public interface AccountPickerDelegate {
      */
     void addAccount();
 
+    /** Called when the sign-in finishes successfully. */
+    void onSignInComplete(
+            CoreAccountInfo accountInfo, AccountPickerDelegate.SigninStateController controller);
+
     /**
-     * Signs in the user with the given accountInfo. The provided mediator can be used to control
-     * the behavior of the bottom sheet in response to failures, etc.
+     * Called when the sign-in process cannot proceed and has been cancelled. This happens, for
+     * example, if the user manually dismisses the bottom sheet or the targent account is removed
+     * during the seamless sign-in process.
      */
-    void signIn(CoreAccountInfo accountInfo, AccountPickerBottomSheetMediator mediator);
+    default void onSignInCancel() {}
 
-    /** Calls the callback with the result of SigninManager#isAccountManaged(). */
-    void isAccountManaged(CoreAccountInfo accountInfo, Callback<Boolean> callback);
-
-    /** See SigninManager#setUserAcceptedAccountManagement. */
-    void setUserAcceptedAccountManagement(boolean confirmed);
-
-    /** See SigninManager#extractDomainName. */
-    String extractDomainName(String accountEmail);
+    /** Returns the sign-in flow variant for logging purposes. */
+    default @FlowVariant String getSigninFlowVariant() {
+        return FlowVariant.OTHER;
+    }
 }

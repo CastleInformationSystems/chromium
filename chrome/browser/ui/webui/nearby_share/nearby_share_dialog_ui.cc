@@ -16,6 +16,7 @@
 #include "chrome/browser/nearby_sharing/nearby_sharing_service_impl.h"
 #include "chrome/browser/nearby_sharing/text_attachment.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
@@ -40,7 +41,6 @@
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/webui/web_ui_util.h"
 #include "ui/views/controls/webview/webview.h"
-#include "ui/webui/color_change_listener/color_change_handler.h"
 #include "ui/webui/webui_util.h"
 
 namespace nearby_share {
@@ -165,12 +165,6 @@ void NearbyShareDialogUI::BindInterface(
   nearby_sharing_service->GetContactManager()->Bind(std::move(receiver));
 }
 
-void NearbyShareDialogUI::BindInterface(
-    mojo::PendingReceiver<color_change_listener::mojom::PageHandler> receiver) {
-  color_provider_handler_ = std::make_unique<ui::ColorChangeHandler>(
-      web_ui()->GetWebContents(), std::move(receiver));
-}
-
 bool NearbyShareDialogUI::HandleKeyboardEvent(
     content::WebContents* source,
     const input::NativeWebKeyboardEvent& event) {
@@ -195,7 +189,7 @@ void NearbyShareDialogUI::WebContentsCreated(
   Navigate(&nav_params);
 }
 
-void NearbyShareDialogUI::HandleClose(const base::Value::List& args) {
+void NearbyShareDialogUI::HandleClose(const base::ListValue& args) {
   if (!sharesheet_controller_) {
     return;
   }

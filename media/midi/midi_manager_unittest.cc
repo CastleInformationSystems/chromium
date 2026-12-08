@@ -13,7 +13,6 @@
 
 #include "base/check_op.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/system/system_monitor.h"
@@ -27,6 +26,10 @@
 #if BUILDFLAG(IS_WIN)
 #include "media/midi/midi_manager_win.h"
 #endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_ANDROID)
+#include "media/midi/midi_manager_android.h"
+#endif  // BUILDFLAG(IS_ANDROID)
 
 namespace midi {
 
@@ -133,8 +136,7 @@ class FakeMidiManagerClient : public MidiManagerClient {
     std::move(on_session_start_cb_).Run();
   }
   void ReceiveMidiData(uint32_t port_index,
-                       const uint8_t* data,
-                       size_t size,
+                       base::span<const uint8_t> data,
                        base::TimeTicks timestamp) override {}
   void AccumulateMidiBytesSent(size_t size) override {}
   void Detach() override {}
@@ -363,6 +365,8 @@ class PlatformMidiManagerTest : public ::testing::Test {
 #if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_WIN) && \
     !(defined(USE_ALSA) && defined(USE_UDEV)) && !BUILDFLAG(IS_ANDROID)
     return false;
+#elif BUILDFLAG(IS_ANDROID)
+    return HasSystemFeatureMidiForTesting();
 #else
     return true;
 #endif

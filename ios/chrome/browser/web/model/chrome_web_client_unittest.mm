@@ -9,6 +9,7 @@
 #import <memory>
 
 #import "base/command_line.h"
+#import "base/numerics/safe_conversions.h"
 #import "base/run_loop.h"
 #import "base/strings/string_split.h"
 #import "base/strings/sys_string_conversions.h"
@@ -26,7 +27,6 @@
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/ssl/model/captive_portal_tab_helper.h"
 #import "ios/chrome/browser/web/model/error_page_util.h"
-#import "ios/chrome/browser/web/model/features.h"
 #import "ios/components/security_interstitials/https_only_mode/https_only_mode_container.h"
 #import "ios/components/security_interstitials/https_only_mode/https_only_mode_error.h"
 #import "ios/components/security_interstitials/ios_blocking_page_tab_helper.h"
@@ -69,8 +69,8 @@ NSError* CreateTestError() {
       errorWithDomain:NSURLErrorDomain
                  code:NSURLErrorNetworkConnectionLost
              userInfo:@{
-               NSURLErrorFailingURLStringErrorKey :
-                   base::SysUTF8ToNSString(kTestUrl)
+               NSURLErrorFailingURLErrorKey :
+                   [NSURL URLWithString:base::SysUTF8ToNSString(kTestUrl)]
              }]);
 }
 }  // namespace
@@ -267,13 +267,13 @@ TEST_F(ChromeWebClientTest, PrepareErrorPageWithSSLInfo) {
   // make an actual network request.
   network::TestURLLoaderFactory test_loader_factory;
   test_loader_factory.AddResponse(
-      captive_portal::CaptivePortalDetector::kDefaultURL, "",
+      captive_portal::CaptivePortalDetector::GetDefaultUrl(), "",
       net::HTTP_NO_CONTENT);
   profile_->SetSharedURLLoaderFactory(
       base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
           &test_loader_factory));
 
-  CaptivePortalTabHelper::GetOrCreateForWebState(&web_state);
+  CaptivePortalTabHelper::CreateForWebState(&web_state);
   web_state.SetBrowserState(profile());
   web_client.PrepareErrorPage(&web_state, GURL(kTestUrl), error,
                               /*is_post=*/false,
@@ -312,9 +312,11 @@ TEST_F(ChromeWebClientTest, PrepareErrorPageForSafeBrowsingError) {
   SafeBrowsingUnsafeResourceContainer::FromWebState(&web_state)
       ->StoreMainFrameUnsafeResource(resource);
 
-  NSError* error = [NSError errorWithDomain:kSafeBrowsingErrorDomain
-                                       code:kUnsafeResourceErrorCode
-                                   userInfo:nil];
+  NSError* error =
+      [NSError errorWithDomain:kSafeBrowsingErrorDomain
+                          code:base::checked_cast<NSInteger>(
+                                   SafeBrowsingErrorCode::kUnsafeResource)
+                      userInfo:nil];
   __block bool callback_called = false;
   __block NSString* page = nil;
   base::OnceCallback<void(NSString*)> callback =
@@ -332,6 +334,102 @@ TEST_F(ChromeWebClientTest, PrepareErrorPageForSafeBrowsingError) {
 
   EXPECT_TRUE(callback_called);
   NSString* error_string = l10n_util::GetNSString(IDS_SAFEBROWSING_HEADING);
+  EXPECT_TRUE([page containsString:error_string]);
+}
+
+// Tests PrepareErrorPage for a safe browsing enterprise block error, which
+// results in a committed enterprise interstitial.
+TEST_F(ChromeWebClientTest,
+       PrepareErrorPageForSafeBrowsingEnterpriseBlockError) {
+  // Store an unsafe resource in `web_state`'s container.
+  web::FakeWebState web_state;
+  web_state.SetBrowserState(profile());
+  SafeBrowsingUrlAllowList::CreateForWebState(&web_state);
+  SafeBrowsingUnsafeResourceContainer::CreateForWebState(&web_state);
+  security_interstitials::IOSBlockingPageTabHelper::CreateForWebState(
+      &web_state);
+
+  security_interstitials::UnsafeResource resource;
+  resource.threat_type =
+      safe_browsing::SBThreatType::SB_THREAT_TYPE_MANAGED_POLICY_BLOCK;
+  resource.url = GURL("http://www.chromium.test");
+  resource.weak_web_state = web_state.GetWeakPtr();
+  // Added to ensure that `threat_source` isn't considered UNKNOWN in this case.
+  resource.threat_source = safe_browsing::ThreatSource::URL_REAL_TIME_CHECK;
+  SafeBrowsingUrlAllowList::FromWebState(&web_state)
+      ->AddPendingUnsafeNavigationDecision(resource.url, resource.threat_type);
+  SafeBrowsingUnsafeResourceContainer::FromWebState(&web_state)
+      ->StoreMainFrameUnsafeResource(resource);
+
+  NSError* error = [NSError
+      errorWithDomain:kSafeBrowsingErrorDomain
+                 code:(NSInteger)SafeBrowsingErrorCode::kEnterpriseBlock
+             userInfo:nil];
+  __block bool callback_called = false;
+  __block NSString* page = nil;
+  base::OnceCallback<void(NSString*)> callback =
+      base::BindOnce(^(NSString* error_html) {
+        callback_called = true;
+        page = error_html;
+      });
+
+  ChromeWebClient web_client;
+  web_client.PrepareErrorPage(&web_state, GURL(kTestUrl), error,
+                              /*is_post=*/false,
+                              /*is_off_the_record=*/false,
+                              /*info=*/std::optional<net::SSLInfo>(),
+                              /*navigation_id=*/0, std::move(callback));
+
+  EXPECT_TRUE(callback_called);
+  NSString* error_string = l10n_util::GetNSString(IDS_ENTERPRISE_BLOCK_HEADING);
+  EXPECT_TRUE([page containsString:error_string]);
+}
+
+// Tests PrepareErrorPage for a safe browsing enterprise warn error, which
+// results in a committed enterprise interstitial.
+TEST_F(ChromeWebClientTest,
+       PrepareErrorPageForSafeBrowsingEnterpriseWarnError) {
+  // Store an unsafe resource in `web_state`'s container.
+  web::FakeWebState web_state;
+  web_state.SetBrowserState(profile());
+  SafeBrowsingUrlAllowList::CreateForWebState(&web_state);
+  SafeBrowsingUnsafeResourceContainer::CreateForWebState(&web_state);
+  security_interstitials::IOSBlockingPageTabHelper::CreateForWebState(
+      &web_state);
+
+  security_interstitials::UnsafeResource resource;
+  resource.threat_type =
+      safe_browsing::SBThreatType::SB_THREAT_TYPE_MANAGED_POLICY_WARN;
+  resource.url = GURL("http://www.chromium.test");
+  resource.weak_web_state = web_state.GetWeakPtr();
+  // Added to ensure that `threat_source` isn't considered UNKNOWN in this case.
+  resource.threat_source = safe_browsing::ThreatSource::URL_REAL_TIME_CHECK;
+  SafeBrowsingUrlAllowList::FromWebState(&web_state)
+      ->AddPendingUnsafeNavigationDecision(resource.url, resource.threat_type);
+  SafeBrowsingUnsafeResourceContainer::FromWebState(&web_state)
+      ->StoreMainFrameUnsafeResource(resource);
+
+  NSError* error =
+      [NSError errorWithDomain:kSafeBrowsingErrorDomain
+                          code:(NSInteger)SafeBrowsingErrorCode::kEnterpriseWarn
+                      userInfo:nil];
+  __block bool callback_called = false;
+  __block NSString* page = nil;
+  base::OnceCallback<void(NSString*)> callback =
+      base::BindOnce(^(NSString* error_html) {
+        callback_called = true;
+        page = error_html;
+      });
+
+  ChromeWebClient web_client;
+  web_client.PrepareErrorPage(&web_state, GURL(kTestUrl), error,
+                              /*is_post=*/false,
+                              /*is_off_the_record=*/false,
+                              /*info=*/std::optional<net::SSLInfo>(),
+                              /*navigation_id=*/0, std::move(callback));
+
+  EXPECT_TRUE(callback_called);
+  NSString* error_string = l10n_util::GetNSString(IDS_ENTERPRISE_WARN_HEADING);
   EXPECT_TRUE([page containsString:error_string]);
 }
 

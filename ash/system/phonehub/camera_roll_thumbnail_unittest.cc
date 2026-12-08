@@ -78,6 +78,7 @@ class CameraRollThumbnailTest : public views::ViewsTestBase {
     fake_camera_roll_manager_.reset();
     fake_user_action_recorder_.reset();
     generator_.reset();
+    widget_ = nullptr;
     views::ViewsTestBase::TearDown();
   }
 
@@ -134,7 +135,6 @@ class CameraRollThumbnailTest : public views::ViewsTestBase {
         kExpectedCameraRollThumbnailBorderSize.height(), false);
 
     if (is_video) {
-      auto* provider = AshColorProvider::Get();
       cc::PaintFlags flags;
       flags.setAntiAlias(true);
       flags.setStyle(cc::PaintFlags::kFill_Style);
@@ -146,8 +146,8 @@ class CameraRollThumbnailTest : public views::ViewsTestBase {
           CreateVectorIcon(
               kPhoneHubCameraRollItemVideoIcon,
               kExpectedCameraRollThumbnailVideoIconSize,
-              provider->GetContentLayerColor(
-                  AshColorProvider::ContentLayerType::kIconColorPrimary)),
+              camera_roll_thumbnail()->GetColorProvider()->GetColor(
+                  cros_tokens::kIconColorPrimary)),
           kExpectedCameraRollThumbnailVideoIconOrigin.x(),
           kExpectedCameraRollThumbnailVideoIconOrigin.y());
     }
@@ -181,7 +181,7 @@ class CameraRollThumbnailTest : public views::ViewsTestBase {
 
   // This is required in order for the context to find color provider
   AshColorProvider color_provider_;
-  raw_ptr<views::Widget, DanglingUntriaged> widget_ = nullptr;
+  raw_ptr<views::Widget> widget_ = nullptr;
   std::unique_ptr<CameraRollThumbnail> camera_roll_thumbnail_;
   std::unique_ptr<phonehub::FakeUserActionRecorder> fake_user_action_recorder_;
   std::unique_ptr<phonehub::FakeCameraRollManager> fake_camera_roll_manager_;

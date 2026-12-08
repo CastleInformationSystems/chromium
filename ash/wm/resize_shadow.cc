@@ -90,10 +90,9 @@ const gfx::Insets CalculateOutsets(int hit, int thickness) {
 const gfx::ImageSkia& MakeShadowImageOnce(
     const ash::ResizeShadow::InitParams& params,
     const ui::ColorProvider* color_provider) {
-  // Resolve the color with color type.
-  const SkColor color = params.color.GetSkColor()
-                            ? *params.color.GetSkColor()
-                            : params.color.ConvertToSkColor(color_provider);
+  // Resolve the color with color type. Note that color_provider will be NULL
+  // when `params.color` is semantic.
+  const SkColor color = params.color.ResolveToSkColor(color_provider);
 
   // Generate the shadow features key.
   const ShadowFeaturesKey features_key{ShadowImageSize(params),
@@ -149,7 +148,7 @@ ResizeShadow::ResizeShadow(aura::Window* window,
 
   // If use static color, create the shadow image. Otherwise, observe the color
   // provider source to update the shadow color.
-  if (params_.color.GetSkColor()) {
+  if (params_.color.IsPhysical()) {
     UpdateShadowLayer();
   } else {
     Observe(RootWindowController::ForWindow(window)->color_provider_source());
@@ -173,13 +172,13 @@ ResizeShadow::~ResizeShadow() = default;
 void ResizeShadow::OnColorProviderChanged() {
   // This function will also be called when the color provider source is
   // destroyed. We should guarantee the color provider exists.
-  if (params_.color.GetColorId() && GetColorProviderSource()) {
+  if (params_.color.IsLogical() && GetColorProviderSource()) {
     UpdateShadowLayer();
   }
 }
 
 void ResizeShadow::OnWindowParentToRootWindow() {
-  if (params_.color.GetColorId()) {
+  if (params_.color.IsLogical()) {
     Observe(RootWindowController::ForWindow(window_)->color_provider_source());
   }
 }

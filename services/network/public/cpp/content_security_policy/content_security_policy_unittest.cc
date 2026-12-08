@@ -4,8 +4,10 @@
 
 #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
 
-#include "base/containers/contains.h"
+#include <algorithm>
+
 #include "base/memory/raw_ref.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "net/http/http_response_headers.h"
@@ -14,6 +16,7 @@
 #include "services/network/public/cpp/web_sandbox_flags.h"
 #include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "services/network/public/mojom/integrity_algorithm.mojom.h"
+#include "services/network/public/mojom/integrity_metadata.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
@@ -105,7 +108,7 @@ class CSPContextTest : public CSPContext {
   }
 
   bool SchemeShouldBypassCSP(std::string_view scheme) override {
-    return base::Contains(scheme_to_bypass_, scheme);
+    return std::ranges::contains(scheme_to_bypass_, scheme);
   }
 
  private:
@@ -774,62 +777,6 @@ TEST(ContentSecurityPolicy, ParseRequireTrustedTypesFor) {
   }
 }
 
-TEST(ContentSecurityPolicy, ParseRequireSRIFor) {
-  base::test::ScopedFeatureList features_list{features::kCSPRequireSRIFor};
-  const struct {
-    std::string input;
-    size_t errors;
-    network::mojom::CSPRequireSRIFor expected;
-  } kTestCases[]{
-      {
-          "",
-          1u,
-          network::mojom::CSPRequireSRIFor::None,
-      },
-      {
-          "'script'",
-          0u,
-          network::mojom::CSPRequireSRIFor::Script,
-      },
-      {
-          "'wasm' 'script'",
-          1u,
-          network::mojom::CSPRequireSRIFor::Script,
-      },
-      {
-          "'script' 'wasm' 'script'",
-          1u,
-          network::mojom::CSPRequireSRIFor::Script,
-      },
-      {
-          "'wasm'",
-          2u,
-          network::mojom::CSPRequireSRIFor::None,
-      },
-      {
-          "'style'",
-          2u,
-          network::mojom::CSPRequireSRIFor::None,
-      },
-      {
-          "script",
-          2u,
-          network::mojom::CSPRequireSRIFor::None,
-      },
-  };
-
-  for (const auto& test_case : kTestCases) {
-    std::vector<mojom::ContentSecurityPolicyPtr> policies =
-        ParseCSP(base::StringPrintf("require-sri-for %s", test_case.input));
-    EXPECT_EQ(
-        policies[0]->raw_directives[mojom::CSPDirectiveName::RequireSRIFor],
-        test_case.input);
-    EXPECT_EQ(policies[0]->directives.size(), 0u);
-    EXPECT_EQ(policies[0]->parsing_errors.size(), test_case.errors);
-    EXPECT_EQ(policies[0]->require_sri_for, test_case.expected);
-  }
-}
-
 TEST(ContentSecurityPolicy, ParseTrustedTypes) {
   {
     std::vector<mojom::ContentSecurityPolicyPtr> policies =
@@ -1104,7 +1051,8 @@ TEST(ContentSecurityPolicy, NoDirective) {
 
   EXPECT_TRUE(CheckContentSecurityPolicy(
       EmptyCSP(), CSPDirectiveName::FormAction, GURL("http://www.example.com"),
-      GURL(), false, &context, SourceLocation(), true));
+      GURL(), false, &context, SourceLocation(),
+      /*is_opaque_fenced_frame=*/false));
   ASSERT_EQ(0u, context.violations().size());
 }
 
@@ -1115,13 +1063,14 @@ TEST(ContentSecurityPolicy, ReportViolation) {
 
   EXPECT_FALSE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FormAction, GURL("http://www.not-example.com"),
-      GURL("http://www.example.com"), false, &context, SourceLocation(), true));
+      GURL("http://www.example.com"), false, &context, SourceLocation(),
+      /*is_opaque_fenced_frame=*/false));
 
   ASSERT_EQ(1u, context.violations().size());
   const char console_message[] =
-      "Refused to send form data to 'http://www.example.com/' because it "
-      "violates the following Content Security Policy directive: \"form-action "
-      "www.example.com\".\n";
+      "Sending form data to 'http://www.example.com/' violates the following "
+      "Content Security Policy directive: \"form-action www.example.com\". The "
+      "request has been blocked.\n";
   EXPECT_EQ(console_message, context.violations()[0]->console_message);
 }
 
@@ -1138,55 +1087,49 @@ TEST(ContentSecurityPolicy, DirectiveFallback) {
     CSPContextTest context;
     auto policy = EmptyCSP();
     policy->directives[CSPDirectiveName::DefaultSrc] = allow_host("a.com");
-    EXPECT_FALSE(CheckContentSecurityPolicy(policy, CSPDirectiveName::FrameSrc,
-                                            GURL("http://b.com"), GURL(), false,
-                                            &context, SourceLocation(), false));
+    EXPECT_FALSE(CheckContentSecurityPolicy(
+        policy, CSPDirectiveName::FrameSrc, GURL("http://b.com"), GURL(), false,
+        &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
     ASSERT_EQ(1u, context.violations().size());
-    const char console_message[] =
-        "Refused to frame 'http://b.com/' because it violates "
-        "the following Content Security Policy directive: \"default-src "
-        "http://a.com\". Note that 'frame-src' was not explicitly "
-        "set, so 'default-src' is used as a fallback.\n";
-    EXPECT_EQ(console_message, context.violations()[0]->console_message);
-    EXPECT_TRUE(CheckContentSecurityPolicy(policy, CSPDirectiveName::FrameSrc,
-                                           GURL("http://a.com"), GURL(), false,
-                                           &context, SourceLocation(), false));
+    EXPECT_THAT(
+        context.violations()[0]->console_message,
+        testing::HasSubstr("Note that 'frame-src' was not explicitly set, so "
+                           "'default-src' is used as a fallback."));
+    EXPECT_TRUE(CheckContentSecurityPolicy(
+        policy, CSPDirectiveName::FrameSrc, GURL("http://a.com"), GURL(), false,
+        &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
   }
   {
     CSPContextTest context;
     auto policy = EmptyCSP();
     policy->directives[CSPDirectiveName::ChildSrc] = allow_host("a.com");
-    EXPECT_FALSE(CheckContentSecurityPolicy(policy, CSPDirectiveName::FrameSrc,
-                                            GURL("http://b.com"), GURL(), false,
-                                            &context, SourceLocation(), false));
+    EXPECT_FALSE(CheckContentSecurityPolicy(
+        policy, CSPDirectiveName::FrameSrc, GURL("http://b.com"), GURL(), false,
+        &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
     ASSERT_EQ(1u, context.violations().size());
-    const char console_message[] =
-        "Refused to frame 'http://b.com/' because it violates "
-        "the following Content Security Policy directive: \"child-src "
-        "http://a.com\". Note that 'frame-src' was not explicitly "
-        "set, so 'child-src' is used as a fallback.\n";
-    EXPECT_EQ(console_message, context.violations()[0]->console_message);
-    EXPECT_TRUE(CheckContentSecurityPolicy(policy, CSPDirectiveName::FrameSrc,
-                                           GURL("http://a.com"), GURL(), false,
-                                           &context, SourceLocation(), false));
+    EXPECT_THAT(
+        context.violations()[0]->console_message,
+        testing::HasSubstr("Note that 'frame-src' was not explicitly set, so "
+                           "'child-src' is used as a fallback."));
+    EXPECT_TRUE(CheckContentSecurityPolicy(
+        policy, CSPDirectiveName::FrameSrc, GURL("http://a.com"), GURL(), false,
+        &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
   }
   {
     CSPContextTest context;
     auto policy = EmptyCSP();
     policy->directives[CSPDirectiveName::FrameSrc] = allow_host("a.com");
     policy->directives[CSPDirectiveName::ChildSrc] = allow_host("b.com");
-    EXPECT_TRUE(CheckContentSecurityPolicy(policy, CSPDirectiveName::FrameSrc,
-                                           GURL("http://a.com"), GURL(), false,
-                                           &context, SourceLocation(), false));
-    EXPECT_FALSE(CheckContentSecurityPolicy(policy, CSPDirectiveName::FrameSrc,
-                                            GURL("http://b.com"), GURL(), false,
-                                            &context, SourceLocation(), false));
+    EXPECT_TRUE(CheckContentSecurityPolicy(
+        policy, CSPDirectiveName::FrameSrc, GURL("http://a.com"), GURL(), false,
+        &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
+    EXPECT_FALSE(CheckContentSecurityPolicy(
+        policy, CSPDirectiveName::FrameSrc, GURL("http://b.com"), GURL(), false,
+        &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
     ASSERT_EQ(1u, context.violations().size());
-    const char console_message[] =
-        "Refused to frame 'http://b.com/' because it violates "
-        "the following Content Security Policy directive: \"frame-src "
-        "http://a.com\".\n";
-    EXPECT_EQ(console_message, context.violations()[0]->console_message);
+    EXPECT_THAT(context.violations()[0]->console_message,
+                Not(testing::HasSubstr(
+                    "Note that 'frame-src' was not explicitly set")));
   }
 }
 
@@ -1196,20 +1139,22 @@ TEST(ContentSecurityPolicy, RequestsAllowedWhenBypassingCSP) {
 
   EXPECT_TRUE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc, GURL("https://example.com/"), GURL(),
-      false, &context, SourceLocation(), false));
+      false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
   EXPECT_FALSE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc, GURL("https://not-example.com/"),
-      GURL(), false, &context, SourceLocation(), false));
+      GURL(), false, &context, SourceLocation(),
+      /*is_opaque_fenced_frame=*/false));
 
   // Register 'https' as bypassing CSP, which should now bypass it entirely.
   context.AddSchemeToBypassCSP("https");
 
   EXPECT_TRUE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc, GURL("https://example.com/"), GURL(),
-      false, &context, SourceLocation(), false));
+      false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
   EXPECT_TRUE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc, GURL("https://not-example.com/"),
-      GURL(), false, &context, SourceLocation(), false));
+      GURL(), false, &context, SourceLocation(),
+      /*is_opaque_fenced_frame=*/false));
 }
 
 TEST(ContentSecurityPolicy, FilesystemAllowedWhenBypassingCSP) {
@@ -1219,11 +1164,11 @@ TEST(ContentSecurityPolicy, FilesystemAllowedWhenBypassingCSP) {
   EXPECT_FALSE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc,
       GURL("filesystem:https://example.com/file.txt"), GURL(), false, &context,
-      SourceLocation(), false));
+      SourceLocation(), /*is_opaque_fenced_frame=*/false));
   EXPECT_FALSE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc,
       GURL("filesystem:https://not-example.com/file.txt"), GURL(), false,
-      &context, SourceLocation(), false));
+      &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
 
   // Register 'https' as bypassing CSP, which should now bypass it entirely.
   context.AddSchemeToBypassCSP("https");
@@ -1231,11 +1176,11 @@ TEST(ContentSecurityPolicy, FilesystemAllowedWhenBypassingCSP) {
   EXPECT_TRUE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc,
       GURL("filesystem:https://example.com/file.txt"), GURL(), false, &context,
-      SourceLocation(), false));
+      SourceLocation(), /*is_opaque_fenced_frame=*/false));
   EXPECT_TRUE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc,
       GURL("filesystem:https://not-example.com/file.txt"), GURL(), false,
-      &context, SourceLocation(), false));
+      &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
 }
 
 TEST(ContentSecurityPolicy, BlobAllowedWhenBypassingCSP) {
@@ -1244,20 +1189,24 @@ TEST(ContentSecurityPolicy, BlobAllowedWhenBypassingCSP) {
 
   EXPECT_FALSE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc, GURL("blob:https://example.com/"),
-      GURL(), false, &context, SourceLocation(), false));
+      GURL(), false, &context, SourceLocation(),
+      /*is_opaque_fenced_frame=*/false));
   EXPECT_FALSE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc, GURL("blob:https://not-example.com/"),
-      GURL(), false, &context, SourceLocation(), false));
+      GURL(), false, &context, SourceLocation(),
+      /*is_opaque_fenced_frame=*/false));
 
   // Register 'https' as bypassing CSP, which should now bypass it entirely.
   context.AddSchemeToBypassCSP("https");
 
   EXPECT_TRUE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc, GURL("blob:https://example.com/"),
-      GURL(), false, &context, SourceLocation(), false));
+      GURL(), false, &context, SourceLocation(),
+      /*is_opaque_fenced_frame=*/false));
   EXPECT_TRUE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FrameSrc, GURL("blob:https://not-example.com/"),
-      GURL(), false, &context, SourceLocation(), false));
+      GURL(), false, &context, SourceLocation(),
+      /*is_opaque_fenced_frame=*/false));
 }
 
 TEST(ContentSecurityPolicy, ParseSandbox) {
@@ -1276,13 +1225,72 @@ TEST(ContentSecurityPolicy, ParseSandbox) {
                 ~mojom::WebSandboxFlags::kAutomaticFeatures);
 }
 
+TEST(ContentSecurityPolicy,
+     ParseSerializedSourceList_ScriptSrcWithScriptSrcV2Disabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(network::features::kCSPScriptSrcV2);
+  scoped_refptr<net::HttpResponseHeaders> headers(
+      new net::HttpResponseHeaders("HTTP/1.1 200 OK"));
+
+  std::string directive_value =
+      "'sha256-YWJj' 'nonce-cde' 'sha256-QUJD' 'url-sha256-Y2Q='";
+  headers->SetHeader("Content-Security-Policy",
+                     "script-src " + directive_value);
+  std::vector<mojom::ContentSecurityPolicyPtr> policies;
+  AddContentSecurityPolicyFromHeaders(*headers, GURL("https://example.com/"),
+                                      &policies);
+  auto expected_csp = mojom::CSPSourceList::New();
+  expected_csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                    std::vector<uint8_t>{'a', 'b', 'c'});
+  expected_csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                    std::vector<uint8_t>{'A', 'B', 'C'});
+  expected_csp->url_hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                        std::vector<uint8_t>{'c', 'd'});
+  expected_csp->nonces.push_back("cde");
+
+  EXPECT_TRUE(expected_csp.Equals(
+      policies[0]->directives[mojom::CSPDirectiveName::ScriptSrc]));
+  EXPECT_EQ(
+      policies[0]->raw_directives[mojom::CSPDirectiveName::ScriptSrc],
+      std::string(base::TrimString(directive_value, " ", base::TRIM_ALL)));
+
+  // Both feature flags are disabled, so the url-hash is just an unknown
+  // that will be silently ignored.
+  EXPECT_TRUE(policies[0]->parsing_errors.empty());
+}
+
+TEST(ContentSecurityPolicy,
+     ParseSerializedSourceList_ScriptSrcV2WithScriptSrcV2Disabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(network::features::kCSPScriptSrcV2);
+  scoped_refptr<net::HttpResponseHeaders> headers(
+      new net::HttpResponseHeaders("HTTP/1.1 200 OK"));
+
+  std::string directive_value =
+      "'sha256-YWJj' 'nonce-cde' 'sha256-QUJD' 'url-sha256-Y2Q='";
+  headers->SetHeader("Content-Security-Policy",
+                     "script-src-v2 " + directive_value);
+  std::vector<mojom::ContentSecurityPolicyPtr> policies;
+  AddContentSecurityPolicyFromHeaders(*headers, GURL("https://example.com/"),
+                                      &policies);
+  EXPECT_EQ(0u, policies[0]->directives.size());
+  EXPECT_EQ(0u, policies[0]->raw_directives.size());
+  EXPECT_EQ("Unrecognized Content-Security-Policy directive 'script-src-v2'.",
+            policies[0]->parsing_errors[0]);
+}
+
 TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(network::features::kCSPScriptSrcV2);
+
   struct TestCase {
+    mojom::CSPDirectiveName directive_name;
     std::string directive_value;
     base::OnceCallback<mojom::CSPSourceListPtr()> expected;
     std::string expected_error;
   } cases[] = {
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'nonce-a' 'nonce-a=' 'nonce-a==' 'nonce-a===' 'nonce-==' 'nonce-' "
           "'nonce 'nonce-cde' 'nonce-cde=' 'nonce-cde==' 'nonce-cde==='",
           base::BindOnce([] {
@@ -1295,29 +1303,132 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
             csp->nonces.push_back("cde==");
             return csp;
           }),
-          "",
+          "The source list for the Content Security Policy directive "
+          "'script-src' contains an invalid source: ''nonce-a===''. It will be "
+          "ignored.",
       },
       {
+          // Invalid hash:
+          mojom::CSPDirectiveName::ScriptSrc,
+          "'sha256-'",
+          base::BindOnce([] { return mojom::CSPSourceList::New(); }),
+          "The source list for the Content Security Policy directive "
+          "'script-src' contains an invalid source: ''sha256-''. It will be "
+          "ignored.",
+      },
+      {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'sha256-YWJj' 'nonce-cde' 'sha256-QUJD'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
-            csp->hashes.push_back(
-                mojom::CSPHashSource::New(mojom::IntegrityAlgorithm::kSha256,
-                                          std::vector<uint8_t>{'a', 'b', 'c'}));
-            csp->hashes.push_back(
-                mojom::CSPHashSource::New(mojom::IntegrityAlgorithm::kSha256,
-                                          std::vector<uint8_t>{'A', 'B', 'C'}));
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'a', 'b', 'c'});
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'A', 'B', 'C'});
             csp->nonces.push_back("cde");
             return csp;
           }),
           "",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
+          "'sha256-YWJj' 'nonce-cde' 'sha256-QUJD' 'url-sha256-Y2Q='",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'a', 'b', 'c'});
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'A', 'B', 'C'});
+            csp->nonces.push_back("cde");
+            csp->url_hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                         std::vector<uint8_t>{'c', 'd'});
+            return csp;
+          }),
+          "",
+      },
+      {
+          mojom::CSPDirectiveName::ScriptSrc,
+          "'sha256-YWJj' 'nonce-cde' 'sha256-QUJD' 'eval-sha256-Y2Q='",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'a', 'b', 'c'});
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'A', 'B', 'C'});
+            csp->nonces.push_back("cde");
+            csp->eval_hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                          std::vector<uint8_t>{'c', 'd'});
+            return csp;
+          }),
+          "",
+      },
+      {
+          // TODO(crbug.com/392657736): Remove if script-src-v2 isn't
+          // implemented.
+          mojom::CSPDirectiveName::ScriptSrcV2,
+          "'sha256-YWJj' 'nonce-cde' 'sha256-QUJD' 'url-sha256-Y2Q='",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'a', 'b', 'c'});
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'A', 'B', 'C'});
+            csp->nonces.push_back("cde");
+
+            csp->url_hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                         std::vector<uint8_t>{'c', 'd'});
+            return csp;
+          }),
+          "",
+      },
+      {
+          // TODO(crbug.com/392657736): Remove if script-src-v2 isn't
+          // implemented.
+          mojom::CSPDirectiveName::ScriptSrcV2,
+          "'sha256-YWJj' 'nonce-cde' 'sha256-QUJD' 'eval-sha256-Y2Q='",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'a', 'b', 'c'});
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'A', 'B', 'C'});
+            csp->nonces.push_back("cde");
+
+            csp->eval_hashes.push_back(
+                network::IntegrityMetadata(mojom::IntegrityAlgorithm::kSha256,
+                                           std::vector<uint8_t>{'c', 'd'}));
+            return csp;
+          }),
+          "",
+      },
+      {
+          mojom::CSPDirectiveName::ScriptSrcV2,
+          "'sha256-YWJj' 'nonce-cde' 'sha256-QUJD' 'url-sha256-Y2Q=' "
+          "https://a.com/",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'a', 'b', 'c'});
+            csp->hashes.emplace_back(mojom::IntegrityAlgorithm::kSha256,
+                                     std::vector<uint8_t>{'A', 'B', 'C'});
+            csp->nonces.push_back("cde");
+
+            csp->url_hashes.push_back(
+                network::IntegrityMetadata(mojom::IntegrityAlgorithm::kSha256,
+                                           std::vector<uint8_t>{'c', 'd'}));
+            return csp;
+          }),
+          "The Content-Security-Policy directive 'script-src-v2' doesn't "
+          "permit source expression https://a.com/. It will be ignored.",
+      },
+      {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'none' ",
           base::BindOnce([] { return mojom::CSPSourceList::New(); }),
           "",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'none' 'self'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1330,6 +1441,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "otherwise it is ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'self' 'none'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1342,6 +1454,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "otherwise it is ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'none' 'report-sample'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1351,6 +1464,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'none' 'self' 'report-sample'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1364,33 +1478,46 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "otherwise it is ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'none' 'report-sha256'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
             csp->report_hash_algorithm = mojom::IntegrityAlgorithm::kSha256;
             return csp;
           }),
-          "",
+          "The Content-Security-Policy directive 'script-src' contains the "
+          "keyword 'none' alongside with other source expressions. The keyword "
+          "'none' must be the only source expression in the directive value, "
+          "otherwise it is ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'none' 'report-sha384'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
             csp->report_hash_algorithm = mojom::IntegrityAlgorithm::kSha384;
             return csp;
           }),
-          "",
+          "The Content-Security-Policy directive 'script-src' contains the "
+          "keyword 'none' alongside with other source expressions. The keyword "
+          "'none' must be the only source expression in the directive value, "
+          "otherwise it is ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'none' 'report-sha512'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
             csp->report_hash_algorithm = mojom::IntegrityAlgorithm::kSha512;
             return csp;
           }),
-          "",
+          "The Content-Security-Policy directive 'script-src' contains the "
+          "keyword 'none' alongside with other source expressions. The keyword "
+          "'none' must be the only source expression in the directive value, "
+          "otherwise it is ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'self'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1399,6 +1526,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           }),
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'wrong' *",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1410,6 +1538,19 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrcV2,
+          "'wrong' *",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->allow_star = true;
+            return csp;
+          }),
+          "The source list for the Content Security Policy directive "
+          "'script-src-v2' contains an invalid source: ''wrong''. It will be "
+          "ignored.",
+      },
+      {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'wrong' 'unsafe-inline'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1421,6 +1562,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'wrong' 'unsafe-eval'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1432,6 +1574,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'wrong' 'wasm-eval'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1443,6 +1586,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'wrong' 'wasm-unsafe-eval'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1454,6 +1598,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'wrong' 'strict-dynamic'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1465,6 +1610,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'wrong' 'unsafe-hashes'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1476,6 +1622,7 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "ignored.",
       },
       {
+          mojom::CSPDirectiveName::ScriptSrc,
           "'wrong' 'report-sample'",
           base::BindOnce([] {
             auto csp = mojom::CSPSourceList::New();
@@ -1486,29 +1633,66 @@ TEST(ContentSecurityPolicy, ParseSerializedSourceList) {
           "'script-src' contains an invalid source: ''wrong''. It will be "
           "ignored.",
       },
+      {
+          mojom::CSPDirectiveName::ScriptSrc,
+          "'wrong' 'strict-dynamic-url'",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->allow_dynamic_url = true;
+            return csp;
+          }),
+          "The source list for the Content Security Policy directive "
+          "'script-src' contains an invalid source: ''wrong''. It will be "
+          "ignored.",
+      },
+      {
+          mojom::CSPDirectiveName::ScriptSrc,
+          "'trusted-types-eval'",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->allow_trusted_types_eval = true;
+            return csp;
+          }),
+          "",
+      },
+      {
+          mojom::CSPDirectiveName::ScriptSrc,
+          "'wrong' 'trusted-types-eval'",
+          base::BindOnce([] {
+            auto csp = mojom::CSPSourceList::New();
+            csp->allow_trusted_types_eval = true;
+            return csp;
+          }),
+          "The source list for the Content Security Policy directive "
+          "'script-src' contains an invalid source: ''wrong''. It will be "
+          "ignored.",
+      },
   };
 
   for (auto& test : cases) {
-    SCOPED_TRACE(test.directive_value);
+    SCOPED_TRACE(ToString(test.directive_name) + " " + test.directive_value);
     scoped_refptr<net::HttpResponseHeaders> headers(
         new net::HttpResponseHeaders("HTTP/1.1 200 OK"));
-    headers->SetHeader("Content-Security-Policy",
-                       "script-src " + test.directive_value);
+    headers->SetHeader(
+        "Content-Security-Policy",
+        ToString(test.directive_name) + "  " + test.directive_value);
     std::vector<mojom::ContentSecurityPolicyPtr> policies;
     AddContentSecurityPolicyFromHeaders(*headers, GURL("https://example.com/"),
                                         &policies);
-    EXPECT_TRUE(
-        std::move(test.expected)
-            .Run()
-            .Equals(
-                policies[0]->directives[mojom::CSPDirectiveName::ScriptSrc]));
+    EXPECT_TRUE(std::move(test.expected)
+                    .Run()
+                    .Equals(policies[0]->directives[test.directive_name]));
 
-    EXPECT_EQ(policies[0]->raw_directives[mojom::CSPDirectiveName::ScriptSrc],
+    EXPECT_EQ(policies[0]->raw_directives[test.directive_name],
               std::string(
                   base::TrimString(test.directive_value, " ", base::TRIM_ALL)));
 
-    if (!test.expected_error.empty())
+    if (test.expected_error.empty()) {
+      EXPECT_TRUE(policies[0]->parsing_errors.empty());
+    } else {
+      ASSERT_FALSE(policies[0]->parsing_errors.empty());
       EXPECT_EQ(test.expected_error, policies[0]->parsing_errors[0]);
+    }
   }
 }
 
@@ -1554,13 +1738,13 @@ TEST(ContentSecurityPolicy, ParseHash) {
     std::vector<mojom::ContentSecurityPolicyPtr> policies;
     AddContentSecurityPolicyFromHeaders(*headers, GURL("https://example.com/"),
                                         &policies);
-    const std::vector<mojom::CSPHashSourcePtr>& hashes =
+    const std::vector<network::IntegrityMetadata>& hashes =
         policies[0]->directives[mojom::CSPDirectiveName::ScriptSrc]->hashes;
     if (!test.expected_hash.empty()) {
       EXPECT_EQ(1u, hashes.size()) << test.hash << " should parse to one hash";
-      EXPECT_EQ(test.expected_algorithm, hashes[0]->algorithm)
+      EXPECT_EQ(test.expected_algorithm, hashes[0].algorithm)
           << test.hash << " should have algorithm " << test.expected_algorithm;
-      EXPECT_EQ(test.expected_hash, hashes[0]->value)
+      EXPECT_EQ(test.expected_hash, hashes[0].value)
           << test.hash << " has not been base64decoded correctly";
     } else {
       EXPECT_TRUE(hashes.empty()) << test.hash << " should be an invalid hash";
@@ -2109,9 +2293,10 @@ TEST(ContentSecurityPolicy, AllowsBlanketEnforcementOfRequiredCSP) {
     EXPECT_EQ(test.expected_result, actual);
     if (test.expected_self_origin) {
       GURL expected_self_origin(test.expected_self_origin);
-      EXPECT_EQ(expected_self_origin.scheme(),
+      EXPECT_EQ(expected_self_origin.GetScheme(),
                 required_csp->self_origin->scheme);
-      EXPECT_EQ(expected_self_origin.host(), required_csp->self_origin->host);
+      EXPECT_EQ(expected_self_origin.GetHost(),
+                required_csp->self_origin->host);
       EXPECT_EQ(expected_self_origin.EffectiveIntPort(),
                 required_csp->self_origin->port);
     }
@@ -2133,17 +2318,15 @@ TEST(ContentSecurityPolicy, FencedFrameSrcFallback) {
     policy->directives[CSPDirectiveName::DefaultSrc] = allow_host("a.com");
     EXPECT_FALSE(CheckContentSecurityPolicy(
         policy, CSPDirectiveName::FencedFrameSrc, GURL("http://b.com"), GURL(),
-        false, &context, SourceLocation(), false));
+        false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
     ASSERT_EQ(1u, context.violations().size());
-    const char kConsoleMessage[] =
-        "Refused to frame 'http://b.com/' as a fenced frame because it "
-        "violates the following Content Security Policy directive: "
-        "\"default-src http://a.com\". Note that 'fenced-frame-src' was not "
-        "explicitly set, so 'default-src' is used as a fallback.\n";
-    EXPECT_EQ(kConsoleMessage, context.violations()[0]->console_message);
+    EXPECT_THAT(
+        context.violations()[0]->console_message,
+        testing::HasSubstr("Note that 'fenced-frame-src' was not explicitly "
+                           "set, so 'default-src' is used as a fallback."));
     EXPECT_TRUE(CheckContentSecurityPolicy(
         policy, CSPDirectiveName::FencedFrameSrc, GURL("http://a.com"), GURL(),
-        false, &context, SourceLocation(), false));
+        false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
   }
   {
     CSPContextTest context;
@@ -2151,17 +2334,15 @@ TEST(ContentSecurityPolicy, FencedFrameSrcFallback) {
     policy->directives[CSPDirectiveName::ChildSrc] = allow_host("a.com");
     EXPECT_FALSE(CheckContentSecurityPolicy(
         policy, CSPDirectiveName::FencedFrameSrc, GURL("http://b.com"), GURL(),
-        false, &context, SourceLocation(), false));
+        false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
     ASSERT_EQ(1u, context.violations().size());
-    const char kConsoleMessage[] =
-        "Refused to frame 'http://b.com/' as a fenced frame because it "
-        "violates the following Content Security Policy directive: "
-        "\"child-src http://a.com\". Note that 'fenced-frame-src' was not "
-        "explicitly set, so 'child-src' is used as a fallback.\n";
-    EXPECT_EQ(kConsoleMessage, context.violations()[0]->console_message);
+    EXPECT_THAT(
+        context.violations()[0]->console_message,
+        testing::HasSubstr("Note that 'fenced-frame-src' was not explicitly "
+                           "set, so 'child-src' is used as a fallback."));
     EXPECT_TRUE(CheckContentSecurityPolicy(
         policy, CSPDirectiveName::FencedFrameSrc, GURL("http://a.com"), GURL(),
-        false, &context, SourceLocation(), false));
+        false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
   }
   {
     CSPContextTest context;
@@ -2170,17 +2351,15 @@ TEST(ContentSecurityPolicy, FencedFrameSrcFallback) {
 
     EXPECT_FALSE(CheckContentSecurityPolicy(
         policy, CSPDirectiveName::FencedFrameSrc, GURL("http://b.com"), GURL(),
-        false, &context, SourceLocation(), false));
+        false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
     ASSERT_EQ(1u, context.violations().size());
-    const char kConsoleMessage[] =
-        "Refused to frame 'http://b.com/' as a fenced frame because it "
-        "violates the following Content Security Policy directive: "
-        "\"frame-src http://a.com\". Note that 'fenced-frame-src' was not "
-        "explicitly set, so 'frame-src' is used as a fallback.\n";
-    EXPECT_EQ(kConsoleMessage, context.violations()[0]->console_message);
+    EXPECT_THAT(
+        context.violations()[0]->console_message,
+        testing::HasSubstr("Note that 'fenced-frame-src' was not explicitly "
+                           "set, so 'frame-src' is used as a fallback."));
     EXPECT_TRUE(CheckContentSecurityPolicy(
         policy, CSPDirectiveName::FencedFrameSrc, GURL("http://a.com"), GURL(),
-        false, &context, SourceLocation(), false));
+        false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
   }
   {
     CSPContextTest context;
@@ -2189,16 +2368,15 @@ TEST(ContentSecurityPolicy, FencedFrameSrcFallback) {
     policy->directives[CSPDirectiveName::FrameSrc] = allow_host("b.com");
     EXPECT_TRUE(CheckContentSecurityPolicy(
         policy, CSPDirectiveName::FencedFrameSrc, GURL("http://a.com"), GURL(),
-        false, &context, SourceLocation(), false));
+        false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
     EXPECT_FALSE(CheckContentSecurityPolicy(
         policy, CSPDirectiveName::FencedFrameSrc, GURL("http://b.com"), GURL(),
-        false, &context, SourceLocation(), false));
+        false, &context, SourceLocation(), /*is_opaque_fenced_frame=*/false));
     ASSERT_EQ(1u, context.violations().size());
-    const char kConsoleMessage[] =
-        "Refused to frame 'http://b.com/' as a fenced frame because it "
-        "violates the following Content Security Policy directive: "
-        "\"fenced-frame-src http://a.com\".\n";
-    EXPECT_EQ(kConsoleMessage, context.violations()[0]->console_message);
+    EXPECT_THAT(context.violations()[0]->console_message,
+                Not(testing::HasSubstr(
+                    "Note that 'fenced-frame-src' was not explicitly set, so "
+                    "'frame-src' is used as a fallback.")));
   }
 }
 
@@ -2210,13 +2388,12 @@ TEST(ContentSecurityPolicy, FencedFrameSrcOpaqueURL) {
   EXPECT_FALSE(CheckContentSecurityPolicy(
       policy, CSPDirectiveName::FencedFrameSrc, GURL("https://a.com"), GURL(),
       /*has_followed_redirect=*/false, &context, SourceLocation(),
-      /*is_form_submission=*/false,
       /*is_opaque_fenced_frame=*/true));
   ASSERT_EQ(1u, context.violations().size());
   const char kConsoleMessage[] =
-      "Refused to frame 'urn:uuid' as a fenced frame because it violates the "
-      "following Content Security Policy directive: \"fenced-frame-src "
-      "'none'\".\n";
+      "Framing 'urn:uuid' as a fenced frame violates the following Content "
+      "Security Policy directive: \"fenced-frame-src 'none'\". The request has "
+      "been blocked.\n";
   EXPECT_EQ(kConsoleMessage, context.violations()[0]->console_message);
 }
 

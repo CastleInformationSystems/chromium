@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/metrics/field_trial.h"
 #include "base/no_destructor.h"
 #include "base/process/launch.h"
@@ -74,11 +73,6 @@ ActiveGroupId MakeActiveGroupIdWithSuffix(std::string_view trial_name,
 }
 
 }  // namespace
-
-ActiveGroupId MakeActiveGroupId(std::string_view trial_name,
-                                std::string_view group_name) {
-  return MakeActiveGroupId(trial_name, group_name, /*is_overridden=*/false);
-}
 
 ActiveGroupId MakeActiveGroupId(std::string_view trial_name,
                                 std::string_view group_name,
@@ -149,7 +143,7 @@ void GetSyntheticTrialGroupIdsAsString(std::vector<std::string>* output) {
   AppendActiveGroupIdsAsStrings(name_group_ids, output);
 }
 
-bool HasSyntheticTrial(const std::string& trial_name) {
+bool HasSyntheticTrial(std::string_view trial_name) {
   std::vector<std::string> synthetic_trials;
   variations::GetSyntheticTrialGroupIdsAsString(&synthetic_trials);
   std::string trial_hash = variations::HashNameAsHexString(trial_name);
@@ -159,16 +153,16 @@ bool HasSyntheticTrial(const std::string& trial_name) {
   });
 }
 
-bool IsInSyntheticTrialGroup(const std::string& trial_name,
-                             const std::string& trial_group) {
+bool IsInSyntheticTrialGroup(std::string_view trial_name,
+                             std::string_view trial_group) {
   std::vector<std::string> synthetic_trials;
   GetSyntheticTrialGroupIdsAsString(&synthetic_trials);
-  return base::Contains(
+  return std::ranges::contains(
       synthetic_trials,
       base::StringPrintf("%x-%x", HashName(trial_name), HashName(trial_group)));
 }
 
-void SetSeedVersion(const std::string& seed_version) {
+void SetSeedVersion(std::string_view seed_version) {
   GetSeedVersionInternal() = seed_version;
   SetVariationsSeedVersionCrashKey(seed_version);
 }
@@ -179,23 +173,17 @@ const std::string& GetSeedVersion() {
 
 #if BUILDFLAG(USE_BLINK)
 void PopulateLaunchOptionsWithVariationsInfo(
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
-    base::GlobalDescriptors::Key descriptor_key,
-    base::ScopedFD& descriptor_to_share,
-#endif
+    base::shared_memory::SharedMemorySwitch* shared_memory_switch,
     base::CommandLine* command_line,
     base::LaunchOptions* launch_options) {
   base::FieldTrialList::PopulateLaunchOptionsWithFieldTrialState(
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
-      descriptor_key, descriptor_to_share,
-#endif
-      command_line, launch_options);
+      shared_memory_switch, command_line, launch_options);
   command_line->AppendSwitchASCII(switches::kVariationsSeedVersion,
                                   GetSeedVersion());
 }
 #endif  // !BUILDFLAG(USE_BLINK)
 
-namespace testing {
+namespace test {
 
 void TestGetFieldTrialActiveGroupIds(
     std::string_view suffix,
@@ -205,6 +193,5 @@ void TestGetFieldTrialActiveGroupIds(
                                              name_group_ids);
 }
 
-}  // namespace testing
-
+}  // namespace test
 }  // namespace variations

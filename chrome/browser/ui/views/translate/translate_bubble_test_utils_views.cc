@@ -4,6 +4,7 @@
 
 #include "base/check_op.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/translate/translate_bubble_model.h"
 #include "chrome/browser/ui/translate/translate_bubble_test_utils.h"
 #include "chrome/browser/ui/views/translate/translate_bubble_controller.h"
@@ -15,9 +16,7 @@
 namespace translate::test_utils {
 
 TranslateBubbleView* GetTranslateBubble(Browser* browser) {
-  return TranslateBubbleController::FromWebContents(
-             browser->tab_strip_model()->GetActiveWebContents())
-      ->GetTranslateBubble();
+  return TranslateBubbleController::From(browser)->GetTranslateBubble();
 }
 
 const TranslateBubbleModel* GetCurrentModel(Browser* browser) {
@@ -30,8 +29,7 @@ const TranslateBubbleModel* GetCurrentModel(Browser* browser) {
 void CloseCurrentBubble(Browser* browser) {
   DCHECK(browser);
   TranslateBubbleController* controller =
-      TranslateBubbleController::FromWebContents(
-          browser->tab_strip_model()->GetActiveWebContents());
+      TranslateBubbleController::From(browser);
   if (controller) {
     controller->CloseBubble();
   }

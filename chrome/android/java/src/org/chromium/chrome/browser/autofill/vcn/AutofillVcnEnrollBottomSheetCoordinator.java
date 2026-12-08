@@ -7,9 +7,10 @@ package org.chromium.chrome.browser.autofill.vcn;
 import android.content.Context;
 import android.view.View;
 
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.chrome.browser.autofill.AutofillImageFetcherFactory;
 import org.chromium.chrome.browser.autofill.AutofillUiUtils;
-import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
 import org.chromium.chrome.browser.autofill.vcn.AutofillVcnEnrollBottomSheetProperties.IssuerIcon;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -20,6 +21,7 @@ import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
 /** Coordinator controller for the virtual card number (VCN) enrollment bottom sheet. */
+@NullMarked
 /*package*/ class AutofillVcnEnrollBottomSheetCoordinator {
     /** Callbacks from the VCN enrollment bottom sheet. */
     interface Delegate {
@@ -51,7 +53,7 @@ import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
             Profile profile,
             PropertyModel.Builder modelBuilder,
             LayoutStateProvider layoutStateProvider,
-            ObservableSupplier<TabModelSelector> tabModelSelectorSupplier,
+            MonotonicObservableSupplier<TabModelSelector> tabModelSelectorSupplier,
             Delegate delegate) {
         mModel =
                 modelBuilder
@@ -62,7 +64,7 @@ import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
                                                 ? null
                                                 : AutofillUiUtils.getCardIcon(
                                                         context,
-                                                        PersonalDataManagerFactory.getForProfile(
+                                                        AutofillImageFetcherFactory.getForProfile(
                                                                 profile),
                                                         issuerIcon.mIconUrl,
                                                         issuerIcon.mIconResource,

@@ -15,6 +15,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
@@ -35,20 +36,23 @@
 #include "content/common/fetch/fetch_request_type_converters.h"
 #include "content/common/service_worker/race_network_request_url_loader_client.h"
 #include "content/common/service_worker/service_worker_resource_loader.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
+#include "net/base/load_flags.h"
 #include "net/base/load_timing_info.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_status_code.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/timing_allow_origin_parser.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
-#include "services/network/public/mojom/service_worker_router_info.mojom-shared.h"
 #include "services/network/public/mojom/service_worker_router_info.mojom.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/service_worker/service_worker_loader_helpers.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_fetch_handler_bypass_option.mojom-shared.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 namespace content {
 
@@ -56,6 +60,8 @@ namespace {
 
 using SyntheticResponseStatus =
     ServiceWorkerSyntheticResponseManager::SyntheticResponseStatus;
+using SyntheticResponseEligibility =
+    ServiceWorkerMetrics::SyntheticResponseEligibility;
 
 const char kHistogramLoadTiming[] =
     "ServiceWorker.LoadTiming.MainFrame.MainResource";
@@ -71,7 +77,7 @@ std::string ComposeFetchEventResultString(
   return stream.str();
 }
 
-const std::string ComposeNavigationTypeString(
+const std::string_view ComposeNavigationTypeString(
     const network::ResourceRequest& resource_request) {
   return (resource_request.request_initiator &&
           resource_request.request_initiator->IsSameOriginWith(
@@ -80,18 +86,36 @@ const std::string ComposeNavigationTypeString(
              : "CrossOriginNavigation";
 }
 
-// Check the eligibility based on the allowlist. This doesn't mean the
-// experiment is actually enabled. The eligibility is checked and UMA is
-// reported for the analysis purpose.
-bool HasAutoPreloadEligibleScript(scoped_refptr<ServiceWorkerVersion> version) {
-  return content::service_worker_loader_helpers::
-      FetchHandlerBypassedHashStrings()
-          .contains(version->sha256_script_checksum());
+void MaybeSetHeaderReceivedTiming(net::LoadTimingInfo& timing) {
+  if (timing.receive_headers_start.is_null()) {
+    timing.receive_headers_start = base::TimeTicks::Now();
+    timing.receive_headers_end = timing.receive_headers_start;
+  }
 }
 
-bool IsStaticRouterRaceRequestFixEnabled() {
-  return base::FeatureList::IsEnabled(
-      features::kServiceWorkerStaticRouterRaceRequestFix);
+constexpr char kHistogramSyntheticResponseEligibility[] =
+    "ServiceWorker.SyntheticResponse.Eligibility";
+constexpr char kHistogramHasSearchPrefetchCache[] =
+    "ServiceWorker.SyntheticResponse.HasSearchPrefetchCache";
+
+void RecordSyntheticResponseEligibility(
+    SyntheticResponseEligibility eligibility) {
+  base::UmaHistogramEnumeration(kHistogramSyntheticResponseEligibility,
+                                eligibility);
+}
+
+void RecordHasSearchPrefetchCache(bool has_cache) {
+  base::UmaHistogramBoolean(kHistogramHasSearchPrefetchCache, has_cache);
+}
+
+void MaybeSetFetchHandlerBypassOptionForsyntheticResponse(
+    scoped_refptr<ServiceWorkerVersion> version,
+    blink::mojom::ServiceWorkerFetchHandlerBypassOption option) {
+  static const bool bypass_subresource(
+      blink::features::kServiceWorkerSyntheticResponseBypassSubresource.Get());
+  if (bypass_subresource) {
+    version->set_fetch_handler_bypass_option(option);
+  }
 }
 
 }  // namespace
@@ -141,10 +165,10 @@ ServiceWorkerMainResourceLoader::ServiceWorkerMainResourceLoader(
           service_worker_client_->GetFrameTreeNodeTypeStringBeforeCommit()),
       find_registration_start_time_(std::move(find_registration_start_time)),
       fetch_event_client_id_(std::move(fetch_event_client_id)) {
-  TRACE_EVENT_WITH_FLOW0(
+  TRACE_EVENT(
       "ServiceWorker",
-      "ServiceWorkerMainResourceLoader::ServiceWorkerMainResourceLoader", this,
-      TRACE_EVENT_FLAG_FLOW_OUT);
+      "ServiceWorkerMainResourceLoader::ServiceWorkerMainResourceLoader",
+      perfetto::Flow::FromPointer(this));
 
   scoped_refptr<ServiceWorkerVersion> active_worker =
       service_worker_client_->controller();
@@ -169,10 +193,10 @@ ServiceWorkerMainResourceLoader::ServiceWorkerMainResourceLoader(
 }
 
 ServiceWorkerMainResourceLoader::~ServiceWorkerMainResourceLoader() {
-  TRACE_EVENT_WITH_FLOW0(
+  TRACE_EVENT(
       "ServiceWorker",
-      "ServiceWorkerMainResourceLoader::~ServiceWorkerMainResourceLoader", this,
-      TRACE_EVENT_FLAG_FLOW_IN);
+      "ServiceWorkerMainResourceLoader::~ServiceWorkerMainResourceLoader",
+      perfetto::TerminatingFlow::FromPointer(this));
 }
 
 void ServiceWorkerMainResourceLoader::DetachedFromRequest() {
@@ -195,10 +219,8 @@ void ServiceWorkerMainResourceLoader::StartRequest(
     const network::ResourceRequest& request,
     mojo::PendingRemote<network::mojom::URLLoaderClient> client,
     const net::MutableNetworkTrafficAnnotationTag& traffic_annotation) {
-  TRACE_EVENT_WITH_FLOW1("ServiceWorker",
-                         "ServiceWorkerMainResourceLoader::StartRequest", this,
-                         TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT,
-                         "url", request.url.spec());
+  TRACE_EVENT("ServiceWorker", "ServiceWorkerMainResourceLoader::StartRequest",
+              perfetto::Flow::FromPointer(this), "url", request.url.spec());
   DCHECK(blink::ServiceWorkerLoaderHelpers::IsMainRequestDestination(
       request.destination));
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
@@ -253,7 +275,7 @@ void ServiceWorkerMainResourceLoader::StartRequest(
 
   RaceNetworkRequestMode race_network_request_mode =
       RaceNetworkRequestMode::kDefault;
-  std::optional<blink::ServiceWorkerRouterRaceSource> race_source;
+  std::optional<network::mojom::ServiceWorkerRouterSourceType> source_type;
   // Check if registered static router rules match the request.
   if (active_worker->router_evaluator()) {
     CHECK(active_worker->router_evaluator()->IsValid());
@@ -285,12 +307,12 @@ void ServiceWorkerMainResourceLoader::StartRequest(
         blink::mojom::WebFeature::kServiceWorkerStaticRouter_Evaluate);
     if (eval_result) {  // matched the rule.
       const auto& sources = eval_result->sources;
-      auto source_type = sources[0].type;
-      set_matched_router_source_type(source_type);
+      source_type = sources[0].type;
+      set_matched_router_source_type(*source_type);
       router_info->rule_id_matched = eval_result->id;
       router_info->matched_source_type = source_type;
 
-      switch (source_type) {
+      switch (*source_type) {
         case network::mojom::ServiceWorkerRouterSourceType::kNetwork: {
           response_head_->service_worker_router_info->actual_source_type =
               network::mojom::ServiceWorkerRouterSourceType::kNetwork;
@@ -303,6 +325,8 @@ void ServiceWorkerMainResourceLoader::StartRequest(
           head_update_params.load_timing_info = response_head_->load_timing;
           head_update_params.initial_service_worker_status =
               initial_service_worker_status_.value();
+          head_update_params.is_synthetic_response_dry_run_mode =
+              is_synthetic_response_used_;
           Fallback(std::move(head_update_params));
 
           // If the kServiceWorkerStaticRouterStartServiceWorker feature is
@@ -328,70 +352,69 @@ void ServiceWorkerMainResourceLoader::StartRequest(
           }
           return;
         }
-        case network::mojom::ServiceWorkerRouterSourceType::kRace:
+        case network::mojom::ServiceWorkerRouterSourceType::
+            kRaceNetworkAndFetchEvent:
           race_network_request_mode = RaceNetworkRequestMode::kForced;
-          race_source = sources[0].race_source;
           break;
         case network::mojom::ServiceWorkerRouterSourceType::kFetchEvent:
           race_network_request_mode = RaceNetworkRequestMode::kSkipped;
           break;
         case network::mojom::ServiceWorkerRouterSourceType::kCache:
-          cache_matcher_ = std::make_unique<ServiceWorkerCacheStorageMatcher>(
-              sources[0].cache_source->cache_name,
-              blink::mojom::FetchAPIRequest::From(resource_request_),
-              active_worker,
-              base::BindOnce(
-                  &ServiceWorkerMainResourceLoader::DidDispatchFetchEvent,
-                  weak_factory_.GetWeakPtr()));
-          cache_matcher_->Run();
-          // If the kServiceWorkerStaticRouterStartServiceWorker feature is
-          // enabled, it starts the ServiceWorker manually since we don't
-          // instantiate ServiceWorkerFetchDispatcher, which involves the
-          // ServiceWorker startup.
-          base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-              FROM_HERE,
-              base::BindOnce(
-                  [](scoped_refptr<ServiceWorkerVersion> active_worker) {
-                    if (active_worker->running_status() !=
-                            blink::EmbeddedWorkerStatus::kRunning &&
-                        base::FeatureList::IsEnabled(
-                            features::
-                                kServiceWorkerStaticRouterStartServiceWorker)) {
-                      active_worker->StartWorker(
-                          ServiceWorkerMetrics::EventType::STATIC_ROUTER,
-                          base::DoNothing());
-                    }
-                  },
-                  active_worker));
+          CreateAndRunCacheMatcher(sources[0].cache_source->cache_name,
+                                   active_worker);
           return;
+        case network::mojom::ServiceWorkerRouterSourceType::
+            kRaceNetworkAndCache: {
+          race_network_request_mode = RaceNetworkRequestMode::kForced;
+          CreateAndRunCacheMatcher(
+              sources[0].race_network_and_cache_source->cache_source.cache_name,
+              active_worker);
+          break;
+        }
       }
     }
   }
 
-  // Dispatch the fetch event.
-  fetch_dispatcher_ = std::make_unique<ServiceWorkerFetchDispatcher>(
-      blink::mojom::FetchAPIRequest::From(resource_request_),
-      resource_request_.destination, fetch_event_client_id_,
-      service_worker_client_->client_uuid(), active_worker,
-      base::BindOnce(&ServiceWorkerMainResourceLoader::DidPrepareFetchEvent,
-                     weak_factory_.GetWeakPtr(), active_worker,
-                     active_worker->running_status()),
-      base::BindOnce(&ServiceWorkerMainResourceLoader::DidDispatchFetchEvent,
-                     weak_factory_.GetWeakPtr()));
+  if (!source_type.has_value() ||
+      *source_type !=
+          network::mojom::ServiceWorkerRouterSourceType::kRaceNetworkAndCache) {
+    // Dispatch the fetch event.
+    fetch_dispatcher_ = std::make_unique<ServiceWorkerFetchDispatcher>(
+        blink::mojom::FetchAPIRequest::From(resource_request_),
+        resource_request_.destination, /*client_id=*/fetch_event_client_id_,
+        /*resulting_client_id=*/
+        service_worker_client_->client_uuid_for_resulting_client_id(),
+        active_worker,
+        base::BindOnce(&ServiceWorkerMainResourceLoader::DidPrepareFetchEvent,
+                       weak_factory_.GetWeakPtr(), active_worker,
+                       active_worker->running_status()),
+        base::BindOnce(&ServiceWorkerMainResourceLoader::DidDispatchFetchEvent,
+                       weak_factory_.GetWeakPtr()));
+  }
 
   if (service_worker_client_->IsContainerForWindowClient()) {
     MaybeDispatchPreload(race_network_request_mode, context, active_worker);
   }
 
   if (race_network_request_mode == RaceNetworkRequestMode::kForced) {
-    CHECK_EQ(race_source->target, blink::ServiceWorkerRouterRaceSource::
-                                      TargetEnum::kNetworkAndFetchHandler);
-    if (base::FeatureList::IsEnabled(
-            features::
-                kServiceWorkerStaticRouterRaceNetworkRequestPerformanceImprovement)) {
-      active_worker->CountFeature(
-          blink::mojom::WebFeature::
-              kServiceWorkerStaticRouter_RaceNetworkAndFetchHandlerImprovement);
+    CHECK(source_type.has_value());
+    switch (*source_type) {
+      case network::mojom::ServiceWorkerRouterSourceType::kNetwork:
+      case network::mojom::ServiceWorkerRouterSourceType::kCache:
+      case network::mojom::ServiceWorkerRouterSourceType::kFetchEvent:
+        NOTREACHED();
+      case network::mojom::ServiceWorkerRouterSourceType::
+          kRaceNetworkAndFetchEvent:
+        if (base::FeatureList::IsEnabled(
+                features::
+                    kServiceWorkerStaticRouterRaceNetworkRequestPerformanceImprovement)) {
+          active_worker->CountFeature(
+              blink::mojom::WebFeature::
+                  kServiceWorkerStaticRouter_RaceNetworkAndFetchHandlerImprovement);
+        }
+        break;
+      case network::mojom::ServiceWorkerRouterSourceType::kRaceNetworkAndCache:
+        return;
     }
   }
   // Record worker start time here as |fetch_dispatcher_| will start a service
@@ -407,7 +430,11 @@ void ServiceWorkerMainResourceLoader::MaybeDispatchPreload(
     scoped_refptr<ServiceWorkerVersion> version) {
   switch (race_network_request_mode) {
     case RaceNetworkRequestMode::kForced:
-      if (StartRaceNetworkRequest(context_wrapper, version)) {
+      if (StartRaceNetworkRequest(
+              context_wrapper, version,
+              base::BindOnce(
+                  &ServiceWorkerMainResourceLoader::InvalidateAndDeleteIfNeeded,
+                  weak_factory_.GetWeakPtr()))) {
         SetDispatchedPreloadType(DispatchedPreloadType::kRaceNetworkRequest);
       }
       break;
@@ -431,6 +458,11 @@ bool ServiceWorkerMainResourceLoader::MaybeStartAutoPreload(
     scoped_refptr<ServiceWorkerContextWrapper> context,
     scoped_refptr<ServiceWorkerVersion> version) {
   if (!base::FeatureList::IsEnabled(features::kServiceWorkerAutoPreload)) {
+    return false;
+  }
+
+  if (!GetContentClient()->browser()->IsServiceWorkerAutoPreloadAllowed(
+          context->browser_context())) {
     return false;
   }
 
@@ -458,13 +490,6 @@ bool ServiceWorkerMainResourceLoader::MaybeStartAutoPreload(
     return false;
   }
 
-  bool use_allowlist = base::GetFieldTrialParamByFeatureAsBool(
-      features::kServiceWorkerAutoPreload, "use_allowlist",
-      /*default_value=*/false);
-  if (use_allowlist && !HasAutoPreloadEligibleScript(version)) {
-    return false;
-  }
-
   // Hosts to disable AutoPreload feature. This mechanism is needed to address
   // the case when the AutoPreload behavior is problematic for some websites and
   // those should be opted out from the feature.
@@ -473,7 +498,7 @@ bool ServiceWorkerMainResourceLoader::MaybeStartAutoPreload(
           base::GetFieldTrialParamValueByFeature(
               features::kServiceWorkerAutoPreload, "blocked_hosts"),
           ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY));
-  if (blocked_hosts->contains(resource_request_.url.host())) {
+  if (blocked_hosts->contains(resource_request_.url.GetHost())) {
     return false;
   }
 
@@ -484,12 +509,12 @@ bool ServiceWorkerMainResourceLoader::MaybeStartAutoPreload(
   if (base::GetFieldTrialParamByFeatureAsBool(
           features::kServiceWorkerAutoPreload,
           "enable_only_when_service_worker_not_running",
-          /*default_value=*/false) &&
+          /*default_value=*/true) &&
       version->running_status() == blink::EmbeddedWorkerStatus::kRunning) {
     return false;
   }
 
-  bool result = StartRaceNetworkRequest(context, version);
+  bool result = StartRaceNetworkRequest(context, version, base::DoNothing());
   if (result) {
     version->CountFeature(blink::mojom::WebFeature::kServiceWorkerAutoPreload);
     SetDispatchedPreloadType(DispatchedPreloadType::kAutoPreload);
@@ -507,7 +532,7 @@ bool ServiceWorkerMainResourceLoader::MaybeStartAutoPreload(
   version->set_fetch_handler_bypass_option(
       base::GetFieldTrialParamByFeatureAsBool(
           features::kServiceWorkerAutoPreload, "enable_subresource_preload",
-          /*default_value=*/true)
+          /*default_value=*/false)
           ? blink::mojom::ServiceWorkerFetchHandlerBypassOption::kAutoPreload
           : blink::mojom::ServiceWorkerFetchHandlerBypassOption::kDefault);
 
@@ -516,7 +541,8 @@ bool ServiceWorkerMainResourceLoader::MaybeStartAutoPreload(
 
 bool ServiceWorkerMainResourceLoader::StartRaceNetworkRequest(
     scoped_refptr<ServiceWorkerContextWrapper> context,
-    scoped_refptr<ServiceWorkerVersion> version) {
+    scoped_refptr<ServiceWorkerVersion> version,
+    base::OnceCallback<void()> clone_completed_for_fetch_handler_callback) {
   // Set fetch_handler_bypass_option to tell the renderer that
   // RaceNetworkRequest is enabled.
   version->set_fetch_handler_bypass_option(
@@ -548,7 +574,8 @@ bool ServiceWorkerMainResourceLoader::StartRaceNetworkRequest(
           context->storage_partition(), resource_request_));
   CHECK(!race_network_request_url_loader_client_);
   race_network_request_url_loader_client_.emplace(
-      resource_request_, AsWeakPtr(), std::move(forwarding_client));
+      resource_request_.url, AsWeakPtr(), std::move(forwarding_client),
+      std::move(clone_completed_for_fetch_handler_callback));
 
   // If the initial state is not kWaitForBody, that means creating data pipes
   // failed. Do not start RaceNetworkRequest this case.
@@ -562,10 +589,12 @@ bool ServiceWorkerMainResourceLoader::StartRaceNetworkRequest(
   mojo::PendingRemote<network::mojom::URLLoaderFactory> remote_factory;
   forwarded_race_network_request_url_loader_factory_->Clone(
       remote_factory.InitWithNewPipeAndPassReceiver());
-  fetch_dispatcher_->set_race_network_request_token(
-      base::UnguessableToken::Create());
-  fetch_dispatcher_->set_race_network_request_loader_factory(
-      std::move(remote_factory));
+  if (fetch_dispatcher_) {
+    fetch_dispatcher_->set_race_network_request_token(
+        base::UnguessableToken::Create());
+    fetch_dispatcher_->set_race_network_request_loader_factory(
+        std::move(remote_factory));
+  }
 
   mojo::PendingRemote<network::mojom::URLLoaderClient> client_to_pass;
   race_network_request_url_loader_client_->Bind(&client_to_pass);
@@ -597,24 +626,14 @@ bool ServiceWorkerMainResourceLoader::StartRaceNetworkRequest(
 
 bool ServiceWorkerMainResourceLoader::MaybeStartNavigationPreload(
     scoped_refptr<ServiceWorkerContextWrapper> context_wrapper) {
-  if (fetch_dispatcher_->MaybeStartNavigationPreload(
+  if (fetch_dispatcher_ &&
+      fetch_dispatcher_->MaybeStartNavigationPreload(
           resource_request_, context_wrapper, service_worker_client_)) {
     SetDispatchedPreloadType(DispatchedPreloadType::kNavigationPreload);
     return true;
   }
 
   return false;
-}
-
-void ServiceWorkerMainResourceLoader::CommitResponseHeaders(
-    const network::mojom::URLResponseHeadPtr& response_head) {
-  DCHECK(url_loader_client_.is_bound());
-  TRACE_EVENT_WITH_FLOW2(
-      "ServiceWorker", "ServiceWorkerMainResourceLoader::CommitResponseHeaders",
-      this, TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT,
-      "response_code", response_head->headers->response_code(), "status_text",
-      response_head->headers->GetStatusText());
-  TransitionToStatus(Status::kSentHeader);
 }
 
 void ServiceWorkerMainResourceLoader::CommitResponseBody(
@@ -675,10 +694,10 @@ void ServiceWorkerMainResourceLoader::CommitEmptyResponseAndComplete() {
 
 void ServiceWorkerMainResourceLoader::CommitCompleted(int error_code,
                                                       const char* reason) {
-  TRACE_EVENT_WITH_FLOW2(
-      "ServiceWorker", "ServiceWorkerMainResourceLoader::CommitCompleted", this,
-      TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT, "error_code",
-      net::ErrorToString(error_code), "reason", TRACE_STR_COPY(reason));
+  TRACE_EVENT("ServiceWorker",
+              "ServiceWorkerMainResourceLoader::CommitCompleted",
+              perfetto::Flow::FromPointer(this), "error_code",
+              net::ErrorToString(error_code), "reason", TRACE_STR_COPY(reason));
 
   DCHECK(url_loader_client_.is_bound());
   TransitionToStatus(Status::kCompleted);
@@ -710,11 +729,10 @@ void ServiceWorkerMainResourceLoader::CommitCompleted(int error_code,
 void ServiceWorkerMainResourceLoader::DidPrepareFetchEvent(
     scoped_refptr<ServiceWorkerVersion> version,
     blink::EmbeddedWorkerStatus initial_worker_status) {
-  TRACE_EVENT_WITH_FLOW1(
-      "ServiceWorker", "ServiceWorkerMainResourceLoader::DidPrepareFetchEvent",
-      this, TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT,
-      "initial_worker_status",
-      EmbeddedWorkerInstance::StatusToString(initial_worker_status));
+  TRACE_EVENT("ServiceWorker",
+              "ServiceWorkerMainResourceLoader::DidPrepareFetchEvent",
+              perfetto::Flow::FromPointer(this), "initial_worker_status",
+              EmbeddedWorkerInstance::StatusToString(initial_worker_status));
 
   devtools_attached_ = version->embedded_worker()->devtools_attached();
 }
@@ -728,23 +746,20 @@ void ServiceWorkerMainResourceLoader::DidDispatchFetchEvent(
     scoped_refptr<ServiceWorkerVersion> version) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
 
-  TRACE_EVENT_WITH_FLOW2(
-      "ServiceWorker", "ServiceWorkerMainResourceLoader::DidDispatchFetchEvent",
-      this, TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT, "status",
-      blink::ServiceWorkerStatusToString(status), "result",
-      ComposeFetchEventResultString(fetch_result, *response));
+  TRACE_EVENT("ServiceWorker",
+              "ServiceWorkerMainResourceLoader::DidDispatchFetchEvent",
+              perfetto::Flow::FromPointer(this), "status",
+              blink::ServiceWorkerStatusToString(status), "result",
+              ComposeFetchEventResultString(fetch_result, *response));
 
   // When kRaceNetworkRequest preload is triggered, it's possible that the
   // response is already committed without waiting for the fetch event result.
   // Invalidate and destruct if the class already detached from the request.
-  if (IsStaticRouterRaceRequestFixEnabled()) {
-    has_fetch_event_finished_ = true;
-    if (dispatched_preload_type() ==
-            DispatchedPreloadType::kRaceNetworkRequest &&
-        is_detached_ && status_ == Status::kCompleted) {
-      InvalidateAndDeleteIfNeeded();
-      return;
-    }
+  did_dispatch_event_ = true;
+  if (dispatched_preload_type() == DispatchedPreloadType::kRaceNetworkRequest &&
+      !ShouldDelayDeletion() && is_detached_ && status_ == Status::kCompleted) {
+    InvalidateAndDeleteIfNeeded();
+    return;
   }
 
   bool is_fallback =
@@ -783,7 +798,7 @@ void ServiceWorkerMainResourceLoader::DidDispatchFetchEvent(
 
   // Transition the state if the fetch result is fallback. This is a special
   // treatment for the case when RaceNetworkRequest and AutoPreload successfully
-  // dispatced the network request.
+  // dispatched the network request.
   if (is_fallback && !is_race_network_request_aborted) {
     switch (commit_responsibility()) {
       case FetchResponseFrom::kNoResponseYet:
@@ -891,7 +906,9 @@ void ServiceWorkerMainResourceLoader::DidDispatchFetchEvent(
   }
 
   if (IsMatchedRouterSourceType(
-          network::mojom::ServiceWorkerRouterSourceType::kCache)) {
+          network::mojom::ServiceWorkerRouterSourceType::kCache) ||
+      IsMatchedRouterSourceType(network::mojom::ServiceWorkerRouterSourceType::
+                                    kRaceNetworkAndCache)) {
     CHECK(cache_matcher_);
     CHECK(response_head_->service_worker_router_info);
     response_head_->load_timing.service_worker_cache_lookup_start =
@@ -949,15 +966,24 @@ void ServiceWorkerMainResourceLoader::DidDispatchFetchEvent(
 
   // Determine the actual route type of static routing API when it is used.
   // If `race-network-and-fetch` was specified, we are setting `kFetchEvent`
-  // since executing this code means that the fetch event won. For other
+  // since executing this code means that the fetch event won.
+  // If `race-network-and-cache` was specified, set `kCache`as the
+  // `actual_source_type`, since the cache won the race. For other
   // cases (`kCache`, `kFetchEvent`), the `matched_source_type` will be the
   // `actual_source_type`.
   if (auto* route_info = response_head_->service_worker_router_info.get()) {
     if (route_info->matched_source_type &&
         *route_info->matched_source_type ==
-            network::mojom::ServiceWorkerRouterSourceType::kRace) {
+            network::mojom::ServiceWorkerRouterSourceType::
+                kRaceNetworkAndFetchEvent) {
       route_info->actual_source_type =
           network::mojom::ServiceWorkerRouterSourceType::kFetchEvent;
+    } else if (route_info->matched_source_type &&
+               *route_info->matched_source_type ==
+                   network::mojom::ServiceWorkerRouterSourceType::
+                       kRaceNetworkAndCache) {
+      route_info->actual_source_type =
+          network::mojom::ServiceWorkerRouterSourceType::kCache;
     } else {
       route_info->actual_source_type = route_info->matched_source_type;
     }
@@ -965,6 +991,22 @@ void ServiceWorkerMainResourceLoader::DidDispatchFetchEvent(
 
   StartResponse(std::move(response), std::move(version),
                 std::move(body_as_stream));
+}
+
+void ServiceWorkerMainResourceLoader::DidDispatchFetchEventForSyntheticResponse(
+    blink::ServiceWorkerStatusCode status,
+    ServiceWorkerFetchDispatcher::FetchEventResult fetch_result,
+    blink::mojom::FetchAPIResponsePtr response,
+    blink::mojom::ServiceWorkerStreamHandlePtr body_as_stream,
+    blink::mojom::ServiceWorkerFetchEventTimingPtr timing,
+    scoped_refptr<ServiceWorkerVersion> version) {
+  // When it's ready, the header which the service worker locally storead is
+  // passed to the client. To let this information to the renderer, set
+  // `from_synthetic_response` to `response_head_`.
+  response_head_->from_synthetic_response = true;
+  DidDispatchFetchEvent(status, fetch_result, std::move(response),
+                        std::move(body_as_stream), std::move(timing),
+                        std::move(version));
 }
 
 void ServiceWorkerMainResourceLoader::Fallback(
@@ -996,23 +1038,104 @@ void ServiceWorkerMainResourceLoader::Fallback(
 bool ServiceWorkerMainResourceLoader::MaybeStartSyntheticNetworkRequest(
     scoped_refptr<ServiceWorkerContextWrapper> context_wrapper,
     scoped_refptr<ServiceWorkerVersion> version) {
-  is_synthetic_response_used_ =
-      service_worker_loader_helpers::IsEligibleForSyntheticResponse(
-          resource_request_.url) &&
-      resource_request_.is_outermost_main_frame;
-  if (!is_synthetic_response_used_) {
+  if (!service_worker_client_ || !resource_request_.is_outermost_main_frame ||
+      !service_worker_loader_helpers::IsEligibleForSyntheticResponse(
+          context_wrapper->browser_context(),
+          context_wrapper->storage_partition(), resource_request_.url)) {
     return false;
   }
-  if (!service_worker_client_) {
+  const int kReloadFlags = net::LOAD_VALIDATE_CACHE | net::LOAD_BYPASS_CACHE;
+  if (resource_request_.load_flags & kReloadFlags) {
+    // Synthetic response is not enabled in reloading the page.
+    RecordSyntheticResponseEligibility(
+        SyntheticResponseEligibility::kNotEligibleByReload);
     return false;
   }
 
-  synthetic_response_manager_.emplace(
-      service_worker_client_->CreateNetworkURLLoaderFactory(
-          ServiceWorkerClient::CreateNetworkURLLoaderFactoryType::
-              kSyntheticNetworkRequest,
-          context_wrapper->storage_partition(), resource_request_),
-      version);
+  // Check if an embedder-level interceptor (like Search Prefetch) wants to
+  // handle this request.
+  //
+  // NOTE: We must take the handler here rather than just checking if it
+  // exists. Some interceptors (specifically Search Prefetch) destructively
+  // remove the cached response from memory when queried. If we only checked
+  // for existence and then let the request fall back to the default network
+  // stack, the cache would be empty when the network stack tries to claim it.
+  // Instead, we take ownership of the callback and execute it directly during
+  // Fallback().
+  //
+  // This is a temporary workaround to fix the Search Prefetch case. After the
+  // Search Prefetch migration to DSEv2, we will remove this as the unified
+  // prefetch cache used by DSEv2 supports responses from service workers.
+  std::optional<ContentBrowserClient::URLLoaderRequestHandler> handler =
+      service_worker_client_->TakeInterceptingPreloadHandler(resource_request_);
+  RecordHasSearchPrefetchCache(handler.has_value());
+  if (handler.has_value()) {
+    RecordSyntheticResponseEligibility(
+        SyntheticResponseEligibility::kNotEligibleByIntercepted);
+    CHECK(url_loader_client_.is_bound());
+    CHECK(receiver_.is_bound());
+    std::move(handler.value())
+        .Run(resource_request_, receiver_.Unbind(),
+             url_loader_client_.Unbind());
+    return true;
+  }
+
+  if (service_worker_loader_helpers::IsSyntheticResponseDryRunModeEnabled()) {
+    if (version->GetResponseHeadForSyntheticResponse()) {
+      // With dry-run mode, update `is_synthetic_response_used_` here. This will
+      // update the actual response head through `ResponseHeadUpdateParams` and
+      // pass the information to the renderer.
+      //
+      // TODO(crbug.com/456965135): This is experiment only restriction. Remove
+      // this after the experiment. In the OTR mode, don't set this flag since
+      // it let the renderer expects CSPs are inserted via <meta> tag, not from
+      // the header. The OTR profile doesn't send the signal of synthetic
+      // response feature to the server.
+      if (!context_wrapper->browser_context()->IsOffTheRecord()) {
+        is_synthetic_response_used_ = true;
+      }
+      RecordSyntheticResponseEligibility(
+          SyntheticResponseEligibility::kEligible);
+    } else {
+      // If dry-run mode, do not dispatch a network request for the synthetic
+      // response. Instead, set a fake response headers to
+      // `ServiceWorkerVersion` if it doesn't exist in order to simulate the
+      // next navigation is eligible for the synthetic response.
+      network::mojom::URLResponseHeadPtr fake_response_head =
+          network::mojom::URLResponseHead::New();
+      version->SetResponseHeadForSyntheticResponse(
+          std::move(fake_response_head));
+      RecordSyntheticResponseEligibility(
+          SyntheticResponseEligibility::kNotEligibleByNoHeaderStored);
+    }
+    MaybeSetFetchHandlerBypassOptionForsyntheticResponse(
+        version, blink::mojom::ServiceWorkerFetchHandlerBypassOption::
+                     kSyntheticResponseDryRunMode);
+
+    return false;
+  }
+
+  is_synthetic_response_used_ = true;
+
+  // Always decode on the network service side, since the renderer is not
+  // involved with processing the synthetic response.
+  //
+  // TODO(crbug.com/352578800): When the renderer side decoding is enabled, we
+  // need to plumb `client_side_content_decoding_types` in `URLResponseHead`
+  // from `response_head` in `OnReceiveResponse()` to `response_head_` in
+  // `ServiceWorkerMainResourceLoader`. To achieve that,
+  // `ServiceWorkerSyntheticResponseManager` should be updated not to use
+  // `blink::mojom::FetchAPIResponse` to handle the response, because
+  // `blink::mojom::FetchAPIResponse` doesn't have a corresponding field of
+  // `client_side_content_decoding_types`. The necessary field for decoding will
+  // be lost under the current implementation.
+  //
+  // Note that `ServiceWorkerMainResourceLoader` doesn't dispatch a fetch event
+  // if `ServiceWorkerSyntheticResponseManager::StartRequest()` is called. This
+  // means `resource_request_` is used by
+  // `ServiceWorkerSyntheticResponseManager` only, not used for sending other
+  // network request purpose anymore.
+  resource_request_.client_side_content_decoding_enabled = false;
 
   // Initiate the network request. If the request URL is eligible for the
   // SyntheticResponse feature, the request is always expected to be called.
@@ -1025,30 +1148,36 @@ bool ServiceWorkerMainResourceLoader::MaybeStartSyntheticNetworkRequest(
   //   navigations use it as a initial response locally and pass it to the
   //   client with an empty body.
   // - In subsequent navigations, append the response body to the response.
-  synthetic_response_manager_->StartRequest(
-      GlobalRequestID::MakeBrowserInitiated().request_id,
-      NavigationURLLoader::GetURLLoaderOptions(
-          resource_request_.is_outermost_main_frame),
+  synthetic_response_manager_.emplace(version);
+  synthetic_response_manager_->InitiateRequest(
+      service_worker_client_.get(), context_wrapper->storage_partition(),
       resource_request_,
       base::BindRepeating(&ServiceWorkerMainResourceLoader::
                               OnReceiveResponseFromSyntheticNetworkRequest,
                           weak_factory_.GetWeakPtr()),
+      base::BindOnce(&ServiceWorkerMainResourceLoader::
+                         OnReceiveRedirectFromSyntheticNetworkRequest,
+                     weak_factory_.GetWeakPtr()),
       base::BindOnce(
           &ServiceWorkerMainResourceLoader::OnCompleteSyntheticNetworkRequest,
           weak_factory_.GetWeakPtr()));
 
-  switch (synthetic_response_manager_->Status()) {
-    case SyntheticResponseStatus::kNotReady:
-      // When it's not ready, the header is not stored yet. That means we don't
-      // create a synthetic response locally, and wait for the response from the
-      // network.
-      break;
-    case SyntheticResponseStatus::kReady:
-      synthetic_response_manager_->StartSyntheticResponse(base::BindOnce(
-          &ServiceWorkerMainResourceLoader::DidDispatchFetchEvent,
-          weak_factory_.GetWeakPtr()));
-      break;
+  if (synthetic_response_manager_->MaybeStartSyntheticResponse(
+          base::BindOnce(&ServiceWorkerMainResourceLoader::
+                             DidDispatchFetchEventForSyntheticResponse,
+                         weak_factory_.GetWeakPtr()))) {
+    RecordSyntheticResponseEligibility(SyntheticResponseEligibility::kEligible);
+  } else {
+    // When it's not ready, the header is not stored yet. That means we don't
+    // create a synthetic response locally, and wait for the response from the
+    // network.
+    RecordSyntheticResponseEligibility(
+        SyntheticResponseEligibility::kNotEligibleByNoHeaderStored);
   }
+
+  MaybeSetFetchHandlerBypassOptionForsyntheticResponse(
+      version,
+      blink::mojom::ServiceWorkerFetchHandlerBypassOption::kSyntheticResponse);
 
   return true;
 }
@@ -1062,14 +1191,34 @@ void ServiceWorkerMainResourceLoader::
   // yet. Return the response from the network to the client here.
   CHECK_EQ(synthetic_response_manager_->Status(),
            SyntheticResponseStatus::kNotReady);
+  // TODO(crbug.com/442270046): Make a centerized method to set required fields
+  // in `load_timing`.
+  response_head->load_timing.request_start =
+      response_head_->load_timing.request_start;
+  response_head->load_timing.request_start_time =
+      response_head_->load_timing.request_start_time;
+  MaybeSetHeaderReceivedTiming(response_head->load_timing);
   SetCommitResponsibility(FetchResponseFrom::kWithoutServiceWorker);
-  CommitResponseHeaders(response_head);
+  CHECK(url_loader_client_.is_bound());
   CommitResponseBody(response_head, std::move(body), std::nullopt);
+}
+
+void ServiceWorkerMainResourceLoader::
+    OnReceiveRedirectFromSyntheticNetworkRequest(
+        const net::RedirectInfo& redirect_info,
+        network::mojom::URLResponseHeadPtr response_head) {
+  CHECK(url_loader_client_.is_bound());
+  url_loader_client_->OnReceiveRedirect(redirect_info,
+                                        std::move(response_head));
 }
 
 void ServiceWorkerMainResourceLoader::OnCompleteSyntheticNetworkRequest(
     const network::URLLoaderCompletionStatus& status) {
   CHECK(synthetic_response_manager_);
+  if (status_ == Status::kCompleted) {
+    // Already completed by the stream response for the fallback.
+    return;
+  }
   CommitCompleted(status.error_code, "Synthetic response");
 }
 
@@ -1085,11 +1234,7 @@ void ServiceWorkerMainResourceLoader::StartResponse(
 
   response_head_->did_service_worker_navigation_preload =
       dispatched_preload_type() == DispatchedPreloadType::kNavigationPreload;
-  if (response_head_->load_timing.receive_headers_start.is_null()) {
-    response_head_->load_timing.receive_headers_start = base::TimeTicks::Now();
-    response_head_->load_timing.receive_headers_end =
-        response_head_->load_timing.receive_headers_start;
-  }
+  MaybeSetHeaderReceivedTiming(response_head_->load_timing);
   response_source_ = response->response_source;
   if (ShouldRecordServiceWorkerFetchStart()) {
     response_head_->load_timing.service_worker_fetch_start =
@@ -1133,23 +1278,21 @@ void ServiceWorkerMainResourceLoader::StartResponse(
       blink::ServiceWorkerLoaderHelpers::ComputeRedirectInfo(resource_request_,
                                                              *response_head_);
   if (redirect_info) {
-    TRACE_EVENT_WITH_FLOW2(
-        "ServiceWorker", "ServiceWorkerMainResourceLoader::StartResponse", this,
-        TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT, "result",
-        "redirect", "redirect url", redirect_info->new_url.spec());
+    TRACE_EVENT("ServiceWorker",
+                "ServiceWorkerMainResourceLoader::StartResponse",
+                perfetto::Flow::FromPointer(this), "result", "redirect",
+                "redirect url", redirect_info->new_url.spec());
     HandleRedirect(*redirect_info, response_head_);
     return;
   }
 
-  // We have a non-redirect response. Send the headers to the client.
-  CommitResponseHeaders(response_head_);
+  CHECK(url_loader_client_.is_bound());
 
   // Handle a stream response body.
   if (!body_as_stream.is_null() && body_as_stream->stream.is_valid()) {
-    TRACE_EVENT_WITH_FLOW1(
-        "ServiceWorker", "ServiceWorkerMainResourceLoader::StartResponse", this,
-        TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT, "result",
-        "stream response");
+    TRACE_EVENT("ServiceWorker",
+                "ServiceWorkerMainResourceLoader::StartResponse",
+                perfetto::Flow::FromPointer(this), "result", "stream response");
     stream_waiter_ = std::make_unique<StreamWaiter>(
         this, std::move(body_as_stream->callback_receiver));
     CommitResponseBody(response_head_, std::move(body_as_stream->stream),
@@ -1172,20 +1315,17 @@ void ServiceWorkerMainResourceLoader::StartResponse(
       CommitCompleted(error, "Failed to read blob body");
       return;
     }
-    TRACE_EVENT_WITH_FLOW1(
-        "ServiceWorker", "ServiceWorkerMainResourceLoader::StartResponse", this,
-        TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT, "result",
-        "blob response");
+    TRACE_EVENT("ServiceWorker",
+                "ServiceWorkerMainResourceLoader::StartResponse",
+                perfetto::Flow::FromPointer(this), "result", "blob response");
 
     CommitResponseBody(response_head_, std::move(data_pipe), std::nullopt);
     // We continue in OnBlobReadingComplete().
     return;
   }
 
-  TRACE_EVENT_WITH_FLOW1("ServiceWorker",
-                         "ServiceWorkerMainResourceLoader::StartResponse", this,
-                         TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT,
-                         "result", "no body");
+  TRACE_EVENT("ServiceWorker", "ServiceWorkerMainResourceLoader::StartResponse",
+              perfetto::Flow::FromPointer(this), "result", "no body");
 
   CommitEmptyResponseAndComplete();
 }
@@ -1224,16 +1364,20 @@ void ServiceWorkerMainResourceLoader::OnBlobReadingComplete(int net_error) {
 void ServiceWorkerMainResourceLoader::SetCommitResponsibility(
     FetchResponseFrom fetch_response_from) {
   // Set the actual source type used in Static Routing API when
-  // `race-network-and-fetch` is used. Determine this by checking the
-  // commit responsibility. If it's not the service worker, the network
-  // has won.
-  // This check is conducted here since in the case of `knetwork`, it does
-  // not call `DidDispatchFetchEvent`, where we set the `actual_source_type`
-  // for the other sources, and the `response_head_` is already passed on.
+  // `race-network-and-fetch` or `race-network-and-cache` is used. Determine
+  // this by checking the commit responsibility. If it's not the service worker,
+  // the network has won. This check is conducted here since in the case of
+  // `knetwork`, it does not call `DidDispatchFetchEvent`, where we set the
+  // `actual_source_type` for the other sources, and the `response_head_` is
+  // already passed on.
   if (response_head_ && response_head_->service_worker_router_info &&
       response_head_->service_worker_router_info->matched_source_type &&
-      *response_head_->service_worker_router_info->matched_source_type ==
-          network::mojom::ServiceWorkerRouterSourceType::kRace &&
+      (*response_head_->service_worker_router_info->matched_source_type ==
+           network::mojom::ServiceWorkerRouterSourceType::
+               kRaceNetworkAndFetchEvent ||
+       *response_head_->service_worker_router_info->matched_source_type ==
+           network::mojom::ServiceWorkerRouterSourceType::
+               kRaceNetworkAndCache) &&
       fetch_response_from == FetchResponseFrom::kWithoutServiceWorker) {
     response_head_->service_worker_router_info->actual_source_type =
         network::mojom::ServiceWorkerRouterSourceType::kNetwork;
@@ -1242,25 +1386,40 @@ void ServiceWorkerMainResourceLoader::SetCommitResponsibility(
 }
 
 void ServiceWorkerMainResourceLoader::OnConnectionClosed() {
-  TRACE_EVENT_WITH_FLOW0(
-      "ServiceWorker", "ServiceWorkerMainResourceLoader::OnConnectionClosed",
-      this, TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT);
+  TRACE_EVENT("ServiceWorker",
+              "ServiceWorkerMainResourceLoader::OnConnectionClosed",
+              perfetto::Flow::FromPointer(this));
   InvalidateAndDeleteIfNeeded();
 }
 
-void ServiceWorkerMainResourceLoader::InvalidateAndDeleteIfNeeded() {
-  // Postpone the invalidation and destruction if both conditions are satisfied:
-  // 1) RaceNetworkRequest is dispatched and the network wins the race.
-  // 2) The fetch event result is not received yet.
-  // The postponed things will be done in DidDispatchFetchEvent().
-  if (IsStaticRouterRaceRequestFixEnabled()) {
-    if (dispatched_preload_type() ==
-            DispatchedPreloadType::kRaceNetworkRequest &&
-        race_network_request_url_loader_client_.has_value() &&
-        !has_fetch_event_finished_) {
-      CHECK(fetch_dispatcher_);
-      return;
+// TODO(crbug.com/468821930): Clarify the deletion condition for SWAutoPreload
+// cases and refactor this function.
+bool ServiceWorkerMainResourceLoader::ShouldDelayDeletion() {
+  // If `race-network-and-fetch-handler` is used, postpone the invalidation and
+  // destruction until following conditions are satisfied:
+  // 1) Fetch event is completed.
+  // 2) The data pipe for the fetch handler is successfully consumed or aborted
+  //    in `race_network_request_url_loader_client_`. This is considered only
+  //    when `kServiceWorkerStaticRouterRaceRequestFix2` is enabled:
+  if (dispatched_preload_type() == DispatchedPreloadType::kRaceNetworkRequest) {
+    CHECK(race_network_request_url_loader_client_.has_value());
+    if (!did_dispatch_event_) {
+      return true;
     }
+    if (base::FeatureList::IsEnabled(
+            features::kServiceWorkerStaticRouterRaceRequestFix2) &&
+        !race_network_request_url_loader_client_
+             ->clone_response_for_fetch_handler_completed_or_connection_closed()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void ServiceWorkerMainResourceLoader::InvalidateAndDeleteIfNeeded() {
+  if (ShouldDelayDeletion()) {
+    CHECK(fetch_dispatcher_);
+    return;
   }
 
   // The fetch dispatcher or stream waiter may still be running. Don't let them
@@ -1281,8 +1440,18 @@ void ServiceWorkerMainResourceLoader::InvalidateAndDeleteIfNeeded() {
 }
 
 void ServiceWorkerMainResourceLoader::DeleteIfNeeded() {
-  if (!receiver_.is_bound() && is_detached_)
-    delete this;
+  bool can_delete = !receiver_.is_bound() && is_detached_;
+  if (!can_delete) {
+    return;
+  }
+  if (base::FeatureList::IsEnabled(
+          features::kServiceWorkerStaticRouterRaceRequestFix2) &&
+      ShouldDelayDeletion()) {
+    // Speculative fix to delay the object deletion until the fetch event
+    // completion. crbug.com/340949948 for more details.
+    return;
+  }
+  delete this;
 }
 
 network::mojom::ServiceWorkerStatus
@@ -1308,7 +1477,7 @@ ServiceWorkerMainResourceLoader::ConvertToServiceWorkerStatus(
   }
 }
 
-std::string
+std::string_view
 ServiceWorkerMainResourceLoader::GetInitialServiceWorkerStatusString() {
   CHECK(initial_service_worker_status_);
   switch (*initial_service_worker_status_) {
@@ -1413,6 +1582,15 @@ bool ServiceWorkerMainResourceLoader::IsEligibleForRecordingTimingMetrics() {
     return false;
   }
 
+  // When the synthetic response is used, do not record metrics since it neither
+  // starts a service worker nor dispatches a fetch event.
+  //
+  // TODO(crbug.com/448235805): Revisit this to ensure if all metrics are really
+  // not needed for the synthetic response.
+  if (is_synthetic_response_used_) {
+    return false;
+  }
+
   if (!ShouldRecordServiceWorkerFetchStart()) {
     return false;
   }
@@ -1423,22 +1601,23 @@ bool ServiceWorkerMainResourceLoader::IsEligibleForRecordingTimingMetrics() {
 }
 
 void ServiceWorkerMainResourceLoader::RecordFindRegistrationToCompletedTrace() {
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP1(
-      "ServiceWorker", kHistogramLoadTiming, this,
+  TRACE_EVENT_BEGIN(
+      "ServiceWorker", kHistogramLoadTiming, perfetto::Track::FromPointer(this),
       find_registration_start_time_, "url", resource_request_.url);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker", kHistogramLoadTiming, this, completion_time_);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  completion_time_);
 }
 
 void ServiceWorkerMainResourceLoader::
     RecordFindRegistrationToRequestStartTiming() {
   const base::TimeTicks request_start =
       response_head_->load_timing.request_start;
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP1(
-      "ServiceWorker", "FindRegistrationToRequestStart", this,
-      find_registration_start_time_, "url", resource_request_.url);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker", "FindRegistrationToRequestStart", this, request_start);
+  TRACE_EVENT_BEGIN("ServiceWorker", "FindRegistrationToRequestStart",
+                    perfetto::Track::FromPointer(this),
+                    find_registration_start_time_, "url",
+                    resource_request_.url);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  request_start);
 
   base::UmaHistogramMediumTimes(
       base::StrCat({kHistogramLoadTiming, ".FindRegistrationToRequestStart"}),
@@ -1488,20 +1667,19 @@ void ServiceWorkerMainResourceLoader::
       base::StrCat({kHistogramLoadTiming, ".StartToForwardServiceWorker.",
                     GetInitialServiceWorkerStatusString()}),
       load_timing.service_worker_start_time - load_timing.request_start);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "ServiceWorker", "RequestStartToForwardServiceWorker", this,
-      load_timing.request_start);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker", "RequestStartToForwardServiceWorker", this,
-      load_timing.service_worker_start_time);
+  TRACE_EVENT_BEGIN("ServiceWorker", "RequestStartToForwardServiceWorker",
+                    perfetto::Track::FromPointer(this),
+                    load_timing.request_start);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  load_timing.service_worker_start_time);
 }
 
 void ServiceWorkerMainResourceLoader::
     RecordForwardServiceWorkerToWorkerReadyTiming() {
   const net::LoadTimingInfo& load_timing = response_head_->load_timing;
-  const std::string navigation_type_string =
+  const std::string_view navigation_type_string =
       ComposeNavigationTypeString(resource_request_);
-  const std::string is_browser_startup_completed_str =
+  const std::string_view is_browser_startup_completed_str =
       is_browser_startup_completed_ ? "BrowserStartupCompleted"
                                     : "BrowserStartupNotCompleted";
   base::TimeDelta time = load_timing.service_worker_ready_time -
@@ -1525,23 +1703,18 @@ void ServiceWorkerMainResourceLoader::
           {kHistogramLoadTiming, ".ForwardServiceWorkerToWorkerReady2.",
            GetInitialServiceWorkerStatusString(), ".", navigation_type_string}),
       time);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP1(
+  TRACE_EVENT_BEGIN(
       "ServiceWorker",
-      base::StrCat({"ForwardServiceWorkerToWorkerReady.",
-                    GetInitialServiceWorkerStatusString(), ".",
-                    navigation_type_string, ".",
-                    is_browser_startup_completed_str})
-          .c_str(),
-      this, load_timing.service_worker_start_time,
+      perfetto::StaticString(
+          base::StrCat({"ForwardServiceWorkerToWorkerReady.",
+                        GetInitialServiceWorkerStatusString(), ".",
+                        navigation_type_string, ".",
+                        is_browser_startup_completed_str})
+              .c_str()),
+      perfetto::Track::FromPointer(this), load_timing.service_worker_start_time,
       "initial_service_worker_status", GetInitialServiceWorkerStatusString());
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker",
-      base::StrCat({"ForwardServiceWorkerToWorkerReady.",
-                    GetInitialServiceWorkerStatusString(), ".",
-                    navigation_type_string, ".",
-                    is_browser_startup_completed_str})
-          .c_str(),
-      this, load_timing.service_worker_ready_time);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  load_timing.service_worker_ready_time);
 }
 
 void ServiceWorkerMainResourceLoader::
@@ -1557,12 +1730,11 @@ void ServiceWorkerMainResourceLoader::
                     GetInitialServiceWorkerStatusString()}),
       fetch_event_timing_->dispatch_event_time -
           load_timing.service_worker_ready_time);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "ServiceWorker", "WorkerReadyToFetchHandlerStart", this,
-      load_timing.service_worker_ready_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker", "WorkerReadyToFetchHandlerStart", this,
-      fetch_event_timing_->dispatch_event_time);
+  TRACE_EVENT_BEGIN("ServiceWorker", "WorkerReadyToFetchHandlerStart",
+                    perfetto::Track::FromPointer(this),
+                    load_timing.service_worker_ready_time);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  fetch_event_timing_->dispatch_event_time);
 }
 
 void ServiceWorkerMainResourceLoader::
@@ -1577,12 +1749,11 @@ void ServiceWorkerMainResourceLoader::
                                         GetInitialServiceWorkerStatusString()}),
                           fetch_event_timing_->respond_with_settled_time -
                               fetch_event_timing_->dispatch_event_time);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "ServiceWorker", "FetchHandlerStartToFetchHandlerEnd", this,
-      fetch_event_timing_->dispatch_event_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker", "FetchHandlerStartToFetchHandlerEnd", this,
-      fetch_event_timing_->respond_with_settled_time);
+  TRACE_EVENT_BEGIN("ServiceWorker", "FetchHandlerStartToFetchHandlerEnd",
+                    perfetto::Track::FromPointer(this),
+                    fetch_event_timing_->dispatch_event_time);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  fetch_event_timing_->respond_with_settled_time);
 }
 
 void ServiceWorkerMainResourceLoader::
@@ -1598,12 +1769,11 @@ void ServiceWorkerMainResourceLoader::
                     GetInitialServiceWorkerStatusString()}),
       load_timing.receive_headers_end -
           fetch_event_timing_->respond_with_settled_time);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "ServiceWorker", "FetchHandlerEndToResponseReceived", this,
-      fetch_event_timing_->respond_with_settled_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker", "FetchHandlerEndToResponseReceived", this,
-      load_timing.receive_headers_end);
+  TRACE_EVENT_BEGIN("ServiceWorker", "FetchHandlerEndToResponseReceived",
+                    perfetto::Track::FromPointer(this),
+                    fetch_event_timing_->respond_with_settled_time);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  load_timing.receive_headers_end);
 }
 
 void ServiceWorkerMainResourceLoader::
@@ -1616,13 +1786,14 @@ void ServiceWorkerMainResourceLoader::
       base::StrCat({kHistogramLoadTiming, ".ResponseReceivedToCompleted2.",
                     GetInitialServiceWorkerStatusString()}),
       completion_time_ - load_timing.receive_headers_end);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP1(
-      "ServiceWorker", "ResponseReceivedToCompleted", this,
-      load_timing.receive_headers_end, "fetch_response_source",
+  TRACE_EVENT_BEGIN(
+      "ServiceWorker", "ResponseReceivedToCompleted",
+      perfetto::Track::FromPointer(this), load_timing.receive_headers_end,
+      "fetch_response_source",
       blink::ServiceWorkerLoaderHelpers::FetchResponseSourceToSuffix(
           response_source_));
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker", "ResponseReceivedToCompleted", this, completion_time_);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  completion_time_);
   // Same as above, breakdown by response source.
   base::UmaHistogramMediumTimes(
       base::StrCat(
@@ -1694,12 +1865,11 @@ void ServiceWorkerMainResourceLoader::
       base::StrCat({kHistogramLoadTiming, ".FetchHandlerEndToFallbackNetwork.",
                     GetInitialServiceWorkerStatusString()}),
       completion_time_ - fetch_event_timing_->respond_with_settled_time);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP0(
-      "ServiceWorker", "FetchHandlerEndToFallbackNetwork", this,
-      fetch_event_timing_->respond_with_settled_time);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP0(
-      "ServiceWorker", "FetchHandlerEndToFallbackNetwork", this,
-      completion_time_);
+  TRACE_EVENT_BEGIN("ServiceWorker", "FetchHandlerEndToFallbackNetwork",
+                    perfetto::Track::FromPointer(this),
+                    fetch_event_timing_->respond_with_settled_time);
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
+                  completion_time_);
 }
 
 void ServiceWorkerMainResourceLoader::RecordFetchEventHandlerMetrics(
@@ -1726,11 +1896,8 @@ void ServiceWorkerMainResourceLoader::TransitionToStatus(Status new_status) {
     case Status::kStarted:
       DCHECK_EQ(status_, Status::kNotStarted);
       break;
-    case Status::kSentHeader:
-      DCHECK_EQ(status_, Status::kStarted);
-      break;
     case Status::kSentBody:
-      DCHECK_EQ(status_, Status::kSentHeader);
+      DCHECK_EQ(status_, Status::kStarted);
       break;
     case Status::kCompleted:
       DCHECK(
@@ -1738,10 +1905,9 @@ void ServiceWorkerMainResourceLoader::TransitionToStatus(Status new_status) {
           status_ == Status::kNotStarted ||
           // Network fallback after interception.
           status_ == Status::kStarted ||
-          // Pipe creation failure for empty response.
-          status_ == Status::kSentHeader ||
           // Success case or error while sending the response's body.
-          status_ == Status::kSentBody);
+          status_ == Status::kSentBody)
+          << static_cast<int>(status_);
       break;
   }
 #endif  // DCHECK_IS_ON()
@@ -1753,6 +1919,35 @@ void ServiceWorkerMainResourceLoader::TransitionToStatus(Status new_status) {
 
 bool ServiceWorkerMainResourceLoader::IsMainResourceLoader() {
   return true;
+}
+
+void ServiceWorkerMainResourceLoader::CreateAndRunCacheMatcher(
+    const std::optional<std::string>& cache_name,
+    scoped_refptr<ServiceWorkerVersion> active_worker) {
+  cache_matcher_ = std::make_unique<ServiceWorkerCacheStorageMatcher>(
+      cache_name, blink::mojom::FetchAPIRequest::From(resource_request_),
+      active_worker,
+      base::BindOnce(&ServiceWorkerMainResourceLoader::DidDispatchFetchEvent,
+                     weak_factory_.GetWeakPtr()));
+  cache_matcher_->Run();
+  // If the kServiceWorkerStaticRouterStartServiceWorker feature is
+  // enabled, it starts the ServiceWorker manually since we don't
+  // instantiate ServiceWorkerFetchDispatcher, which involves the
+  // ServiceWorker startup.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](scoped_refptr<ServiceWorkerVersion> active_worker) {
+            if (active_worker->running_status() !=
+                    blink::EmbeddedWorkerStatus::kRunning &&
+                base::FeatureList::IsEnabled(
+                    features::kServiceWorkerStaticRouterStartServiceWorker)) {
+              active_worker->StartWorker(
+                  ServiceWorkerMetrics::EventType::STATIC_ROUTER,
+                  base::DoNothing());
+            }
+          },
+          active_worker));
 }
 
 ServiceWorkerMainResourceLoaderWrapper::ServiceWorkerMainResourceLoaderWrapper(

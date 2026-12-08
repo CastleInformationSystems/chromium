@@ -2,15 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/strings/strcat.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "chrome/browser/collaboration/messaging/messaging_backend_service_factory.h"
 #include "chrome/browser/data_sharing/data_sharing_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_metrics.h"
-#include "chrome/browser/ui/tabs/tab_group.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
@@ -21,12 +23,12 @@
 #include "chrome/browser/ui/views/tabs/recent_activity_bubble_dialog_view.h"
 #include "chrome/browser/ui/views/tabs/tab_group_header.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
+#include "chrome/browser/ui/views/test/tab_strip_interactive_test_mixin.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/collaboration/public/messaging/activity_log.h"
 #include "components/data_sharing/public/data_sharing_service.h"
 #include "components/data_sharing/public/features.h"
 #include "components/data_sharing/public/group_data.h"
-#include "components/saved_tab_groups/internal/tab_group_sync_service_impl.h"
 #include "components/saved_tab_groups/public/features.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/signin/public/base/consent_level.h"
@@ -34,6 +36,7 @@
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "components/tabs/public/tab_group.h"
 #include "content/public/test/browser_test.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/gaia_id.h"
@@ -52,25 +55,41 @@ constexpr char kSkipPixelTestsReason[] = "Should only run in pixel_tests.";
 constexpr char kRecallHistogram[] = "TabGroups.Shared.Recall.Desktop";
 constexpr char kManageHistogram[] = "TabGroups.Shared.Manage.Desktop";
 
-class SharedTabGroupInteractiveUiTest : public InteractiveBrowserTest {
+struct SharedTabGroupInteractiveUiTestParams {
+  bool page_actions_migration_enabled = false;
+};
+
+class SharedTabGroupInteractiveUiTest
+    : public TabStripInteractiveTestMixin<InteractiveBrowserTest>,
+      public ::testing::WithParamInterface<
+          SharedTabGroupInteractiveUiTestParams> {
  public:
   SharedTabGroupInteractiveUiTest() = default;
   ~SharedTabGroupInteractiveUiTest() override = default;
 
   void SetUp() override {
-    scoped_feature_list_.InitWithFeatures(
-        {tab_groups::kTabGroupsSaveV2,
-         tab_groups::kTabGroupSyncServiceDesktopMigration,
-         data_sharing::features::kDataSharingFeature},
-        {});
-    InProcessBrowserTest::SetUp();
-  }
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {data_sharing::features::kDataSharingFeature, {}},
+        {features::kTabGroupMenuImprovements, {}},
+        {features::kTabGroupMenuMoreEntryPoints, {}}};
 
-  MultiStep FinishTabstripAnimations() {
-    return Steps(WaitForShow(kTabStripElementId),
-                 WithView(kTabStripElementId, [](TabStrip* tab_strip) {
-                   tab_strip->StopAnimating(true);
-                 }).SetDescription("FinishTabstripAnimation"));
+    std::vector<base::test::FeatureRef> disabled_features = {};
+
+    enabled_features.push_back({
+        features::kPageActionsMigration,
+        {
+            {
+                features::kPageActionsMigrationCollaborationMessaging.name,
+                GetParam().page_actions_migration_enabled ? "true" : "false",
+            },
+        },
+    });
+
+    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                       disabled_features);
+    CHECK_EQ(IsPageActionMigrated(PageActionIconType::kCollaborationMessaging),
+             GetParam().page_actions_migration_enabled);
+    InProcessBrowserTest::SetUp();
   }
 
   MultiStep ShowBookmarksBar() {
@@ -78,20 +97,6 @@ class SharedTabGroupInteractiveUiTest : public InteractiveBrowserTest {
                  SelectMenuItem(AppMenuModel::kBookmarksMenuItem),
                  SelectMenuItem(BookmarkSubMenuModel::kShowBookmarkBarMenuItem),
                  WaitForShow(kBookmarkBarElementId));
-  }
-
-  MultiStep HoverTabAt(int index) {
-    const char kTabToHover[] = "Tab to hover";
-    return Steps(NameDescendantViewByType<Tab>(kBrowserViewElementId,
-                                               kTabToHover, index),
-                 MoveMouseTo(kTabToHover));
-  }
-
-  MultiStep HoverTabGroupHeader(TabGroupId group_id) {
-    const char kTabGroupHeaderToHover[] = "Tab group header to hover";
-    return Steps(FinishTabstripAnimations(),
-                 NameTabGroupHeaderView(group_id, kTabGroupHeaderToHover),
-                 MoveMouseTo(kTabGroupHeaderToHover));
   }
 
   MultiStep NameTabGroupHeaderView(TabGroupId group_id, std::string name) {
@@ -116,11 +121,11 @@ class SharedTabGroupInteractiveUiTest : public InteractiveBrowserTest {
   }
 
   void ShareTabGroup(TabGroupId group_id,
-                     std::string collaboration_id,
+                     syncer::CollaborationId collaboration_id,
                      data_sharing::MemberRole member_role,
                      bool should_sign_in) {
-    TabGroupSyncServiceImpl* service = static_cast<TabGroupSyncServiceImpl*>(
-        TabGroupSyncServiceFactory::GetForProfile(browser()->profile()));
+    TabGroupSyncService* service =
+        TabGroupSyncServiceFactory::GetForProfile(browser()->profile());
     service->MakeTabGroupSharedForTesting(group_id, collaboration_id);
 
     // Additional Properties.
@@ -150,7 +155,7 @@ class SharedTabGroupInteractiveUiTest : public InteractiveBrowserTest {
         data_sharing::GroupMember(gaia_id_to_use, display_name, email,
                                   member_role, avatar_url, given_name);
     data_sharing::GroupData group_data =
-        data_sharing::GroupData(data_sharing::GroupId(collaboration_id),
+        data_sharing::GroupData(data_sharing::GroupId(collaboration_id.value()),
                                 display_name, {group_member}, {}, access_token);
 
     data_sharing_service()->AddGroupDataForTesting(std::move(group_data));
@@ -204,9 +209,9 @@ class SharedTabGroupInteractiveUiTest : public InteractiveBrowserTest {
 
 // Verify the feedback button is only shown when there is at least one shared
 // tab group in the current browser.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest, FeedbackButtonVisible) {
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest, FeedbackButtonVisible) {
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   // Manually activate an inactive tab since the test version of
@@ -227,10 +232,10 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest, FeedbackButtonVisible) {
 }
 
 // Take a screenshot of the shared tab group in app menu > tab groups.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        SharedTabGroupInAppMenu) {
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   RunTestSequence(WaitForShow(kTabGroupHeaderElementId),
@@ -249,10 +254,10 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
 }
 
 // Take a screenshot of the shared tab group in the everything menu.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        SharedTabGroupInEverythingMenu) {
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   RunTestSequence(
@@ -268,19 +273,20 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
 }
 
 // Take a screenshot of the shared tab group in the TabStrip.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        SharedTabGroupInTabStrip) {
   const char kTabGroupHeaderToScreenshot[] = "Tab group header to hover";
 
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   // TODO(crbug.com/380088920): Manually trigger a layout until we have a way to
   // know when the entity tracker is initialized.
   TabGroup* tab_group =
       browser()->tab_strip_model()->group_model()->GetTabGroup(group_id);
-  tab_group->SetVisualData(*tab_group->visual_data());
+  browser()->tab_strip_model()->ChangeTabGroupVisuals(
+      group_id, *tab_group->visual_data());
 
   RunTestSequence(WaitForShow(kTabGroupHeaderElementId),
                   FinishTabstripAnimations(),
@@ -293,18 +299,19 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
 
 // Verify the closed metric is recorded when a shared group is closed from the
 // TabGroupEditorBubble.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        RecordMetricOnSharedGroupClosing) {
   base::HistogramTester histogram_tester;
 
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   RunTestSequence(WaitForShow(kTabGroupHeaderElementId),
                   FinishTabstripAnimations(), HoverTabGroupHeader(group_id),
                   ClickMouse(ui_controls::RIGHT),
                   WaitForShow(kTabGroupEditorBubbleId),
+                  EnsurePresent(kTabGroupEditorBubbleCloseGroupButtonId),
                   PressButton(kTabGroupEditorBubbleCloseGroupButtonId),
                   WaitForHide(kTabGroupEditorBubbleCloseGroupButtonId),
                   FinishTabstripAnimations());
@@ -316,12 +323,12 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
 
 // Verify the OpenedFromBookmarksBar metric is recorded when a shared group is
 // opened from the bookmarks bar.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        RecordMetricOnSharedGroupOpeningFromBookmarksBar) {
   ::base::HistogramTester histogram_tester;
 
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   // Close the tab group.
@@ -330,50 +337,56 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
   RunTestSequence(FinishTabstripAnimations(), ShowBookmarksBar(),
                   EnsurePresent(kSavedTabGroupButtonElementId),
                   PressButton(kSavedTabGroupButtonElementId),
-                  FinishTabstripAnimations());
+                  WaitForShow(STGTabsMenuModel::kOpenGroup),
+                  SelectMenuItem(STGTabsMenuModel::kOpenGroup),
+                  WaitForShow(kTabGroupHeaderElementId));
 
   histogram_tester.ExpectUniqueSample(
       kRecallHistogram,
       saved_tab_groups::metrics::SharedTabGroupRecallTypeDesktop::
-          kOpenedFromBookmarksBar,
+          kOpenedFromSubmenuFromBookmarksBar,
       1);
 }
 
 // Verify the OpenedFromEverythingMenu metric is recorded when a shared group is
 // opened from the everything menu.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        RecordMetricOnSharedGroupOpeningFromEverythingMenu) {
+
   ::base::HistogramTester histogram_tester;
 
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   // Close the tab group.
   browser()->tab_strip_model()->CloseAllTabsInGroup(group_id);
 
-  RunTestSequence(
-      FinishTabstripAnimations(), ShowBookmarksBar(),
-      PressButton(kSavedTabGroupOverflowButtonElementId),
-      SelectMenuItem(STGEverythingMenu::kTabGroup), FinishTabstripAnimations(),
-      // Close the everything menu to prevent flakes on mac.
-      HoverTabAt(0), ClickMouse(), WaitForHide(STGEverythingMenu::kTabGroup));
+  RunTestSequence(FinishTabstripAnimations(), ShowBookmarksBar(),
+                  PressButton(kSavedTabGroupOverflowButtonElementId),
+                  SelectMenuItem(STGEverythingMenu::kTabGroup),
+                  WaitForShow(STGTabsMenuModel::kOpenGroup),
+                  SelectMenuItem(STGTabsMenuModel::kOpenGroup),
+                  WaitForShow(kTabGroupHeaderElementId),
+                  // Close the everything menu to prevent flakes on mac.
+                  HoverTabAt(0), ClickMouse(),
+                  WaitForHide(STGEverythingMenu::kTabGroup));
 
   histogram_tester.ExpectUniqueSample(
       kRecallHistogram,
       saved_tab_groups::metrics::SharedTabGroupRecallTypeDesktop::
-          kOpenedFromEverythingMenu,
+          kOpenedFromSubmenuFromEverythingMenu,
       1);
 }
 
 // Verify the OpenedFromSubmenu metric is recoreded when a shared group is
 // opened from the app menu > tab groups sub menu.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        RecordMetricOnSharedGroupOpeningFromAppMenu) {
   ::base::HistogramTester histogram_tester;
 
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   // Close the tab group.
@@ -385,7 +398,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
                   SelectMenuItem(AppMenuModel::kTabGroupsMenuItem),
                   SelectMenuItem(STGEverythingMenu::kTabGroup),
                   SelectMenuItem(STGTabsMenuModel::kOpenGroup),
-                  FinishTabstripAnimations(),
+                  WaitForShow(kTabGroupHeaderElementId),
                   // Close the app menu to prevent flakes on mac.
                   HoverTabAt(0), ClickMouse(),
                   WaitForHide(AppMenuModel::kTabGroupsMenuItem));
@@ -393,13 +406,13 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
   histogram_tester.ExpectUniqueSample(
       kRecallHistogram,
       saved_tab_groups::metrics::SharedTabGroupRecallTypeDesktop::
-          kOpenedFromSubmenu,
+          kOpenedFromSubmenuFromAppMenu,
       1);
 }
 
 // Verify the ShareGroup metric is recorded when the "Share group" button is
 // pressed in the tab group editor bubble.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        RecordMetricWhenShareGroupPressed) {
   ::base::HistogramTester histogram_tester;
 
@@ -422,12 +435,12 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
 
 // Verify the ManageGroup metric is recorded when the "Manage group" button is
 // pressed in the tab group editor bubble.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        RecordMetricWhenManagedGroupPressed) {
   ::base::HistogramTester histogram_tester;
 
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   RunTestSequence(
@@ -447,12 +460,12 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
 
 // Verify the DeleteGroup metric is recorded when the "Delete group" button is
 // pressed in the tab group editor bubble.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        RecordMetricWhenDeleteGroupPressed) {
   ::base::HistogramTester histogram_tester;
 
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kOwner, /*should_sign_in=*/false);
 
   RunTestSequence(
@@ -460,9 +473,10 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
       HoverTabGroupHeader(group_id), ClickMouse(ui_controls::RIGHT),
       WaitForShow(kTabGroupEditorBubbleId),
       PressButton(kTabGroupEditorBubbleDeleteGroupButtonId),
-      WaitForShow(kDeletionDialogCancelButtonId),
-      PressButton(kDeletionDialogCancelButtonId),
-      WaitForHide(kDeletionDialogCancelButtonId), FinishTabstripAnimations());
+      WaitForShow(kDataSharingSigninPromptDialogCancelButtonElementId),
+      PressButton(kDataSharingSigninPromptDialogCancelButtonElementId),
+      WaitForHide(kDataSharingSigninPromptDialogCancelButtonElementId),
+      FinishTabstripAnimations());
 
   histogram_tester.ExpectUniqueSample(
       kManageHistogram,
@@ -472,53 +486,73 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
 
 // Verify members see the leave group button instead of the delete button and
 // that pressing the leave group buttons displays a dialog.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest, LeaveGroupPressed) {
+
+// Disable flaky test under Windows ASAN.  http://crbug.com/421907007
+#if defined(ADDRESS_SANITIZER) && BUILDFLAG(IS_WIN)
+#define MAYBE_LeaveGroupPressed DISABLED_LeaveGroupPressed
+#else
+#define MAYBE_LeaveGroupPressed LeaveGroupPressed
+#endif
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
+                       MAYBE_LeaveGroupPressed) {
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kMember, /*should_sign_in=*/true);
 
-  RunTestSequence(
-      WaitForShow(kTabGroupHeaderElementId), FinishTabstripAnimations(),
-      HoverTabGroupHeader(group_id), ClickMouse(ui_controls::RIGHT),
-      WaitForShow(kTabGroupEditorBubbleId),
-      PressButton(kTabGroupEditorBubbleLeaveGroupButtonId),
-      WaitForHide(kTabGroupEditorBubbleLeaveGroupButtonId),
-      WaitForShow(kDeletionDialogCancelButtonId),
-      PressButton(kDeletionDialogCancelButtonId),
-      WaitForHide(kDeletionDialogCancelButtonId), FinishTabstripAnimations());
+  RunTestSequence(WaitForShow(kTabGroupHeaderElementId),
+                  FinishTabstripAnimations(), HoverTabGroupHeader(group_id),
+                  ClickMouse(ui_controls::RIGHT),
+                  WaitForShow(kTabGroupEditorBubbleId),
+                  EnsurePresent(kTabGroupEditorBubbleLeaveGroupButtonId),
+                  FinishTabstripAnimations());
 }
 
 // Verify members see the leave group button instead of the delete button in the
 // context menu of a tab group. Pressing the button displays a dialog.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest,
                        LeaveGroupPressedFromContextMenu) {
   TabGroupId group_id = CreateNewTabGroup();
-  ShareTabGroup(group_id, "fake_collaboration_id",
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
                 data_sharing::MemberRole::kMember, /*should_sign_in=*/true);
+
+  RunTestSequence(WaitForShow(kTabGroupHeaderElementId),
+                  FinishTabstripAnimations(),
+                  PressButton(kToolbarAppMenuButtonElementId),
+                  WaitForShow(AppMenuModel::kTabGroupsMenuItem),
+                  SelectMenuItem(AppMenuModel::kTabGroupsMenuItem),
+                  SelectMenuItem(STGEverythingMenu::kTabGroup),
+                  EnsurePresent(STGTabsMenuModel::kLeaveGroupMenuItem),
+                  FinishTabstripAnimations());
+}
+
+// Verify remove last tab will display the close last tab dialog.
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest, GroupCloseLastTab) {
+  TabGroupId group_id = CreateNewTabGroup();
+  ShareTabGroup(group_id, syncer::CollaborationId("fake_collaboration_id"),
+                data_sharing::MemberRole::kMember, /*should_sign_in=*/false);
 
   RunTestSequence(
       WaitForShow(kTabGroupHeaderElementId), FinishTabstripAnimations(),
-      PressButton(kToolbarAppMenuButtonElementId),
-      WaitForShow(AppMenuModel::kTabGroupsMenuItem),
-      SelectMenuItem(AppMenuModel::kTabGroupsMenuItem),
-      SelectMenuItem(STGEverythingMenu::kTabGroup),
-      EnsurePresent(STGTabsMenuModel::kLeaveGroupMenuItem),
-      SelectMenuItem(STGTabsMenuModel::kLeaveGroupMenuItem),
-      WaitForShow(kDeletionDialogCancelButtonId),
-      PressButton(kDeletionDialogCancelButtonId), FinishTabstripAnimations(),
-      WaitForHide(kDeletionDialogCancelButtonId));
+      Do([&]() {
+        browser()->tab_strip_model()->ActivateTabAt(0);
+        chrome::CloseTab(browser());
+      }),
+      WaitForShow(kDataSharingSigninPromptDialogCancelButtonElementId),
+      PressButton(kDataSharingSigninPromptDialogCancelButtonElementId),
+      WaitForHide(kDataSharingSigninPromptDialogCancelButtonElementId),
+      FinishTabstripAnimations());
 }
 
 // Verify members see the recent activity button when activity exists.
-IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest, RecentActivity) {
-  std::string collaboration_id = "fake_collaboration_id";
+IN_PROC_BROWSER_TEST_P(SharedTabGroupInteractiveUiTest, RecentActivity) {
+  syncer::CollaborationId collaboration_id("fake_collaboration_id");
   TabGroupId group_id = CreateNewTabGroup();
   ShareTabGroup(group_id, collaboration_id, data_sharing::MemberRole::kMember,
                 /*should_sign_in=*/false);
 
-  auto log = CreateActivityLog(collaboration_id);
+  auto log = CreateActivityLog(collaboration_id.value());
   messaging_service()->AddActivityLogForTesting(
-      data_sharing::GroupId(collaboration_id), log);
+      data_sharing::GroupId(collaboration_id.value()), log);
 
   RunTestSequence(
       WaitForShow(kTabGroupHeaderElementId), FinishTabstripAnimations(),
@@ -528,5 +562,23 @@ IN_PROC_BROWSER_TEST_F(SharedTabGroupInteractiveUiTest, RecentActivity) {
       ClickMouse(), WaitForHide(kRecentActivityBubbleDialogId),
       FinishTabstripAnimations());
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SharedTabGroupInteractiveUiTest,
+    ::testing::Values(
+        SharedTabGroupInteractiveUiTestParams{
+            .page_actions_migration_enabled = false,
+        },
+        SharedTabGroupInteractiveUiTestParams{
+            .page_actions_migration_enabled = true,
+        }),
+    [](const ::testing::TestParamInfo<
+        SharedTabGroupInteractiveUiTest::ParamType>& info) {
+      return base::StrCat({
+          info.param.page_actions_migration_enabled ? "NewPageAction"
+                                                    : "OriginalPageAction",
+      });
+    });
 
 }  // namespace tab_groups

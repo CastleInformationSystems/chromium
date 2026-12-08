@@ -31,10 +31,6 @@ using aura::Window;
 
 namespace {
 
-StatusAreaWidgetDelegate* GetStatusAreaWidgetDelegate(views::Widget* widget) {
-  return static_cast<StatusAreaWidgetDelegate*>(widget->GetContentsView());
-}
-
 class PanedWidgetDelegate : public views::WidgetDelegate {
  public:
   PanedWidgetDelegate(views::Widget* widget) : widget_(widget) {}
@@ -61,55 +57,36 @@ class PanedWidgetDelegate : public views::WidgetDelegate {
 class FocusCyclerTest : public AshTestBase {
  public:
   FocusCyclerTest() = default;
-
   FocusCyclerTest(const FocusCyclerTest&) = delete;
   FocusCyclerTest& operator=(const FocusCyclerTest&) = delete;
-
-  void SetUp() override {
-    AshTestBase::SetUp();
-
-    focus_cycler_ = std::make_unique<FocusCycler>();
-  }
-
-  void TearDown() override {
-    GetStatusAreaWidgetDelegate(GetPrimaryStatusAreaWidget())
-        ->SetFocusCyclerForTesting(nullptr);
-
-    GetPrimaryShelf()->shelf_widget()->SetFocusCycler(nullptr);
-
-    focus_cycler_.reset();
-
-    AshTestBase::TearDown();
-  }
+  ~FocusCyclerTest() override = default;
 
  protected:
   // Setup the system tray focus cycler.
-  void SetUpTrayFocusCycle() {
+  void SetUpFocusCycle() {
+    // Start with clean state.
+    focus_cycler()->ResetForTesting();
     views::Widget* system_tray_widget = GetPrimaryStatusAreaWidget();
     ASSERT_TRUE(system_tray_widget);
-    focus_cycler_->AddWidget(system_tray_widget);
-    GetStatusAreaWidgetDelegate(system_tray_widget)
-        ->SetFocusCyclerForTesting(focus_cycler());
+    focus_cycler()->AddWidget(system_tray_widget);
+    focus_cycler()->AddWidget(GetPrimaryShelf()->hotseat_widget());
   }
 
   views::Widget* GetPrimaryStatusAreaWidget() {
     return GetPrimaryShelf()->GetStatusAreaWidget();
   }
 
-  FocusCycler* focus_cycler() { return focus_cycler_.get(); }
-
-  void InstallFocusCycleOnShelf() {
-    // Add the shelf.
-    GetPrimaryShelf()->hotseat_widget()->SetFocusCycler(focus_cycler());
-  }
+  FocusCycler* focus_cycler() { return Shell::Get()->focus_cycler(); }
 
  private:
   std::unique_ptr<FocusCycler> focus_cycler_;
 };
 
 TEST_F(FocusCyclerTest, CycleFocusBrowserOnly) {
+  focus_cycler()->ResetForTesting();
+
   // Create a single test window.
-  std::unique_ptr<Window> window0(CreateTestWindowInShellWithId(0));
+  std::unique_ptr<Window> window0(CreateTestWindowInShell({.window_id = 0}));
   wm::ActivateWindow(window0.get());
   EXPECT_TRUE(wm::IsActiveWindow(window0.get()));
 
@@ -119,12 +96,10 @@ TEST_F(FocusCyclerTest, CycleFocusBrowserOnly) {
 }
 
 TEST_F(FocusCyclerTest, CycleFocusForward) {
-  SetUpTrayFocusCycle();
-
-  InstallFocusCycleOnShelf();
+  SetUpFocusCycle();
 
   // Create a single test window.
-  std::unique_ptr<Window> window0(CreateTestWindowInShellWithId(0));
+  std::unique_ptr<Window> window0(CreateTestWindowInShell({.window_id = 0}));
   wm::ActivateWindow(window0.get());
   EXPECT_TRUE(wm::IsActiveWindow(window0.get()));
 
@@ -142,12 +117,10 @@ TEST_F(FocusCyclerTest, CycleFocusForward) {
 }
 
 TEST_F(FocusCyclerTest, CycleFocusBackward) {
-  SetUpTrayFocusCycle();
-
-  InstallFocusCycleOnShelf();
+  SetUpFocusCycle();
 
   // Create a single test window.
-  std::unique_ptr<Window> window0(CreateTestWindowInShellWithId(0));
+  std::unique_ptr<Window> window0(CreateTestWindowInShell({.window_id = 0}));
   wm::ActivateWindow(window0.get());
   EXPECT_TRUE(wm::IsActiveWindow(window0.get()));
 
@@ -165,12 +138,10 @@ TEST_F(FocusCyclerTest, CycleFocusBackward) {
 }
 
 TEST_F(FocusCyclerTest, CycleFocusForwardBackward) {
-  SetUpTrayFocusCycle();
-
-  InstallFocusCycleOnShelf();
+  SetUpFocusCycle();
 
   // Create a single test window.
-  std::unique_ptr<Window> window0(CreateTestWindowInShellWithId(0));
+  std::unique_ptr<Window> window0(CreateTestWindowInShell({.window_id = 0}));
   wm::ActivateWindow(window0.get());
   EXPECT_TRUE(wm::IsActiveWindow(window0.get()));
 
@@ -200,9 +171,7 @@ TEST_F(FocusCyclerTest, CycleFocusForwardBackward) {
 }
 
 TEST_F(FocusCyclerTest, CycleFocusNoBrowser) {
-  SetUpTrayFocusCycle();
-
-  InstallFocusCycleOnShelf();
+  SetUpFocusCycle();
 
   // Add the shelf and focus it.
   focus_cycler()->FocusWidget(GetPrimaryShelf()->hotseat_widget());
@@ -230,13 +199,13 @@ TEST_F(FocusCyclerTest, CycleFocusNoBrowser) {
 
 // Tests that focus cycles from the active browser to the status area and back.
 TEST_F(FocusCyclerTest, Shelf_CycleFocusForward) {
-  SetUpTrayFocusCycle();
-  InstallFocusCycleOnShelf();
+  SetUpFocusCycle();
+
   GetPrimaryShelf()->hotseat_widget()->Hide();
 
   // Create two test windows.
-  std::unique_ptr<Window> window0(CreateTestWindowInShellWithId(0));
-  std::unique_ptr<Window> window1(CreateTestWindowInShellWithId(1));
+  std::unique_ptr<Window> window0(CreateTestWindowInShell({.window_id = 0}));
+  std::unique_ptr<Window> window1(CreateTestWindowInShell({.window_id = 1}));
   wm::ActivateWindow(window1.get());
   wm::ActivateWindow(window0.get());
   EXPECT_TRUE(wm::IsActiveWindow(window0.get()));
@@ -255,12 +224,12 @@ TEST_F(FocusCyclerTest, Shelf_CycleFocusForward) {
 }
 
 TEST_F(FocusCyclerTest, Shelf_CycleFocusBackwardInvisible) {
-  SetUpTrayFocusCycle();
-  InstallFocusCycleOnShelf();
+  SetUpFocusCycle();
+
   GetPrimaryShelf()->hotseat_widget()->Hide();
 
   // Create a single test window.
-  std::unique_ptr<Window> window0(CreateTestWindowInShellWithId(0));
+  std::unique_ptr<Window> window0(CreateTestWindowInShell({.window_id = 0}));
   wm::ActivateWindow(window0.get());
   EXPECT_TRUE(wm::IsActiveWindow(window0.get()));
 
@@ -274,9 +243,7 @@ TEST_F(FocusCyclerTest, Shelf_CycleFocusBackwardInvisible) {
 }
 
 TEST_F(FocusCyclerTest, CycleFocusThroughWindowWithPanes) {
-  SetUpTrayFocusCycle();
-
-  InstallFocusCycleOnShelf();
+  SetUpFocusCycle();
 
   std::unique_ptr<PanedWidgetDelegate> test_widget_delegate;
   std::unique_ptr<views::Widget> browser_widget(new views::Widget);
@@ -300,22 +267,22 @@ TEST_F(FocusCyclerTest, CycleFocusThroughWindowWithPanes) {
 
   views::View* view1 = new views::View;
   view1->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  pane1->AddChildView(view1);
+  pane1->AddChildViewRaw(view1);
 
   views::View* view2 = new views::View;
   view2->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  pane1->AddChildView(view2);
+  pane1->AddChildViewRaw(view2);
 
   views::AccessiblePaneView* pane2 = new views::AccessiblePaneView();
   root_view->AddChildView(pane2);
 
   views::View* view3 = new views::View;
   view3->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  pane2->AddChildView(view3);
+  pane2->AddChildViewRaw(view3);
 
   views::View* view4 = new views::View;
   view4->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  pane2->AddChildView(view4);
+  pane2->AddChildViewRaw(view4);
 
   std::vector<raw_ptr<views::View, VectorExperimental>> panes;
   panes.push_back(pane1);
@@ -381,9 +348,7 @@ TEST_F(FocusCyclerTest, CycleFocusThroughWindowWithPanes) {
 }
 
 TEST_F(FocusCyclerTest, CycleFocusThroughWindowWithPanes_MoveOntoNext) {
-  SetUpTrayFocusCycle();
-
-  InstallFocusCycleOnShelf();
+  SetUpFocusCycle();
 
   std::unique_ptr<views::Widget> browser_widget =
       std::make_unique<views::Widget>();
@@ -408,14 +373,14 @@ TEST_F(FocusCyclerTest, CycleFocusThroughWindowWithPanes_MoveOntoNext) {
 
   views::View* view1 = new views::View();
   view1->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  pane1->AddChildView(view1);
+  pane1->AddChildViewRaw(view1);
 
   views::AccessiblePaneView* pane2 = new views::AccessiblePaneView();
   root_view->AddChildView(pane2);
 
   views::View* view2 = new views::View();
   view2->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  pane2->AddChildView(view2);
+  pane2->AddChildViewRaw(view2);
 
   test_widget_delegate->SetAccessiblePanes({pane1, pane2});
 
@@ -456,24 +421,24 @@ TEST_F(FocusCyclerTest, RemoveWidgetOnDisplayRemoved) {
   UpdateDisplay("800x700");
 
   // Create a single test window.
-  std::unique_ptr<Window> window(CreateTestWindowInShellWithId(0));
+  std::unique_ptr<Window> window(CreateTestWindowInShell({.window_id = 0}));
   wm::ActivateWindow(window.get());
   EXPECT_TRUE(wm::IsActiveWindow(window.get()));
 
   // Cycle focus to the navigation widget.
-  Shell::Get()->focus_cycler()->RotateFocus(FocusCycler::FORWARD);
+  focus_cycler()->RotateFocus(FocusCycler::FORWARD);
   EXPECT_TRUE(GetPrimaryShelf()->navigation_widget()->IsActive());
 
   // Cycle focus to the hotseat widget.
-  Shell::Get()->focus_cycler()->RotateFocus(FocusCycler::FORWARD);
+  focus_cycler()->RotateFocus(FocusCycler::FORWARD);
   EXPECT_TRUE(GetPrimaryShelf()->hotseat_widget()->IsActive());
 
   // Cycle focus to the status area.
-  Shell::Get()->focus_cycler()->RotateFocus(FocusCycler::FORWARD);
+  focus_cycler()->RotateFocus(FocusCycler::FORWARD);
   EXPECT_TRUE(GetPrimaryStatusAreaWidget()->IsActive());
 
   // Cycle focus should go back to the browser.
-  Shell::Get()->focus_cycler()->RotateFocus(FocusCycler::FORWARD);
+  focus_cycler()->RotateFocus(FocusCycler::FORWARD);
   EXPECT_TRUE(wm::IsActiveWindow(window.get()));
 }
 

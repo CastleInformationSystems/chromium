@@ -13,6 +13,10 @@
 #include <setupapi.h>
 #include <stddef.h>
 
+// LogSeverity is both a macro in setupapi.h and an enum in absl, which is used
+// indirectly via //base.
+#undef LogSeverity
+
 #include <utility>
 
 #include "base/command_line.h"
@@ -168,9 +172,9 @@ void AudioManagerWin::GetAudioDeviceNamesImpl(bool input,
   DCHECK(device_names->empty());
   // Enumerate all active audio-endpoint capture devices.
   if (input)
-    GetInputDeviceNamesWin(device_names);
+    GetInputDeviceNamesWin(device_names, GetEnumerationLogCallback());
   else
-    GetOutputDeviceNamesWin(device_names);
+    GetOutputDeviceNamesWin(device_names, GetEnumerationLogCallback());
 
   if (!device_names->empty()) {
     device_names->push_front(AudioDeviceName::CreateCommunications());
@@ -192,8 +196,8 @@ void AudioManagerWin::GetAudioOutputDeviceNames(
 AudioParameters AudioManagerWin::GetInputStreamParameters(
     const std::string& device_id) {
   AudioParameters parameters;
-  HRESULT hr =
-      CoreAudioUtil::GetPreferredAudioParameters(device_id, false, &parameters);
+  HRESULT hr = CoreAudioUtil::GetPreferredAudioParameters(
+      device_id, /*is_output_device=*/false, &parameters);
 
   if (FAILED(hr) || !parameters.IsValid()) {
     LOG(WARNING) << "Unable to get preferred audio params for " << device_id
@@ -212,11 +216,6 @@ AudioParameters AudioManagerWin::GetInputStreamParameters(
   if (user_buffer_size)
     parameters.set_frames_per_buffer(user_buffer_size);
 
-  if (IsEchoCancellationSupported(device_id)) {
-    parameters.set_effects(parameters.effects() |
-                           AudioParameters::ECHO_CANCELLER);
-  }
-
   return parameters;
 }
 
@@ -225,7 +224,7 @@ std::string AudioManagerWin::GetAssociatedOutputDeviceID(
   return CoreAudioUtil::GetMatchingOutputDeviceID(input_device_id);
 }
 
-const char* AudioManagerWin::GetName() {
+const std::string_view AudioManagerWin::GetName() {
   return "Windows";
 }
 
@@ -243,6 +242,7 @@ AudioOutputStream* AudioManagerWin::MakeLinearOutputStream(
                                          WAVE_MAPPER);
 }
 
+#if BUILDFLAG(ENABLE_PASSTHROUGH_AUDIO_CODECS)
 AudioOutputStream* AudioManagerWin::MakeBitstreamOutputStream(
     const AudioParameters& params,
     const std::string& device_id,
@@ -253,6 +253,7 @@ AudioOutputStream* AudioManagerWin::MakeBitstreamOutputStream(
   return nullptr;
 #endif  // BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
 }
+#endif
 
 // Factory for the implementations of AudioOutputStream for
 // AUDIO_PCM_LOW_LATENCY mode. Two implementations should suffice most
@@ -263,13 +264,7 @@ AudioOutputStream* AudioManagerWin::MakeLowLatencyOutputStream(
     const AudioParameters& params,
     const std::string& device_id,
     const LogCallback& log_callback) {
-#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
-  DCHECK(params.format() == AudioParameters::AUDIO_BITSTREAM_DTS ||
-         params.format() == AudioParameters::AUDIO_PCM_LOW_LATENCY)
-      << params.format();
-#else
   DCHECK_EQ(params.format(), AudioParameters::AUDIO_PCM_LOW_LATENCY);
-#endif
 
   if (params.channels() > kWinMaxChannels)
     return nullptr;
@@ -327,20 +322,6 @@ std::string AudioManagerWin::GetCommunicationsInputDeviceID() {
 
 std::string AudioManagerWin::GetCommunicationsOutputDeviceID() {
   return CoreAudioUtil::GetCommunicationsOutputDeviceID();
-}
-
-bool AudioManagerWin::IsEchoCancellationSupported(
-    const std::string& audio_device_id) {
-  if (!media::IsSystemEchoCancellationEnforced()) {
-    return false;
-  }
-
-  if (AudioDeviceDescription::IsLoopbackDevice(audio_device_id)) {
-    VLOG(1) << "Native system AEC can't be applied for loopback devices";
-    return false;
-  }
-
-  return true;
 }
 
 AudioParameters AudioManagerWin::GetPreferredOutputStreamParameters(

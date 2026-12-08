@@ -56,6 +56,7 @@ class CORE_EXPORT HTMLTextAreaElement final : public TextControlElement {
   String defaultValue() const;
   void setDefaultValue(const String&);
   int textLength() const { return Value().length(); }
+  String InnerEditorValue() const override;
 
   // Sets the suggested value and puts the element into
   // WebAutofillState::kPreviewed state if |value| is non-empty, or
@@ -77,13 +78,15 @@ class CORE_EXPORT HTMLTextAreaElement final : public TextControlElement {
 
   void SetFocused(bool is_focused, mojom::blink::FocusType) override;
 
+ protected:
+  bool SupportsBaseAppearanceInternal(BaseAppearanceValue) const override;
+
  private:
   FRIEND_TEST_ALL_PREFIXES(HTMLTextAreaElementTest, SanitizeUserInputValue);
 
   enum WrapMethod { kNoWrap, kSoftWrap, kHardWrap };
 
   void DidAddUserAgentShadowRoot(ShadowRoot&) override;
-  bool AreAuthorShadowsAllowed() const override { return false; }
 
   void HandleBeforeTextInsertedEvent(BeforeTextInsertedEvent*);
   static String SanitizeUserInputValue(const String&, unsigned max_length);
@@ -114,6 +117,7 @@ class CORE_EXPORT HTMLTextAreaElement final : public TextControlElement {
   bool IsEnumeratable() const override { return true; }
   bool IsInteractiveContent() const override;
   bool IsLabelable() const override { return true; }
+  FocusgroupFlags NativeArrowKeyAxes() const final;
 
   mojom::blink::FormControlType FormControlType() const override;
   const AtomicString& FormControlTypeAsString() const override;
@@ -153,6 +157,8 @@ class CORE_EXPORT HTMLTextAreaElement final : public TextControlElement {
   bool ValueMissing(const String*) const;
   bool TooLong(const String*, NeedsToCheckDirtyFlag) const;
   bool TooShort(const String*, NeedsToCheckDirtyFlag) const;
+
+  void DidChangeIsCanvasOrInCanvasSubtree() final;
 
   unsigned rows_;
   unsigned cols_;

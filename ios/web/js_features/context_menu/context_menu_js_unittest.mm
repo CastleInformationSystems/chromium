@@ -20,6 +20,7 @@
 #import "ios/web/public/test/js_test_util.h"
 #import "ios/web/test/fakes/crw_fake_script_message_handler.h"
 #import "net/base/apple/url_conversions.h"
+#import "net/test/embedded_test_server/embedded_test_server.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "url/gurl.h"
@@ -31,11 +32,14 @@ using base::test::ios::WaitUntilConditionOrTimeout;
 
 namespace {
 
-// Request id used for __gCrWeb.findElementAtPoint call.
+// Request id used for `findElementAtPoint` call.
 const char kRequestId[] = "UNIQUE_IDENTIFIER";
 
 // The base url for loaded web pages.
 const char kTestUrl[] = "https://chromium.test/";
+
+// The path pointing to a sample image.
+const char kImagePath[] = "/chromium_logo.png";
 
 // A point in the web view's coordinate space on the image returned by
 // `GetHtmlForImage()`.
@@ -181,8 +185,8 @@ NSString* GetHtmlForImage() {
 
 // Returns html for an image styled to fill the width and top 25% of its
 // container.
-NSString* ImageHtmlWithSource(const char* source) {
-  return GetHtmlForImage(source, kImageAlt, /*title=*/nullptr,
+NSString* ImageHtmlWithSource(std::string source) {
+  return GetHtmlForImage(source.c_str(), kImageAlt, /*title=*/nullptr,
                          /*style=*/nullptr);
 }
 
@@ -190,8 +194,8 @@ NSString* ImageHtmlWithSource(const char* source) {
 
 namespace web {
 
-// Test fixture to test __gCrWeb.findElementAtPoint function defined in
-// context_menu.js.
+// Test fixture to test `findElementAtPoint` function defined in
+// main_frame_context_menu.ts.
 class ContextMenuJsFindElementAtPointTest : public web::JavascriptTest {
  public:
   ContextMenuJsFindElementAtPointTest()
@@ -205,9 +209,11 @@ class ContextMenuJsFindElementAtPointTest : public web::JavascriptTest {
   void SetUp() override {
     web::JavascriptTest::SetUp();
 
+    test_server_.ServeFilesFromSourceDirectory(
+        base::FilePath("ios/testing/data/http_server_files/"));
+    ASSERT_TRUE(test_server_.Start());
+
     AddGCrWebScript();
-    AddCommonScript();
-    AddMessageScript();
     AddUserScript(@"all_frames_context_menu");
     AddUserScript(@"main_frame_context_menu");
   }
@@ -215,18 +221,18 @@ class ContextMenuJsFindElementAtPointTest : public web::JavascriptTest {
  protected:
   // Returns details of the DOM element at the given `point` in the web view
   // viewport's coordinate space.
-  base::Value::Dict FindElementAtPoint(CGPoint point) {
+  base::DictValue FindElementAtPoint(CGPoint point) {
     bool gCrWeb_injected = web::test::WaitForInjectedScripts(web_view());
     if (!gCrWeb_injected) {
       // This EXPECT_TRUE call will always fail. However, add the conditional to
       // also return null and prevent further execution of this method.
       EXPECT_TRUE(gCrWeb_injected);
-      return base::Value::Dict();
+      return base::DictValue();
     }
 
     // Force layout
-    web::test::ExecuteJavaScript(web_view(),
-                                 @"document.getElementsByTagName('p')");
+    web::test::ExecuteJavaScriptInWebView(
+        web_view(), @"document.getElementsByTagName('p')");
 
     // Clear previous script message response.
     script_message_handler_.lastReceivedScriptMessage = nil;
@@ -239,7 +245,7 @@ class ContextMenuJsFindElementAtPointTest : public web::JavascriptTest {
     }));
 
     if (!script_message_handler_.lastReceivedScriptMessage) {
-      return base::Value::Dict();
+      return base::DictValue();
     }
     return std::move(
                *web::ValueResultFromWKResult(
@@ -258,11 +264,11 @@ class ContextMenuJsFindElementAtPointTest : public web::JavascriptTest {
   // TODO(crbug.com/40772520): Find a better "ready" signal for the webview and
   // remove this retry logic.
   void CheckElementResult(CGPoint point,
-                          const base::Value::Dict& expected_result,
+                          const base::DictValue& expected_result,
                           const std::vector<const char*>& ignored_keys = {}) {
     constexpr int kNumTries = 13;
     for (int i = 0; i < kNumTries; ++i) {
-      base::Value::Dict result = FindElementAtPoint(point);
+      base::DictValue result = FindElementAtPoint(point);
       for (const char* key : ignored_keys) {
         result.Remove(key);
       }
@@ -275,10 +281,10 @@ class ContextMenuJsFindElementAtPointTest : public web::JavascriptTest {
   }
 
   void CheckElementResult(NSString* elementId,
-                          const base::Value::Dict& expected_result,
+                          const base::DictValue& expected_result,
                           const std::vector<const char*>& ignored_keys = {}) {
     EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout, ^{
-      base::Value::Dict result =
+      base::DictValue result =
           FindElementAtPoint(FindPointFromElement(elementId));
       for (const char* key : ignored_keys) {
         result.Remove(key);
@@ -297,12 +303,13 @@ class ContextMenuJsFindElementAtPointTest : public web::JavascriptTest {
   // Returns the test page URL.
   NSURL* GetTestURL() { return net::NSURLWithGURL(GURL(kTestUrl)); }
 
-  // Executes __gCrWeb.findElementAtPoint script with the given `point` in the
+  // Executes `findElementAtPoint` script with the given `point` in the
   // web view viewport's coordinate space.
   id ExecuteFindElementFromPointJavaScript(CGPoint point) {
     CGFloat scale = web_view().scrollView.zoomScale;
     NSString* script = [NSString
-        stringWithFormat:@"__gCrWeb.contextMenu.findElementAtPoint('%"
+        stringWithFormat:@"__gCrWeb.getRegisteredApi('contextMenu')."
+                         @"getFunction('findElementAtPoint')('%"
                          @"s', %g, %g)",
                          kRequestId, point.x / scale, point.y / scale];
 
@@ -326,6 +333,8 @@ class ContextMenuJsFindElementAtPointTest : public web::JavascriptTest {
         [body[@"y"] floatValue] * web_view().scrollView.zoomScale);
   }
 
+  net::EmbeddedTestServer test_server_;
+
   // Handles script message responses sent from `web_view()`.
   CRWFakeScriptMessageHandler* script_message_handler_;
 };
@@ -345,7 +354,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, FetchSurroundingText) {
 
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementTagName, "P")
                             .Set(kContextMenuElementSurroundingText,
@@ -371,16 +380,18 @@ TEST_F(ContextMenuJsFindElementAtPointTest, ExtractSurroundingText) {
           elementId];
   ASSERT_TRUE(LoadHtml(html));
 
-  NSString* script = [NSString
-      stringWithFormat:
-          @"(function (){\n"
-          @"var range = document.createRange();\n"
-          @"var node = document.getElementById('%@').childNodes[0];\n"
-          @"range.setStart(node, 0);\n"
-          @"range.setEnd(node, 0);\n"
-          @"return __gCrWeb.contextMenuAllFrames.getSurroundingText(range);\n"
-          @"})();",
-          elementId];
+  NSString* script =
+      [NSString stringWithFormat:
+                    @"(function (){\n"
+                    @"var range = document.createRange();\n"
+                    @"var node = document.getElementById('%@').childNodes[0];\n"
+                    @"range.setStart(node, 0);\n"
+                    @"range.setEnd(node, 0);\n"
+                    @"return "
+                    @"__gCrWeb.getRegisteredApi('contextMenuAllFrames')."
+                    @"getFunction('getSurroundingText')(range);\n"
+                    @"})();",
+                    elementId];
 
   NSDictionary* body = web::test::ExecuteJavaScript(web_view(), script);
   ASSERT_TRUE(body);
@@ -396,7 +407,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, FindImageElementAtPoint) {
   NSString* html = GetHtmlForPage(/*head=*/nil, GetHtmlForImage());
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, kImageSource)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -418,7 +429,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
   NSString* html = GetHtmlForPage(/*head=*/nil, html_for_picture);
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, kImageSource)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -437,7 +448,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
   NSString* html = GetHtmlForPage(/*head=*/nil, html_for_div);
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, kImageSource)
                             .Set(kContextMenuElementReferrerPolicy, "default")
@@ -457,7 +468,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
   NSString* html = GetHtmlForPage(/*head=*/nil, html_for_div);
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, kImageSource)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -480,7 +491,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
 
   // Check that nothing was caught instead (no TagName).
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   std::vector<const char*> ignored_keys;
   ignored_keys.push_back(kContextMenuElementTextOffset);
@@ -497,7 +508,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, FindImageElementWithTitleAtPoint) {
 
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, kImageSource)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -514,7 +525,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
   NSString* html = GetHtmlForPage(/*head=*/nil, GetHtmlForImage());
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, kImageSource)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -532,7 +543,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
   ASSERT_TRUE(LoadHtml(html));
 
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   CheckElementResult(kPointOutsideDocument, expected_value);
 }
@@ -544,7 +555,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
   ASSERT_TRUE(LoadHtml(html));
 
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   CheckElementResult(kPointOutsideImage, expected_value);
 }
@@ -559,7 +570,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, FindLinkImageAtPointForFileUrl) {
       /*head=*/nil, GetHtmlForLink(image_link, GetHtmlForImage()));
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, kImageSource)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -580,7 +591,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
   ASSERT_TRUE(LoadHtml(html));
 
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   CheckElementResult(kPointOutsideDocument, expected_value);
 }
@@ -595,7 +606,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
   ASSERT_TRUE(LoadHtml(html));
 
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   CheckElementResult(kPointOutsideImage, expected_value);
 }
@@ -605,16 +616,13 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
 TEST_F(ContextMenuJsFindElementAtPointTest,
        FindLinkImageAtPointForRelativeUrl) {
   const char image_link[] = "http://destination/";
-  const char relative_image_path[] = "relativeImage";
+  std::string image_source = test_server_.GetURL(kImagePath).spec();
   NSString* html = GetHtmlForPage(
       /*head=*/nil,
-      GetHtmlForLink(image_link, ImageHtmlWithSource(relative_image_path)));
+      GetHtmlForLink(image_link, ImageHtmlWithSource(image_source)));
   ASSERT_TRUE(LoadHtml(html));
 
-  std::string image_source =
-      base::StringPrintf("%s%s", kTestUrl, relative_image_path);
-
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, image_source)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -629,18 +637,15 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
 // the link points to JavaScript that is not a NOP.
 TEST_F(ContextMenuJsFindElementAtPointTest, FindImageLinkedToJavaScript) {
   const char image_link[] = "javascript:console.log('whatever')";
-  const char relative_image_path[] = "relativeImage";
+  std::string image_source = test_server_.GetURL(kImagePath).spec();
   NSString* html = GetHtmlForPage(
       /*head=*/nil,
-      GetHtmlForLink(image_link, ImageHtmlWithSource(relative_image_path)));
+      GetHtmlForLink(image_link, ImageHtmlWithSource(image_source)));
 
   // A page with a link with some JavaScript that does not result in a NOP.
   ASSERT_TRUE(LoadHtml(html));
 
-  std::string image_source =
-      base::StringPrintf("%s%s", kTestUrl, relative_image_path);
-
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, image_source)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -656,17 +661,15 @@ TEST_F(ContextMenuJsFindElementAtPointTest, FindImageLinkedToJavaScript) {
 TEST_F(ContextMenuJsFindElementAtPointTest,
        FindImageLinkedToNOPJavaScriptSemicolon) {
   const char image_link[] = "javascript:;";
-  const char relative_image_path[] = "relativeImage";
+  std::string image_source = test_server_.GetURL(kImagePath).spec();
+
   NSString* html = GetHtmlForPage(
       /*head=*/nil,
-      GetHtmlForLink(image_link, ImageHtmlWithSource(relative_image_path)));
+      GetHtmlForLink(image_link, ImageHtmlWithSource(image_source)));
 
   ASSERT_TRUE(LoadHtml(html));
 
-  std::string image_source =
-      base::StringPrintf("%s%s", kTestUrl, relative_image_path);
-
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, image_source)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -682,16 +685,13 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
 TEST_F(ContextMenuJsFindElementAtPointTest,
        FindImageLinkedToNOPJavaScriptVoid) {
   const char image_link[] = "javascript:void(0);";
-  const char relative_image_path[] = "relativeImage";
+  std::string image_source = test_server_.GetURL(kImagePath).spec();
   NSString* html = GetHtmlForPage(
       /*head=*/nil,
-      GetHtmlForLink(image_link, ImageHtmlWithSource(relative_image_path)));
+      GetHtmlForLink(image_link, ImageHtmlWithSource(image_source)));
   ASSERT_TRUE(LoadHtml(html));
 
-  std::string image_source =
-      base::StringPrintf("%s%s", kTestUrl, relative_image_path);
-
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, image_source)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -711,7 +711,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
       /*head=*/nil, GetHtmlForLink(image_link, GetHtmlForImage()));
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementSource, kImageSource)
                             .Set(kContextMenuElementAlt, kImageAlt)
@@ -734,7 +734,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, LinkOfImageWithCalloutNone) {
 
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementInnerText, "")
                             .Set(kContextMenuElementReferrerPolicy, "default")
@@ -752,7 +752,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, FindSvgLinkAtPoint) {
   NSString* html = GetHtmlForPage(/*head=*/nil, GetHtmlForSvgLink(link));
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementReferrerPolicy, "default")
                             .Set(kContextMenuElementHyperlink, link)
@@ -767,7 +767,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, FindSvgXlinkAtPoint) {
   NSString* html = GetHtmlForPage(/*head=*/nil, GetHtmlForSvgXlink(link));
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementReferrerPolicy, "default")
                             .Set(kContextMenuElementHyperlink, link)
@@ -785,7 +785,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, FindSvgLinkAtPointOutsideElement) {
 
   // Check that nothing was caught instead (no TagName).
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   std::vector<const char*> ignored_keys;
   ignored_keys.push_back(kContextMenuElementTextOffset);
@@ -810,12 +810,12 @@ TEST_F(ContextMenuJsFindElementAtPointTest, TextAreaStopsProximity) {
       web_view(), GetHtmlForPage(/*head=*/nil, body), GetTestURL()));
 
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   CheckElementResult(kPointOnImage, expected_value);
 }
 
-// Tests that __gCrWeb.findElementAtPoint reports "never" as the referrer
+// Tests that `findElementAtPoint` reports "never" as the referrer
 // policy for pages that have an unsupported policy in a meta tag.
 // TODO(crbug.com/351951385): Fix the flakiness in this test and re-enable.
 TEST_F(ContextMenuJsFindElementAtPointTest,
@@ -827,13 +827,13 @@ TEST_F(ContextMenuJsFindElementAtPointTest,
 
   ASSERT_TRUE(LoadHtml(html));
 
-  base::Value::Dict result = FindElementAtPoint(FindPointFromElement(@"image"));
+  base::DictValue result = FindElementAtPoint(FindPointFromElement(@"image"));
   auto* policy = result.FindString(kContextMenuElementReferrerPolicy);
   ASSERT_TRUE(policy);
   EXPECT_STREQ("never", policy->c_str());
 }
 
-// Tests that __gCrWeb.findElementAtPoint finds an element at the bottom of a
+// Tests that `findElementAtPoint` finds an element at the bottom of a
 // very long page.
 // TODO(crbug.com/40772520): Fix on iOS 15 and reenable. This test appears to
 // fail flakily if the webview is not in the view hierarchy.
@@ -847,8 +847,8 @@ TEST_F(ContextMenuJsFindElementAtPointTest, DISABLED_LinkOfTextFromTallPage) {
 
   // Force layout to ensure `content_height` below is correct.
   EXPECT_TRUE(web::test::WaitForInjectedScripts(web_view()));
-  web::test::ExecuteJavaScript(web_view(),
-                               @"document.getElementsByTagName('p')");
+  web::test::ExecuteJavaScriptInWebView(web_view(),
+                                        @"document.getElementsByTagName('p')");
 
   // Scroll the webView to the bottom to make the link accessible.
   CGFloat content_height = GetWebViewContentSize().height;
@@ -859,7 +859,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, DISABLED_LinkOfTextFromTallPage) {
   CGFloat offset = content_height - scroll_view_height;
   web_view().scrollView.contentOffset = CGPointMake(0.0, offset);
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementInnerText, "link")
                             .Set(kContextMenuElementReferrerPolicy, "default")
@@ -870,7 +870,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, DISABLED_LinkOfTextFromTallPage) {
   CheckElementResult(CGPointMake(50.0, content_height - 100), expected_value);
 }
 
-// Tests that __gCrWeb.findElementAtPoint finds a link inside shadow DOM
+// Tests that `findElementAtPoint` finds a link inside shadow DOM
 // content.
 TEST_F(ContextMenuJsFindElementAtPointTest, ShadowDomLink) {
   const char link[] = "http://destination/";
@@ -879,7 +879,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, ShadowDomLink) {
       GetHtmlForPage(/*head=*/nil, GetHtmlForShadowDomLink(link, @"link")),
       GetTestURL()));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementInnerText, "link")
                             .Set(kContextMenuElementReferrerPolicy, "default")
@@ -900,7 +900,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, PointOutsideShadowDomLink) {
 
   // Check that nothing was caught instead (no TagName).
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   std::vector<const char*> ignored_keys;
   ignored_keys.push_back(kContextMenuElementTextOffset);
@@ -917,7 +917,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, LinkOfTextWithoutCalloutProperty) {
 
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementInnerText, "link")
                             .Set(kContextMenuElementReferrerPolicy, "default")
@@ -938,7 +938,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, LinkOfTextWithCalloutDefault) {
 
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementInnerText, "link")
                             .Set(kContextMenuElementReferrerPolicy, "default")
@@ -961,7 +961,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, LinkOfTextWithCalloutNone) {
 
   // Check that nothing was caught instead (no TagName).
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   std::vector<const char*> ignored_keys;
   ignored_keys.push_back(kContextMenuElementTextOffset);
@@ -982,7 +982,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, LinkOfTextWithCalloutFromAncester) {
 
   // Check that nothing was caught instead (no TagName).
   auto expected_value =
-      base::Value::Dict().Set(kContextMenuElementRequestId, kRequestId);
+      base::DictValue().Set(kContextMenuElementRequestId, kRequestId);
 
   std::vector<const char*> ignored_keys;
   ignored_keys.push_back(kContextMenuElementTextOffset);
@@ -1003,7 +1003,7 @@ TEST_F(ContextMenuJsFindElementAtPointTest, LinkOfTextWithCalloutOverride) {
 
   ASSERT_TRUE(LoadHtml(html));
 
-  auto expected_value = base::Value::Dict()
+  auto expected_value = base::DictValue()
                             .Set(kContextMenuElementRequestId, kRequestId)
                             .Set(kContextMenuElementInnerText, "link")
                             .Set(kContextMenuElementReferrerPolicy, "default")

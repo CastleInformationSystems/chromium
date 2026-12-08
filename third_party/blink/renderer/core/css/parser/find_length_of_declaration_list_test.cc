@@ -178,6 +178,11 @@ TEST_P(FindLengthOfDeclarationListTest, NewlineInString) {
   // which immediately ends the string), so we give up here.
   EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: \"\n\"")));
   EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: '\n'")));
+  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: \"\r\"")));
+  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: '\r'")));
+  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: \"\f\"")));
+  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: '\f'")));
+  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--longer-than-16: \"\n\"")));
 
   // However, newlines in general are allowed.
   EXPECT_TRUE(BlockAccepted(String::FromUTF8("--foo: 'bar'\n--bar: 'foo'\n")));

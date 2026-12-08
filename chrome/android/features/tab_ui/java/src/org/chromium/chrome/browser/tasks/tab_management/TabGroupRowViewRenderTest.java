@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.tasks.tab_management;
 
+import static com.google.common.truth.Truth.assertThat;
+
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
@@ -24,7 +26,6 @@ import android.view.ViewGroup.LayoutParams;
 import android.widget.FrameLayout;
 
 import androidx.annotation.LayoutRes;
-import androidx.core.util.Pair;
 import androidx.test.filters.MediumTest;
 
 import org.junit.Before;
@@ -42,6 +43,7 @@ import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Feature;
 import org.chromium.chrome.browser.tasks.tab_management.TabGroupFaviconCluster.ClusterData;
+import org.chromium.chrome.browser.tasks.tab_management.TabGroupRowView.TabGroupRowViewTitleData;
 import org.chromium.chrome.browser.tasks.tab_management.TabGroupTimeAgo.TimestampEvent;
 import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
@@ -71,7 +73,7 @@ public class TabGroupRowViewRenderTest {
     public ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
                     .setBugComponent(Component.UI_BROWSER_MOBILE_TAB_GROUPS)
-                    .setRevision(2)
+                    .setRevision(4)
                     .build();
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -125,7 +127,7 @@ public class TabGroupRowViewRenderTest {
 
         LayoutInflater inflater = LayoutInflater.from(context);
         inflater.inflate(layoutRes, contentView);
-        assert contentView.getChildCount() == 1;
+        assertThat(contentView.getChildCount()).isEqualTo(1);
         return (T) contentView.getChildAt(0);
     }
 
@@ -144,7 +146,12 @@ public class TabGroupRowViewRenderTest {
                     builder.with(CLUSTER_DATA, makeCornerData(urls));
                     builder.with(TabGroupRowProperties.COLOR_INDEX, TabGroupColorId.GREY);
                     builder.with(OPEN_RUNNABLE, () -> {});
-                    builder.with(TITLE_DATA, new Pair<>("Title", 1));
+                    builder.with(
+                            TITLE_DATA,
+                            new TabGroupRowViewTitleData(
+                                    "Title",
+                                    1,
+                                    R.plurals.tab_group_bottom_sheet_row_accessibility_text));
                     builder.with(
                             TIMESTAMP_EVENT,
                             new TabGroupTimeAgo(
@@ -166,8 +173,10 @@ public class TabGroupRowViewRenderTest {
                     builder.with(TabGroupRowProperties.COLOR_INDEX, TabGroupColorId.GREY);
                     builder.with(
                             TITLE_DATA,
-                            new Pair<>(
-                                    "VeryLongTitleThatGetsTruncatedOrSplitOverMultipleLines", 1));
+                            new TabGroupRowViewTitleData(
+                                    "VeryLongTitleThatGetsTruncatedOrSplitOverMultipleLines",
+                                    1,
+                                    R.plurals.tab_group_bottom_sheet_row_accessibility_text));
                     builder.with(
                             TIMESTAMP_EVENT,
                             new TabGroupTimeAgo(
@@ -217,7 +226,12 @@ public class TabGroupRowViewRenderTest {
                     PropertyModel.Builder builder = new PropertyModel.Builder(ALL_KEYS);
                     builder.with(CLUSTER_DATA, makeCornerData(JUnitTestGURLs.RED_1));
                     builder.with(TabGroupRowProperties.COLOR_INDEX, TabGroupColorId.GREY);
-                    builder.with(TITLE_DATA, new Pair<>("A generic title", 1));
+                    builder.with(
+                            TITLE_DATA,
+                            new TabGroupRowViewTitleData(
+                                    "A generic title",
+                                    1,
+                                    R.plurals.tab_group_bottom_sheet_row_accessibility_text));
                     builder.with(
                             TIMESTAMP_EVENT,
                             new TabGroupTimeAgo(
@@ -228,5 +242,40 @@ public class TabGroupRowViewRenderTest {
                             mPropertyModel, mTabGroupRowView, TabGroupRowViewBinder::bind);
                 });
         mRenderTestRule.render(mTabGroupRowView, "menu_disabled");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    public void testRenderWithNoSubtitle() throws Exception {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    PropertyModel.Builder builder = new PropertyModel.Builder(ALL_KEYS);
+                    builder.with(CLUSTER_DATA, makeCornerData(JUnitTestGURLs.RED_1));
+                    builder.with(TabGroupRowProperties.COLOR_INDEX, TabGroupColorId.GREY);
+                    builder.with(
+                            TITLE_DATA,
+                            new TabGroupRowViewTitleData(
+                                    "A generic title",
+                                    1,
+                                    R.plurals.tab_group_bottom_sheet_row_accessibility_text));
+                    builder.with(OPEN_RUNNABLE, null);
+                    mPropertyModel = builder.build();
+                    PropertyModelChangeProcessor.create(
+                            mPropertyModel, mTabGroupRowView, TabGroupRowViewBinder::bind);
+                });
+        mRenderTestRule.render(mTabGroupRowView, "subtitle_disabled");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    public void testRenderWithContainment() throws Exception {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mTabGroupRowView.setupForContainment();
+                });
+        remakeWithUrls(JUnitTestGURLs.RED_1);
+        mRenderTestRule.render(mTabGroupRowView, "containment");
     }
 }

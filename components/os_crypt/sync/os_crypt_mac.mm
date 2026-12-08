@@ -6,22 +6,27 @@
 
 #include <stddef.h>
 
+#include <memory>
+#include <utility>
+#include <variant>
+
 #include "base/command_line.h"
 #include "base/debug/leak_annotations.h"
 #include "base/lazy_instance.h"
 #include "base/logging.h"
 #include "base/memory/singleton.h"
 #include "base/no_destructor.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
 #include "build/build_config.h"
-#include "components/os_crypt/sync/keychain_password_mac.h"
+#include "components/os_crypt/common/keychain_password_mac.h"
+#include "components/os_crypt/common/os_crypt_switches.h"
 #include "components/os_crypt/sync/os_crypt_metrics.h"
-#include "components/os_crypt/sync/os_crypt_switches.h"
 #include "crypto/aes_cbc.h"
-#include "crypto/apple_keychain.h"
+#include "crypto/apple/fake_keychain_v2.h"
+#include "crypto/apple/keychain_v2.h"
 #include "crypto/kdf.h"
-#include "crypto/mock_apple_keychain.h"
 #include "crypto/subtle_passkey.h"
 
 namespace os_crypt {
@@ -55,11 +60,10 @@ bool EncryptString(const std::string& plaintext, std::string* ciphertext) {
 bool DecryptString(const std::string& ciphertext, std::string* plaintext) {
   return OSCryptImpl::GetInstance()->DecryptString(ciphertext, plaintext);
 }
-void UseMockKeychainForTesting(bool use_mock) {
-  OSCryptImpl::GetInstance()->UseMockKeychainForTesting(use_mock);
-}
-void UseLockedMockKeychainForTesting(bool use_locked) {
-  OSCryptImpl::GetInstance()->UseLockedMockKeychainForTesting(use_locked);
+void SetKeychainForTesting(
+    std::variant<std::unique_ptr<crypto::apple::FakeKeychainV2>,
+                 MockLockedKeychain> keychain) {
+  OSCryptImpl::GetInstance()->SetKeychainForTesting(std::move(keychain));
 }
 std::string GetRawEncryptionKey() {
   return OSCryptImpl::GetInstance()->GetRawEncryptionKey();
@@ -81,6 +85,37 @@ OSCryptImpl* OSCryptImpl::GetInstance() {
 OSCryptImpl::OSCryptImpl() = default;
 OSCryptImpl::~OSCryptImpl() = default;
 
+crypto::apple::KeychainV2* OSCryptImpl::GetKeychain() {
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          os_crypt::switches::kUseMockKeychain)) {
+    test_keychain_ =
+        std::make_unique<crypto::apple::FakeKeychainV2>("test-access-group");
+    return test_keychain_.get();
+  }
+
+  if (test_keychain_) {
+    return test_keychain_.get();
+  }
+  return &crypto::apple::KeychainV2::GetInstance();
+}
+
+void OSCryptImpl::SetKeychainForTesting(
+    std::variant<std::unique_ptr<crypto::apple::FakeKeychainV2>,
+                 OSCrypt::MockLockedKeychain> keychain) {
+  key_.reset();
+
+  if (std::holds_alternative<std::unique_ptr<crypto::apple::FakeKeychainV2>>(
+          keychain)) {
+    test_keychain_ = std::move(std::get<0>(keychain));
+    try_keychain_ = true;
+
+  } else {
+    CHECK(std::holds_alternative<OSCrypt::MockLockedKeychain>(keychain));
+    test_keychain_.reset();
+    try_keychain_ = false;
+  }
+}
+
 bool OSCryptImpl::DeriveKey() {
   base::AutoLock auto_lock(OSCryptImpl::GetLock());
 
@@ -90,38 +125,15 @@ bool OSCryptImpl::DeriveKey() {
     return false;
   }
 
-  // Fast fail if this object is pretending to have a locked keychain.
-  // TODO(https://crbug.com/389737048): Replace this with a setter on the mock
-  // keychain once it's possible to inject a mock keychain.
-  if (use_mock_keychain_ && use_locked_mock_keychain_) {
-    return false;
-  }
-
   // If the key's already present, we are done.
   if (key_) {
     return true;
   }
 
-  const bool mock_keychain_command_line_flag =
-      base::CommandLine::ForCurrentProcess()->HasSwitch(
-          os_crypt::switches::kUseMockKeychain);
-
-  // Do the actual key derivation: for a mock keychain use the keychain's
-  // password directly, and for a real keychain, use a randomly-generated
-  // password stored inside the keychain.
-  // TODO(https://crbug.com/389737048): These code paths should be identical -
-  // it is dangerous that the test key derivation code path is different like
-  // this. At minimum, the test code path should also use `KeychainPassword`'s
-  // logic.
-  std::string password;
-  if (use_mock_keychain_ || mock_keychain_command_line_flag) {
-    crypto::MockAppleKeychain keychain;
-    password = keychain.GetEncryptionPassword();
-  } else {
-    crypto::AppleKeychain keychain;
-    KeychainPassword encryptor_password(keychain);
-    password = encryptor_password.GetPassword();
-  }
+  // Do the actual key derivation.
+  crypto::apple::KeychainV2* keychain = GetKeychain();
+  KeychainPassword encryptor_password(*keychain);
+  std::string password = encryptor_password.GetPassword();
 
   // At this point, whether `encryptor_password.GetPassword()` succeeded or
   // failed, the keychain has been tried. Never try it again.
@@ -247,20 +259,6 @@ bool OSCryptImpl::DecryptString(const std::string& ciphertext,
 
 bool OSCryptImpl::IsEncryptionAvailable() {
   return DeriveKey();
-}
-
-void OSCryptImpl::UseMockKeychainForTesting(bool use_mock) {
-  use_mock_keychain_ = use_mock;
-  if (!use_mock_keychain_) {
-    use_locked_mock_keychain_ = false;
-  }
-}
-
-void OSCryptImpl::UseLockedMockKeychainForTesting(bool use_locked) {
-  use_locked_mock_keychain_ = use_locked;
-  if (use_locked_mock_keychain_) {
-    use_mock_keychain_ = true;
-  }
 }
 
 // static

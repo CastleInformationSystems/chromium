@@ -22,6 +22,7 @@
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/dbus/userdataauth/userdataauth_client.h"
 #include "chromeos/ash/components/login/auth/public/saml_password_attributes.h"
+#include "components/prefs/pref_service.h"
 #include "components/user_manager/scoped_user_manager.h"
 #include "components/user_manager/user_names.h"
 #include "content/public/test/browser_task_environment.h"
@@ -67,7 +68,8 @@ class InSessionPasswordChangeManagerTest : public testing::Test {
 
     display_service_tester_ =
         std::make_unique<NotificationDisplayServiceTester>(profile_);
-    manager_ = std::make_unique<InSessionPasswordChangeManager>(profile_);
+    manager_ = std::make_unique<InSessionPasswordChangeManager>(
+        TestingBrowserProcess::GetGlobal()->local_state(), profile_);
 
     // urgent_warning_days_ = -1: This means we only ever show a standard
     // notification, instead of an urgent one, because it is simpler to test.

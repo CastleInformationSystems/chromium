@@ -93,7 +93,7 @@ Referrer SecurityPolicy::GenerateReferrer(
   if (referrer == Referrer::NoReferrer() || referrer.empty())
     return Referrer(Referrer::NoReferrer(), referrer_policy_no_default);
 
-  KURL referrer_url = KURL(NullURL(), referrer).UrlStrippedForUseAsReferrer();
+  KURL referrer_url = KURL(NullUrl(), referrer).UrlStrippedForUseAsReferrer();
 
   if (!referrer_url.IsValid())
     return Referrer(Referrer::NoReferrer(), referrer_policy_no_default);
@@ -216,51 +216,51 @@ void SecurityPolicy::ClearOriginAccessList() {
 }
 
 bool SecurityPolicy::ReferrerPolicyFromString(
-    const String& policy,
+    const StringView& policy,
     ReferrerPolicyLegacyKeywordsSupport legacy_keywords_support,
     network::mojom::ReferrerPolicy* result) {
   DCHECK(!policy.IsNull());
   bool support_legacy_keywords =
       (legacy_keywords_support == kSupportReferrerPolicyLegacyKeywords);
 
-  if (EqualIgnoringASCIICase(policy, "no-referrer") ||
-      (support_legacy_keywords && (EqualIgnoringASCIICase(policy, "never") ||
-                                   EqualIgnoringASCIICase(policy, "none")))) {
+  if (EqualIgnoringAsciiCase(policy, "no-referrer") ||
+      (support_legacy_keywords && (EqualIgnoringAsciiCase(policy, "never") ||
+                                   EqualIgnoringAsciiCase(policy, "none")))) {
     *result = network::mojom::ReferrerPolicy::kNever;
     return true;
   }
-  if (EqualIgnoringASCIICase(policy, "unsafe-url") ||
-      (support_legacy_keywords && EqualIgnoringASCIICase(policy, "always"))) {
+  if (EqualIgnoringAsciiCase(policy, "unsafe-url") ||
+      (support_legacy_keywords && EqualIgnoringAsciiCase(policy, "always"))) {
     *result = network::mojom::ReferrerPolicy::kAlways;
     return true;
   }
-  if (EqualIgnoringASCIICase(policy, "origin")) {
+  if (EqualIgnoringAsciiCase(policy, "origin")) {
     *result = network::mojom::ReferrerPolicy::kOrigin;
     return true;
   }
-  if (EqualIgnoringASCIICase(policy, "origin-when-cross-origin") ||
+  if (EqualIgnoringAsciiCase(policy, "origin-when-cross-origin") ||
       (support_legacy_keywords &&
-       EqualIgnoringASCIICase(policy, "origin-when-crossorigin"))) {
+       EqualIgnoringAsciiCase(policy, "origin-when-crossorigin"))) {
     *result = network::mojom::ReferrerPolicy::kOriginWhenCrossOrigin;
     return true;
   }
-  if (EqualIgnoringASCIICase(policy, "same-origin")) {
+  if (EqualIgnoringAsciiCase(policy, "same-origin")) {
     *result = network::mojom::ReferrerPolicy::kSameOrigin;
     return true;
   }
-  if (EqualIgnoringASCIICase(policy, "strict-origin")) {
+  if (EqualIgnoringAsciiCase(policy, "strict-origin")) {
     *result = network::mojom::ReferrerPolicy::kStrictOrigin;
     return true;
   }
-  if (EqualIgnoringASCIICase(policy, "strict-origin-when-cross-origin")) {
+  if (EqualIgnoringAsciiCase(policy, "strict-origin-when-cross-origin")) {
     *result = network::mojom::ReferrerPolicy::kStrictOriginWhenCrossOrigin;
     return true;
   }
-  if (EqualIgnoringASCIICase(policy, "no-referrer-when-downgrade")) {
+  if (EqualIgnoringAsciiCase(policy, "no-referrer-when-downgrade")) {
     *result = network::mojom::ReferrerPolicy::kNoReferrerWhenDowngrade;
     return true;
   }
-  if (support_legacy_keywords && EqualIgnoringASCIICase(policy, "default")) {
+  if (support_legacy_keywords && EqualIgnoringAsciiCase(policy, "default")) {
     *result = ReferrerUtils::NetToMojoReferrerPolicy(
         ReferrerUtils::GetDefaultNetReferrerPolicy());
     return true;
@@ -296,7 +296,7 @@ String SecurityPolicy::ReferrerPolicyAsString(
 namespace {
 
 template <typename CharType>
-inline bool IsASCIIAlphaOrHyphen(CharType c) {
+inline bool IsAsciiAlphaOrHyphen(CharType c) {
   return IsASCIIAlpha(c) || c == '-';
 }
 
@@ -309,21 +309,18 @@ bool SecurityPolicy::ReferrerPolicyFromHeaderValue(
   network::mojom::ReferrerPolicy referrer_policy =
       network::mojom::ReferrerPolicy::kDefault;
 
-  Vector<String> tokens;
-  header_value.Split(',', true, tokens);
+  Vector<StringView> tokens = StringView(header_value).Split(',');
   for (const auto& token : tokens) {
     network::mojom::ReferrerPolicy current_result;
     auto stripped_token = token.StripWhiteSpace();
-    if (SecurityPolicy::ReferrerPolicyFromString(token.StripWhiteSpace(),
-                                                 legacy_keywords_support,
-                                                 &current_result)) {
+    if (SecurityPolicy::ReferrerPolicyFromString(
+            stripped_token, legacy_keywords_support, &current_result)) {
       referrer_policy = current_result;
     } else {
-      Vector<UChar> characters;
-      stripped_token.AppendTo(characters);
-      if (SkipWhile<UChar, IsASCIIAlphaOrHyphen>(characters, 0) !=
-          characters.size()) {
-        return false;
+      for (StringView::size_type i = 0; i < stripped_token.length(); ++i) {
+        if (!IsAsciiAlphaOrHyphen(stripped_token[i])) {
+          return false;
+        }
       }
     }
   }
@@ -333,47 +330,6 @@ bool SecurityPolicy::ReferrerPolicyFromHeaderValue(
 
   *result = referrer_policy;
   return true;
-}
-
-#if BUILDFLAG(IS_FUCHSIA)
-namespace {
-std::vector<url::Origin> GetSharedArrayBufferOrigins() {
-  std::string switch_value =
-      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-          switches::kSharedArrayBufferAllowedOrigins);
-  std::vector<std::string> list =
-      SplitString(switch_value, ",", base::WhitespaceHandling::TRIM_WHITESPACE,
-                  base::SplitResult::SPLIT_WANT_NONEMPTY);
-  std::vector<url::Origin> result;
-  for (auto& origin : list) {
-    GURL url(origin);
-    if (!url.is_valid() || url.scheme() != url::kHttpsScheme) {
-      LOG(FATAL) << "Invalid --" << switches::kSharedArrayBufferAllowedOrigins
-                 << " specified: " << switch_value;
-    }
-    result.push_back(url::Origin::Create(url));
-  }
-  return result;
-}
-}  // namespace
-#endif  // BUILDFLAG(IS_FUCHSIA)
-
-// static
-bool SecurityPolicy::IsSharedArrayBufferAlwaysAllowedForOrigin(
-    const SecurityOrigin* security_origin) {
-#if BUILDFLAG(IS_FUCHSIA)
-  static base::NoDestructor<std::vector<url::Origin>> allowed_origins(
-      GetSharedArrayBufferOrigins());
-  url::Origin origin = security_origin->ToUrlOrigin();
-  for (const url::Origin& allowed_origin : *allowed_origins) {
-    if (origin.scheme() == allowed_origin.scheme() &&
-        origin.DomainIs(allowed_origin.host()) &&
-        origin.port() == allowed_origin.port()) {
-      return true;
-    }
-  }
-#endif
-  return false;
 }
 
 }  // namespace blink

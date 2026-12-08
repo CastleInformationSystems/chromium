@@ -45,6 +45,7 @@
 #include "net/cookies/cookie_monster.h"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <list>
 #include <map>
@@ -61,6 +62,7 @@
 #include "base/check_is_test.h"
 #include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
+#include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -69,6 +71,7 @@
 #include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
 #include "base/rand_util.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -77,11 +80,13 @@
 #include "base/threading/thread_checker.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
+#include "base/trace_event/trace_event.h"
 #include "net/base/isolation_info.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/base/schemeful_site.h"
 #include "net/base/url_util.h"
 #include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_access_params.h"
 #include "net/cookies/cookie_base.h"
 #include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_monster_change_dispatcher.h"
@@ -124,8 +129,7 @@ using TimeRange = net::CookieDeletionInfo::TimeRange;
 // notification of key load completion triggered by the first request for the
 // same eTLD+1.
 
-static const int kDaysInTenYears = 10 * 365;
-static const int kMinutesInTenYears = kDaysInTenYears * 24 * 60;
+static const int kMinutesIn400Days = 60 * 24 * 400;
 
 namespace {
 
@@ -165,11 +169,9 @@ bool IncludeUnpartitionedCookies(
   if (list.IsEmpty() || list.ContainsAllKeys())
     return true;
 
-  for (const net::CookiePartitionKey& key : list.PartitionKeys()) {
-    if (!key.nonce())
-      return true;
-  }
-  return false;
+  return !std::ranges::all_of(
+      list.PartitionKeys(),
+      &net::CookiePartitionKey::ForbidsUnpartitionedCookieAccess);
 }
 
 size_t NameValueSizeBytes(const net::CanonicalCookie& cc) {
@@ -209,11 +211,12 @@ void LogStoredCookieToUMA(const net::CanonicalCookie& cc,
   type_sample |= cc.IsHttpOnly() ? 1 << COOKIE_TYPE_HTTPONLY : 0;
   type_sample |= cc.SecureAttribute() ? 1 << COOKIE_TYPE_SECURE : 0;
   type_sample |= cc.IsPersistent() ? 1 << COOKIE_TYPE_PERSISTENT : 0;
-  UMA_HISTOGRAM_EXACT_LINEAR("Cookie.Type2", type_sample,
-                             (1 << COOKIE_TYPE_LAST_ENTRY));
+  base::UmaHistogramExactLinear("Cookie.Type2.Subsampled", type_sample,
+                                (1 << COOKIE_TYPE_LAST_ENTRY));
 
   // Cookie.SourceType collects the CookieSourceType of the stored cookie.
-  UMA_HISTOGRAM_ENUMERATION("Cookie.SourceType", cc.SourceType());
+  base::UmaHistogramEnumeration("Cookie.SourceType.Subsampled",
+                                cc.SourceType());
 }
 
 }  // namespace
@@ -298,7 +301,7 @@ void SplitCookieVectorIntoSecureAndNonSecure(
 }
 
 bool LowerBoundAccessDateComparator(const CookieMonster::CookieMap::iterator it,
-                                    const Time& access_date) {
+                                    Time access_date) {
   return it->second->LastAccessDate() < access_date;
 }
 
@@ -309,7 +312,7 @@ bool LowerBoundAccessDateComparator(const CookieMonster::CookieMap::iterator it,
 CookieMonster::CookieItVector::iterator LowerBoundAccessDate(
     const CookieMonster::CookieItVector::iterator its_begin,
     const CookieMonster::CookieItVector::iterator its_end,
-    const Time& access_date) {
+    Time access_date) {
   return std::lower_bound(its_begin, its_end, access_date,
                           LowerBoundAccessDateComparator);
 }
@@ -321,7 +324,7 @@ typedef struct ChangeCausePair_struct {
   CookieChangeCause cause;
   bool notify;
 } ChangeCausePair;
-const ChangeCausePair kChangeCauseMapping[] = {
+constexpr auto kChangeCauseMapping = std::to_array<ChangeCausePair>({
     // DELETE_COOKIE_EXPLICIT
     {CookieChangeCause::EXPLICIT, true},
     // DELETE_COOKIE_OVERWRITE
@@ -353,7 +356,8 @@ const ChangeCausePair kChangeCauseMapping[] = {
     // DELETE_COOKIE_ALIAS
     {CookieChangeCause::EVICTED, false},
     // DELETE_COOKIE_LAST_ENTRY
-    {CookieChangeCause::EXPLICIT, false}};
+    {CookieChangeCause::EXPLICIT, false},
+});
 
 bool IsCookieEligibleForEviction(CookiePriority current_priority_level,
                                  bool protect_secure_cookies,
@@ -366,10 +370,10 @@ bool IsCookieEligibleForEviction(CookiePriority current_priority_level,
 
 size_t CountCookiesForPossibleDeletion(
     CookiePriority priority,
-    const CookieMonster::CookieItVector* cookies,
+    const CookieMonster::CookieItVector& cookies,
     bool protect_secure_cookies) {
   size_t cookies_count = 0U;
-  for (const auto& cookie : *cookies) {
+  for (const auto& cookie : cookies) {
     if (cookie->second->Priority() == priority) {
       if (!protect_secure_cookies || cookie->second->SecureAttribute()) {
         cookies_count++;
@@ -392,11 +396,11 @@ struct DeletionCookieLists {
 size_t CountCookiesAndGenerateListsForPossibleDeletion(
     CookiePriority priority,
     DeletionCookieLists& could_be_deleted,
-    const CookieMonster::CookieItList* cookies,
+    const CookieMonster::CookieItList& cookies,
     bool generate_for_secure) {
   size_t total_cookies_at_priority = 0;
 
-  for (auto list_it = cookies->begin(); list_it != cookies->end(); list_it++) {
+  for (auto list_it = cookies.begin(); list_it != cookies.end(); list_it++) {
     const auto cookiemap_it = *list_it;
     const auto& cookie = cookiemap_it->second;
 
@@ -442,36 +446,25 @@ CountCookiesAndGenerateListsForPossibleDeletionPartitionedCookies(
   return could_be_deleted;
 }
 
-// Records minutes until the expiration date of a cookie to the appropriate
-// histogram. Only histograms cookies that have an expiration date (i.e. are
-// persistent).
-void HistogramExpirationDuration(const CanonicalCookie& cookie,
+// Records whether the cookie being set is persistent. If so, this also records
+// minutes until the expiration date of a cookie to the appropriate histogram.
+void RecordPersistanceHistograms(const CanonicalCookie& cookie,
                                  base::Time creation_time) {
+  base::UmaHistogramBoolean("Cookie.IsPersistentWhenSet.Subsampled",
+                            cookie.IsPersistent());
   if (!cookie.IsPersistent())
     return;
 
   int expiration_duration_minutes =
       (cookie.ExpiryDate() - creation_time).InMinutes();
   if (cookie.SecureAttribute()) {
-    UMA_HISTOGRAM_CUSTOM_COUNTS("Cookie.ExpirationDurationMinutesSecure",
-                                expiration_duration_minutes, 1,
-                                kMinutesInTenYears, 50);
+    base::UmaHistogramCustomCounts(
+        "Cookie.ExpirationDurationMinutesSecure.Subsampled2",
+        expiration_duration_minutes, 1, kMinutesIn400Days, 100);
   } else {
-    UMA_HISTOGRAM_CUSTOM_COUNTS("Cookie.ExpirationDurationMinutesNonSecure",
-                                expiration_duration_minutes, 1,
-                                kMinutesInTenYears, 50);
-  }
-  // The proposed rfc6265bis sets an upper limit on Expires/Max-Age attribute
-  // values of 400 days. We need to study the impact this change would have:
-  // https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html
-  int expiration_duration_days = (cookie.ExpiryDate() - creation_time).InDays();
-  if (expiration_duration_days > 400) {
-    UMA_HISTOGRAM_CUSTOM_COUNTS("Cookie.ExpirationDuration400DaysGT",
-                                expiration_duration_days, 401, kDaysInTenYears,
-                                100);
-  } else {
-    UMA_HISTOGRAM_CUSTOM_COUNTS("Cookie.ExpirationDuration400DaysLTE",
-                                expiration_duration_days, 1, 400, 50);
+    base::UmaHistogramCustomCounts(
+        "Cookie.ExpirationDurationMinutesNonSecure.Subsampled2",
+        expiration_duration_minutes, 1, kMinutesIn400Days, 100);
   }
 }
 
@@ -495,9 +488,7 @@ CookieMonster::CookieMonster(scoped_refptr<PersistentCookieStore> store,
       store_(std::move(store)),
       last_access_threshold_(last_access_threshold),
       last_statistic_record_time_(base::Time::Now()) {
-  cookieable_schemes_.insert(
-      cookieable_schemes_.begin(), kDefaultCookieableSchemes,
-      UNSAFE_TODO(kDefaultCookieableSchemes + kDefaultCookieableSchemesCount));
+  cookieable_schemes_ = GetDefaultCookieableSchemes();
   net_log_.BeginEvent(NetLogEventType::COOKIE_STORE_ALIVE, [&] {
     return NetLogCookieMonsterConstructorParams(store_ != nullptr);
   });
@@ -539,7 +530,10 @@ void CookieMonster::SetCanonicalCookieAsync(
     const CookieOptions& options,
     SetCookiesCallback callback,
     std::optional<CookieAccessResult> cookie_access_result) {
-  DCHECK(cookie->IsCanonical());
+  if constexpr (DCHECK_IS_ON()) {
+    CanonicalCookie::CanonicalizationResult result = cookie->IsCanonical();
+    DCHECK(result) << result;
+  }
 
   std::string domain = cookie->Domain();
   DoCookieCallbackForHostOrDomain(
@@ -556,7 +550,8 @@ void CookieMonster::SetCanonicalCookieAsync(
 void CookieMonster::SetUnsafeCanonicalCookieForTestAsync(
     std::unique_ptr<CanonicalCookie> cookie,
     SetCookiesCallback callback) {
-  CHECK(cookie->IsCanonical());
+  CanonicalCookie::CanonicalizationResult result = cookie->IsCanonical();
+  CHECK(result) << result;
 
   std::string domain = cookie->Domain();
   DoCookieCallbackForHostOrDomain(
@@ -574,6 +569,8 @@ void CookieMonster::GetCookieListWithOptionsAsync(
     const CookieOptions& options,
     const CookiePartitionKeyCollection& cookie_partition_key_collection,
     GetCookieListCallback callback) {
+  TRACE_EVENT("net", "CookieMonster::GetCookieListWithOptionsAsync");
+
   DoCookieCallbackForURL(
       base::BindOnce(
           // base::Unretained is safe as DoCookieCallbackForURL stores
@@ -666,7 +663,7 @@ void CookieMonster::DeleteMatchingCookiesAsync(
 }
 
 void CookieMonster::SetCookieableSchemes(
-    const std::vector<std::string>& schemes,
+    std::vector<std::string> schemes,
     SetCookieableSchemesCallback callback) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
@@ -677,7 +674,7 @@ void CookieMonster::SetCookieableSchemes(
     return;
   }
 
-  cookieable_schemes_ = schemes;
+  cookieable_schemes_ = std::move(schemes);
   MaybeRunCookieCallback(std::move(callback), true);
 }
 
@@ -691,10 +688,10 @@ void CookieMonster::SetPersistSessionCookies(bool persist_session_cookies) {
   persist_session_cookies_ = persist_session_cookies;
 }
 
-const char* const CookieMonster::kDefaultCookieableSchemes[] = {"http", "https",
-                                                                "ws", "wss"};
-const int CookieMonster::kDefaultCookieableSchemesCount =
-    std::size(kDefaultCookieableSchemes);
+// static
+std::vector<std::string> CookieMonster::GetDefaultCookieableSchemes() {
+  return std::vector<std::string>{"http", "https", "ws", "wss"};
+}
 
 CookieChangeDispatcher& CookieMonster::GetChangeDispatcher() {
   return change_dispatcher_;
@@ -769,10 +766,11 @@ void CookieMonster::GetCookieListWithOptions(
     const CookieOptions& options,
     const CookiePartitionKeyCollection& cookie_partition_key_collection,
     GetCookieListCallback callback) {
+  TRACE_EVENT("net", "CookieMonster::GetCookieListWithOptions");
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   std::optional<base::ElapsedTimer> timer;
-  if (metrics_subsampler_.ShouldSample(0.001)) {
+  if (metrics_subsampler_.ShouldSample(kHistogramSampleProbability)) {
     timer.emplace();
   }
 
@@ -782,13 +780,9 @@ void CookieMonster::GetCookieListWithOptions(
     // Retrieve the domain, check this domain to see if this is the first
     // time it is entering legacy mode, if it is delete all aliasing cookies
     // within this domain.
-    CheckAndActivateLegacyScopeBehavior(url.host_piece());
-    std::vector<CanonicalCookie*> cookie_ptrs;
-    if (IncludeUnpartitionedCookies(cookie_partition_key_collection)) {
-      cookie_ptrs = FindCookiesForRegistryControlledHost(url);
-    } else {
-      DCHECK(!cookie_partition_key_collection.IsEmpty());
-    }
+    CheckAndActivateLegacyScopeBehavior(url.host());
+    std::vector<CanonicalCookie*> cookie_ptrs =
+        FindCookiesForRegistryControlledHost(url);
 
     if (!cookie_partition_key_collection.IsEmpty()) {
       if (cookie_partition_key_collection.ContainsAllKeys()) {
@@ -819,16 +813,16 @@ void CookieMonster::GetCookieListWithOptions(
     std::sort(cookie_ptrs.begin(), cookie_ptrs.end(), CookieSorter);
 
     included_cookies.reserve(cookie_ptrs.size());
-    FilterCookiesWithOptions(url, options, &cookie_ptrs, &included_cookies,
-                             &excluded_cookies);
+    FilterCookiesWithOptions(url, options, cookie_partition_key_collection,
+                             cookie_ptrs, included_cookies, excluded_cookies);
   }
 
   MaybeRunCookieCallback(std::move(callback), std::move(included_cookies),
                          std::move(excluded_cookies));
 
   if (timer) {
-    UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
-        "Cookie.GetCookieListWithOptions.Duration", timer->Elapsed(),
+    base::UmaHistogramCustomMicrosecondsTimes(
+        "Cookie.GetCookieListWithOptions.Duration.Subsampled", timer->Elapsed(),
         base::Microseconds(1), base::Milliseconds(128), 100);
   }
 }
@@ -1028,11 +1022,6 @@ void CookieMonster::OnLoaded(
                                 blocked_due_to_global_op, base::Milliseconds(1),
                                 base::Minutes(1), 50);
 
-  base::UmaHistogramBoolean(
-      "Cookie.Partitioned.AncestorChainBitFeatureEnabled",
-      base::FeatureList::IsEnabled(
-          features::kAncestorChainBitEnabledInPartitionedCookies));
-
   // Invoke the task queue of cookie request.
   InvokeQueue();
 }
@@ -1080,24 +1069,18 @@ void CookieMonster::StoreLoadedCookies(
     CookieAccessResult access_result;
     access_result.access_semantics = CookieAccessSemantics::UNKNOWN;
 
-    if (cookie_ptr->IsPartitioned()) {
-      auto inserted = InternalInsertPartitionedCookie(
-          GetKey(cookie_ptr->Domain()), std::move(cookie),
-          false /* sync_to_store */, access_result,
-          false /* dispatch_change */);
-      if (ContainsControlCharacter(cookie_ptr->Name()) ||
-          ContainsControlCharacter(cookie_ptr->Value())) {
-        partitioned_cookies_with_control_chars.push_back(inserted);
-      }
-    } else {
-      auto inserted =
-          InternalInsertCookie(GetKey(cookie_ptr->Domain()), std::move(cookie),
-                               false /* sync_to_store */, access_result,
-                               false /* dispatch_change */);
-
-      if (ContainsControlCharacter(cookie_ptr->Name()) ||
-          ContainsControlCharacter(cookie_ptr->Value())) {
-        cookies_with_control_chars.push_back(inserted);
+    auto inserted =
+        InternalInsertCookie(GetKey(cookie_ptr->Domain()), std::move(cookie),
+                             /*sync_to_store=*/false, access_result,
+                             /*dispatch_change=*/false);
+    if (ContainsControlCharacter(cookie_ptr->Name()) ||
+        ContainsControlCharacter(cookie_ptr->Value())) {
+      if (cookie_ptr->IsPartitioned()) {
+        partitioned_cookies_with_control_chars.push_back(
+            std::get<PartitionedCookieMapIterators>(inserted));
+      } else {
+        cookies_with_control_chars.push_back(
+            std::get<CookieMap::iterator>(inserted));
       }
     }
 
@@ -1306,7 +1289,7 @@ CookieMonster::FindCookiesForRegistryControlledHost(
   Time current_time = Time::Now();
 
   // Retrieve all cookies for a given key
-  const std::string key(GetKey(url.host_piece()));
+  const std::string key(GetKey(url.host()));
 
   std::vector<CanonicalCookie*> cookies;
   for (CookieMapItPair its = cookie_map->equal_range(key);
@@ -1348,10 +1331,11 @@ CookieMonster::FindPartitionedCookiesForRegistryControlledHost(
 
 void CookieMonster::FilterCookiesWithOptions(
     const GURL& url,
-    const CookieOptions options,
-    std::vector<CanonicalCookie*>* cookie_ptrs,
-    CookieAccessResultList* included_cookies,
-    CookieAccessResultList* excluded_cookies) {
+    const CookieOptions& options,
+    const CookiePartitionKeyCollection& cookie_partition_key_collection,
+    std::vector<CanonicalCookie*>& cookie_ptrs,
+    CookieAccessResultList& included_cookies,
+    CookieAccessResultList& excluded_cookies) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   // Probe to save statistics relatively frequently.  We do it here rather
@@ -1366,10 +1350,13 @@ void CookieMonster::FilterCookiesWithOptions(
 
   std::vector<std::pair<CanonicalCookie*, CookieAccessResult>>
       cookies_and_access_results;
-  cookies_and_access_results.reserve(cookie_ptrs->size());
+  cookies_and_access_results.reserve(cookie_ptrs.size());
   std::set<std::string> origin_cookie_names;
 
-  for (CanonicalCookie* cookie_ptr : *cookie_ptrs) {
+  const bool include_unpartitioned_cookies =
+      IncludeUnpartitionedCookies(cookie_partition_key_collection);
+
+  for (CanonicalCookie* cookie_ptr : cookie_ptrs) {
     // Filter out cookies that should not be included for a request to the
     // given |url|. HTTP only cookies are filtered depending on the passed
     // cookie |options|.
@@ -1379,6 +1366,12 @@ void CookieMonster::FilterCookiesWithOptions(
             GetAccessSemanticsForCookie(*cookie_ptr),
             GetScopeSemanticsForCookieDomain(cookie_ptr->Domain()),
             delegate_treats_url_as_trustworthy});
+
+    if (!include_unpartitioned_cookies && !cookie_ptr->IsPartitioned()) {
+      access_result.status.AddExclusionReason(
+          CookieInclusionStatus::ExclusionReason::EXCLUDE_ANONYMOUS_CONTEXT);
+    }
+
     cookies_and_access_results.emplace_back(cookie_ptr, access_result);
 
     // Record the names of all origin cookies that would be included if both
@@ -1404,37 +1397,38 @@ void CookieMonster::FilterCookiesWithOptions(
 
   for (auto& cookie_result : cookies_and_access_results) {
     CanonicalCookie* cookie_ptr = cookie_result.first;
+    DCHECK(cookie_ptr);
     CookieAccessResult& access_result = cookie_result.second;
 
     // We want to collect these metrics for cookies that would be included
     // without considering shadowing domain cookies. Recording them on every
     // resource sequest results in unnecessarily large amounts of samples
     // and has a non-zero runtime cost, so only collect 1/1000 times.
-    if (metrics_subsampler_.ShouldSample(0.001) &&
+    if (metrics_subsampler_.ShouldSample(kHistogramSampleProbability) &&
         access_result.status.IsInclude()) {
       int destination_port = url.EffectiveIntPort();
 
       if (IsLocalhost(url)) {
         UMA_HISTOGRAM_ENUMERATION(
-            "Cookie.Port.Read.Localhost",
+            "Cookie.Port.Read.Localhost.Subsampled",
             ReducePortRangeForCookieHistogram(destination_port));
         UMA_HISTOGRAM_ENUMERATION(
-            "Cookie.Port.ReadDiffersFromSet.Localhost",
+            "Cookie.Port.ReadDiffersFromSet.Localhost.Subsampled",
             IsCookieSentToSamePortThatSetIt(url, cookie_ptr->SourcePort(),
                                             cookie_ptr->SourceScheme()));
       } else {
         UMA_HISTOGRAM_ENUMERATION(
-            "Cookie.Port.Read.RemoteHost",
+            "Cookie.Port.Read.RemoteHost.Subsampled",
             ReducePortRangeForCookieHistogram(destination_port));
         UMA_HISTOGRAM_ENUMERATION(
-            "Cookie.Port.ReadDiffersFromSet.RemoteHost",
+            "Cookie.Port.ReadDiffersFromSet.RemoteHost.Subsampled",
             IsCookieSentToSamePortThatSetIt(url, cookie_ptr->SourcePort(),
                                             cookie_ptr->SourceScheme()));
       }
 
       if (cookie_ptr->IsDomainCookie()) {
         UMA_HISTOGRAM_ENUMERATION(
-            "Cookie.Port.ReadDiffersFromSet.DomainSet",
+            "Cookie.Port.ReadDiffersFromSet.DomainSet.Subsampled",
             IsCookieSentToSamePortThatSetIt(url, cookie_ptr->SourcePort(),
                                             cookie_ptr->SourceScheme()));
       }
@@ -1464,32 +1458,33 @@ void CookieMonster::FilterCookiesWithOptions(
 
     if (!access_result.status.IsInclude()) {
       if (options.return_excluded_cookies()) {
-        excluded_cookies->push_back({*cookie_ptr, access_result});
+        excluded_cookies.emplace_back(*cookie_ptr, access_result);
       }
       continue;
     }
 
     if (options.update_access_time()) {
-      InternalUpdateCookieAccessTime(cookie_ptr, current_time);
+      InternalUpdateCookieAccessTime(*cookie_ptr, current_time);
     }
 
-    included_cookies->push_back({*cookie_ptr, access_result});
+    included_cookies.emplace_back(*cookie_ptr, access_result);
   }
 }
 
-void CookieMonster::MaybeDeleteEquivalentCookieAndUpdateStatus(
+CookieMonster::CookieChangeObservability
+CookieMonster::MaybeDeleteEquivalentCookieAndUpdateStatus(
     const std::string& key,
     const CanonicalCookie& cookie_being_set,
     bool allowed_to_set_secure_cookie,
     bool skip_httponly,
     bool already_expired,
-    base::Time* creation_date_to_inherit,
-    CookieInclusionStatus* status,
+    base::Time& creation_date_to_inherit,
+    CookieInclusionStatus& status,
     std::optional<PartitionedCookieMap::iterator> cookie_partition_it) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  DCHECK(!status->HasExclusionReason(
+  DCHECK(!status.HasExclusionReason(
       CookieInclusionStatus::ExclusionReason::EXCLUDE_OVERWRITE_SECURE));
-  DCHECK(!status->HasExclusionReason(
+  DCHECK(!status.HasExclusionReason(
       CookieInclusionStatus::ExclusionReason::EXCLUDE_OVERWRITE_HTTP_ONLY));
 
   CookieMap* cookie_map = &cookies_;
@@ -1503,6 +1498,9 @@ void CookieMonster::MaybeDeleteEquivalentCookieAndUpdateStatus(
 
   // Check every cookie matching this domain key for equivalence.
   CookieMapItPair range_its = cookie_map->equal_range(key);
+  const auto cookie_being_set_key = cookie_being_set.RefUniqueKey();
+  const auto cookie_being_set_scope_semantics =
+      GetScopeSemanticsForCookieDomain(cookie_being_set.Domain());
   for (auto cur_it = range_its.first; cur_it != range_its.second; ++cur_it) {
     CanonicalCookie* cur_existing_cookie = cur_it->second.get();
 
@@ -1530,14 +1528,13 @@ void CookieMonster::MaybeDeleteEquivalentCookieAndUpdateStatus(
                               skipped_secure_cookie, &cookie_being_set,
                               capture_mode);
                         });
-      status->AddExclusionReason(
+      status.AddExclusionReason(
           CookieInclusionStatus::ExclusionReason::EXCLUDE_OVERWRITE_SECURE);
     }
     // If cookie's domain is in legacy mode, check to make sure we are not
     // setting an aliasing cookie.
-    if (cookie_being_set.IsEquivalent(*cur_existing_cookie) ||
-        (GetScopeSemanticsForCookieDomain(cookie_being_set.Domain()) ==
-             CookieScopeSemantics::LEGACY &&
+    if (cookie_being_set_key == cur_existing_cookie->RefUniqueKey() ||
+        (cookie_being_set_scope_semantics == CookieScopeSemantics::LEGACY &&
          cookie_being_set.LegacyUniqueKey() ==
              cur_existing_cookie->LegacyUniqueKey())) {
       // We should never have more than one equivalent cookie, since they should
@@ -1556,19 +1553,27 @@ void CookieMonster::MaybeDeleteEquivalentCookieAndUpdateStatus(
               return NetLogCookieMonsterCookieRejectedHttponly(
                   cur_existing_cookie, &cookie_being_set, capture_mode);
             });
-        status->AddExclusionReason(CookieInclusionStatus::ExclusionReason::
-                                       EXCLUDE_OVERWRITE_HTTP_ONLY);
+        status.AddExclusionReason(CookieInclusionStatus::ExclusionReason::
+                                      EXCLUDE_OVERWRITE_HTTP_ONLY);
       } else {
         deletion_candidate_it = cur_it;
       }
     }
   }
 
+  CookieChangeObservability observability =
+      CookieChangeObservability::kWebObservable;
   if (deletion_candidate_it != cookie_map->end()) {
     CanonicalCookie* deletion_candidate = deletion_candidate_it->second.get();
-    if (deletion_candidate->Value() == cookie_being_set.Value())
-      *creation_date_to_inherit = deletion_candidate->CreationDate();
-    if (status->IsInclude()) {
+    if (deletion_candidate->Value() == cookie_being_set.Value()) {
+      creation_date_to_inherit = deletion_candidate->CreationDate();
+      observability =
+          CookieChangeObservability::kWebObservableWithoutValueChange;
+    }
+    if (deletion_candidate->IsWebEquivalentTo(cookie_being_set)) {
+      observability = CookieChangeObservability::kNotWebObservable;
+    }
+    if (status.IsInclude()) {
       if (cookie_being_set.IsPartitioned()) {
         InternalDeletePartitionedCookie(
             cookie_partition_it.value(), deletion_candidate_it,
@@ -1580,7 +1585,7 @@ void CookieMonster::MaybeDeleteEquivalentCookieAndUpdateStatus(
                              already_expired ? DELETE_COOKIE_EXPIRED_OVERWRITE
                                              : DELETE_COOKIE_OVERWRITE);
       }
-    } else if (status->HasExclusionReason(
+    } else if (status.HasExclusionReason(
                    CookieInclusionStatus::ExclusionReason::
                        EXCLUDE_OVERWRITE_SECURE)) {
       // Log that we preserved a cookie that would have been deleted due to
@@ -1597,15 +1602,34 @@ void CookieMonster::MaybeDeleteEquivalentCookieAndUpdateStatus(
           });
     }
   }
+  return observability;
 }
 
-CookieMonster::CookieMap::iterator CookieMonster::InternalInsertCookie(
-    const std::string& key,
-    std::unique_ptr<CanonicalCookie> cc,
-    bool sync_to_store,
-    const CookieAccessResult& access_result,
-    bool dispatch_change) {
+// static
+CookieChangeCause CookieMonster::ToCookieChangeCause(
+    CookieChangeObservability observability) {
+  switch (observability) {
+    case CookieChangeObservability::kWebObservable:
+      return CookieChangeCause::INSERTED;
+    case CookieChangeObservability::kNotWebObservable:
+      return CookieChangeCause::INSERTED_NO_CHANGE_OVERWRITE;
+    case CookieChangeObservability::kWebObservableWithoutValueChange:
+      return CookieChangeCause::INSERTED_NO_VALUE_CHANGE_OVERWRITE;
+  }
+  NOTREACHED() << "Invalid CookieChangeObservability value: "
+               << static_cast<int>(observability);
+}
+
+std::variant<CookieMonster::CookieMap::iterator,
+             CookieMonster::PartitionedCookieMapIterators>
+CookieMonster::InternalInsertCookie(const std::string& key,
+                                    std::unique_ptr<CanonicalCookie> cc,
+                                    bool sync_to_store,
+                                    const CookieAccessResult& access_result,
+                                    bool dispatch_change,
+                                    CookieChangeObservability observability) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  DCHECK(cc);
   CanonicalCookie* cc_ptr = cc.get();
 
   net_log_.AddEvent(NetLogEventType::COOKIE_STORE_COOKIE_ADDED,
@@ -1613,97 +1637,78 @@ CookieMonster::CookieMap::iterator CookieMonster::InternalInsertCookie(
                       return NetLogCookieMonsterCookieAdded(
                           cc.get(), sync_to_store, capture_mode);
                     });
-  if (ShouldUpdatePersistentStore(cc_ptr) && sync_to_store)
+  if (ShouldUpdatePersistentStore(*cc_ptr) && sync_to_store) {
     store_->AddCookie(*cc_ptr);
+  }
 
-  auto inserted = cookies_.insert(CookieMap::value_type(key, std::move(cc)));
+  std::variant<CookieMap::iterator, PartitionedCookieMapIterators> inserted;
 
-  LogStoredCookieToUMA(*cc_ptr, access_result);
+  if (cc->IsPartitioned()) {
+    const CookiePartitionKey& partition_key = cc->PartitionKey().value();
+
+    size_t n_bytes = NameValueSizeBytes(*cc);
+    num_partitioned_cookies_bytes_ += n_bytes;
+    bytes_per_cookie_partition_[partition_key] += n_bytes;
+    if (partition_key.nonce()) {
+      num_nonced_partitioned_cookie_bytes_ += n_bytes;
+    }
+
+    PartitionedCookieMap::iterator partition_it =
+        partitioned_cookies_.find(partition_key);
+    if (partition_it == partitioned_cookies_.end()) {
+      partition_it = partitioned_cookies_
+                         .emplace(partition_key, std::make_unique<CookieMap>())
+                         .first;
+    }
+
+    CookieMap::iterator cookie_it = partition_it->second->insert(
+        CookieMap::value_type(std::move(key), std::move(cc)));
+    ++num_partitioned_cookies_;
+    if (partition_it->first.nonce()) {
+      ++num_nonced_partitioned_cookies_;
+    }
+    CHECK_GE(num_partitioned_cookies_, num_nonced_partitioned_cookies_);
+
+    inserted = PartitionedCookieMapIterators(partition_it, cookie_it);
+  } else {
+    CookieMap::iterator cookie_it =
+        cookies_.insert(CookieMap::value_type(key, std::move(cc)));
+
+    // If this is the first cookie in |cookies_| with this key, increment the
+    // |num_keys_| counter.
+    bool different_prev =
+        cookie_it == cookies_.begin() || std::prev(cookie_it)->first != key;
+    // According to std::multiqueue documentation:
+    // "If the container has elements with equivalent key, inserts at the upper
+    // bound of that range. (since C++11)"
+    // This means that "cookie_it" iterator either points to the last element in
+    // the map, or the element succeeding it has to have different key.
+    DCHECK(std::next(cookie_it) == cookies_.end() ||
+           std::next(cookie_it)->first != key);
+    if (different_prev) {
+      ++num_keys_;
+    }
+
+    inserted = cookie_it;
+  }
+
+  if (metrics_subsampler_.ShouldSample(kHistogramSampleProbability)) {
+    LogStoredCookieToUMA(*cc_ptr, access_result);
+  }
 
   DCHECK(access_result.status.IsInclude());
   if (dispatch_change) {
     change_dispatcher_.DispatchChange(
-        CookieChangeInfo(*cc_ptr, access_result, CookieChangeCause::INSERTED),
-        true);
+        CookieChangeInfo(*cc_ptr, access_result,
+                         ToCookieChangeCause(observability)),
+        /*notify_global_hooks=*/true);
   }
-
-  // If this is the first cookie in |cookies_| with this key, increment the
-  // |num_keys_| counter.
-  bool different_prev =
-      inserted == cookies_.begin() || std::prev(inserted)->first != key;
-  // According to std::multiqueue documentation:
-  // "If the container has elements with equivalent key, inserts at the upper
-  // bound of that range. (since C++11)"
-  // This means that "inserted" iterator either points to the last element in
-  // the map, or the element succeeding it has to have different key.
-  DCHECK(std::next(inserted) == cookies_.end() ||
-         std::next(inserted)->first != key);
-  if (different_prev)
-    ++num_keys_;
 
   return inserted;
 }
 
-bool CookieMonster::ShouldUpdatePersistentStore(CanonicalCookie* cc) {
-  return (cc->IsPersistent() || persist_session_cookies_) && store_.get();
-}
-
-CookieMonster::PartitionedCookieMapIterators
-CookieMonster::InternalInsertPartitionedCookie(
-    std::string key,
-    std::unique_ptr<CanonicalCookie> cc,
-    bool sync_to_store,
-    const CookieAccessResult& access_result,
-    bool dispatch_change) {
-  DCHECK(cc->IsPartitioned());
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  CanonicalCookie* cc_ptr = cc.get();
-
-  net_log_.AddEvent(NetLogEventType::COOKIE_STORE_COOKIE_ADDED,
-                    [&](NetLogCaptureMode capture_mode) {
-                      return NetLogCookieMonsterCookieAdded(
-                          cc.get(), sync_to_store, capture_mode);
-                    });
-  if (ShouldUpdatePersistentStore(cc_ptr) && sync_to_store)
-    store_->AddCookie(*cc_ptr);
-
-  CookiePartitionKey partition_key(cc->PartitionKey().value());
-
-  size_t n_bytes = NameValueSizeBytes(*cc);
-  num_partitioned_cookies_bytes_ += n_bytes;
-  bytes_per_cookie_partition_[partition_key] += n_bytes;
-  if (partition_key.nonce()) {
-    num_nonced_partitioned_cookie_bytes_ += n_bytes;
-  }
-
-  PartitionedCookieMap::iterator partition_it =
-      partitioned_cookies_.find(partition_key);
-  if (partition_it == partitioned_cookies_.end()) {
-    partition_it =
-        partitioned_cookies_
-            .insert(PartitionedCookieMap::value_type(
-                std::move(partition_key), std::make_unique<CookieMap>()))
-            .first;
-  }
-
-  CookieMap::iterator cookie_it = partition_it->second->insert(
-      CookieMap::value_type(std::move(key), std::move(cc)));
-  ++num_partitioned_cookies_;
-  if (partition_it->first.nonce()) {
-    ++num_nonced_partitioned_cookies_;
-  }
-  CHECK_GE(num_partitioned_cookies_, num_nonced_partitioned_cookies_);
-
-  LogStoredCookieToUMA(*cc_ptr, access_result);
-
-  DCHECK(access_result.status.IsInclude());
-  if (dispatch_change) {
-    change_dispatcher_.DispatchChange(
-        CookieChangeInfo(*cc_ptr, access_result, CookieChangeCause::INSERTED),
-        true);
-  }
-
-  return std::pair(partition_it, cookie_it);
+bool CookieMonster::ShouldUpdatePersistentStore(CanonicalCookie& cc) {
+  return (cc.IsPersistent() || persist_session_cookies_) && store_.get();
 }
 
 void CookieMonster::SetCanonicalCookie(
@@ -1713,6 +1718,8 @@ void CookieMonster::SetCanonicalCookie(
     SetCookiesCallback callback,
     std::optional<CookieAccessResult> cookie_access_result) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  bool collect_metrics =
+      metrics_subsampler_.ShouldSample(kHistogramSampleProbability);
 // TODO(crbug.com/40281870): Fix macos specific issue with CHECK_IS_TEST
 // crashing network service process.
 #if !BUILDFLAG(IS_MAC)
@@ -1721,7 +1728,7 @@ void CookieMonster::SetCanonicalCookie(
   // source type to kOther (or kHTTP/kScript where applicable). See
   // CookieSourceType in net/cookies/cookie_constants.h for more.
   if (cc->SourceType() == CookieSourceType::kUnknown) {
-    CHECK_IS_TEST(base::NotFatalUntil::M126);
+    CHECK_IS_TEST();
   }
 #endif
 
@@ -1762,14 +1769,17 @@ void CookieMonster::SetCanonicalCookie(
     }
   }
 
+  CookieChangeObservability observability =
+      CookieChangeObservability::kWebObservable;
+
   // Iterates through existing cookies for the same eTLD+1, and potentially
   // deletes an existing cookie, so any ExclusionReasons in |status| that would
   // prevent such deletion should be finalized beforehand.
   if (should_try_to_delete_duplicates) {
-    MaybeDeleteEquivalentCookieAndUpdateStatus(
+    observability = MaybeDeleteEquivalentCookieAndUpdateStatus(
         key, *cc, access_result.is_allowed_to_access_secure_cookies,
-        options.exclude_httponly(), already_expired, &creation_date_to_inherit,
-        &access_result.status, cookie_partition_it);
+        options.exclude_httponly(), already_expired, creation_date_to_inherit,
+        access_result.status, cookie_partition_it);
   }
 
   if (access_result.status.HasExclusionReason(
@@ -1786,15 +1796,17 @@ void CookieMonster::SetCanonicalCookie(
     DVLOG(net::cookie_util::kVlogSetCookies)
         << "SetCookie() key: " << key << " cc: " << cc->DebugString();
 
-    if (cc->IsEffectivelySameSiteNone()) {
+    if (cc->IsEffectivelySameSiteNone() && collect_metrics) {
       size_t cookie_size = NameValueSizeBytes(*cc);
-      UMA_HISTOGRAM_COUNTS_10000("Cookie.SameSiteNoneSizeBytes", cookie_size);
+      base::UmaHistogramCounts10000("Cookie.SameSiteNoneSizeBytes.Subsampled",
+                                    cookie_size);
       if (cc->IsPartitioned()) {
-        UMA_HISTOGRAM_COUNTS_10000("Cookie.SameSiteNoneSizeBytes.Partitioned",
-                                   cookie_size);
+        base::UmaHistogramCounts10000(
+            "Cookie.SameSiteNoneSizeBytes.Partitioned.Subsampled", cookie_size);
       } else {
-        UMA_HISTOGRAM_COUNTS_10000("Cookie.SameSiteNoneSizeBytes.Unpartitioned",
-                                   cookie_size);
+        base::UmaHistogramCounts10000(
+            "Cookie.SameSiteNoneSizeBytes.Unpartitioned.Subsampled",
+            cookie_size);
       }
     }
 
@@ -1804,20 +1816,19 @@ void CookieMonster::SetCanonicalCookie(
     // Realize that we might be setting an expired cookie, and the only point
     // was to delete the cookie which we've already done.
     if (!already_expired) {
-      HistogramExpirationDuration(*cc, creation_date);
+      if (collect_metrics) {
+        RecordPersistanceHistograms(*cc, creation_date);
 
-      UMA_HISTOGRAM_BOOLEAN("Cookie.DomainSet", cc->IsDomainCookie());
+        base::UmaHistogramBoolean("Cookie.DomainSet.Subsampled",
+                                  cc->IsDomainCookie());
+      }
 
       if (!creation_date_to_inherit.is_null()) {
         cc->SetCreationDate(creation_date_to_inherit);
       }
 
-      if (cookie_partition_key.has_value()) {
-        InternalInsertPartitionedCookie(key, std::move(cc), true,
-                                        access_result);
-      } else {
-        InternalInsertCookie(key, std::move(cc), true, access_result);
-      }
+      InternalInsertCookie(key, std::move(cc), true, access_result,
+                           /*dispatch_change=*/true, observability);
     } else {
       DVLOG(net::cookie_util::kVlogSetCookies)
           << "SetCookie() not storing already expired cookie.";
@@ -1835,18 +1846,20 @@ void CookieMonster::SetCanonicalCookie(
       GarbageCollect(creation_date, key);
     }
 
-    if (IsLocalhost(source_url)) {
-      UMA_HISTOGRAM_ENUMERATION(
-          "Cookie.Port.Set.Localhost",
-          ReducePortRangeForCookieHistogram(source_url.EffectiveIntPort()));
-    } else {
-      UMA_HISTOGRAM_ENUMERATION(
-          "Cookie.Port.Set.RemoteHost",
-          ReducePortRangeForCookieHistogram(source_url.EffectiveIntPort()));
-    }
+    if (collect_metrics) {
+      if (IsLocalhost(source_url)) {
+        base::UmaHistogramEnumeration(
+            "Cookie.Port.Set.Localhost.Subsampled",
+            ReducePortRangeForCookieHistogram(source_url.EffectiveIntPort()));
+      } else {
+        base::UmaHistogramEnumeration(
+            "Cookie.Port.Set.RemoteHost.Subsampled",
+            ReducePortRangeForCookieHistogram(source_url.EffectiveIntPort()));
+      }
 
-    UMA_HISTOGRAM_ENUMERATION("Cookie.CookieSourceSchemeName",
-                              GetSchemeNameEnum(source_url));
+      base::UmaHistogramEnumeration("Cookie.CookieSourceSchemeName.Subsampled",
+                                    GetSchemeNameEnum(source_url));
+    }
   } else {
     // If the cookie would be excluded, don't bother warning about the 3p cookie
     // phaseout.
@@ -1875,19 +1888,20 @@ void CookieMonster::SetAllCookies(CookieList list,
     if (cookie.IsExpired(creation_time))
       continue;
 
-    HistogramExpirationDuration(cookie, creation_time);
+    if (metrics_subsampler_.ShouldSample(kHistogramSampleProbability)) {
+      RecordPersistanceHistograms(cookie, creation_time);
+    }
 
     CookieAccessResult access_result;
     access_result.access_semantics = GetAccessSemanticsForCookie(cookie);
 
+    InternalInsertCookie(key, std::make_unique<CanonicalCookie>(cookie), true,
+                         access_result);
+
     if (cookie.IsPartitioned()) {
-      InternalInsertPartitionedCookie(
-          key, std::make_unique<CanonicalCookie>(cookie), true, access_result);
       GarbageCollectPartitionedCookies(creation_time,
                                        cookie.PartitionKey().value(), key);
     } else {
-      InternalInsertCookie(key, std::make_unique<CanonicalCookie>(cookie), true,
-                           access_result);
       GarbageCollect(creation_time, key);
     }
   }
@@ -1916,29 +1930,25 @@ void CookieMonster::SetUnsafeCanonicalCookieForTest(
   std::optional<CookiePartitionKey> cookie_partition_key = cc->PartitionKey();
   CHECK_EQ(cc->IsPartitioned(), cookie_partition_key.has_value());
 
-  // Set cookie based on if its partitioned or not.
-  if (cookie_partition_key.has_value()) {
-    InternalInsertPartitionedCookie(key, std::move(cc), true, access_result);
-  } else {
-    InternalInsertCookie(key, std::move(cc), true, access_result);
-  }
+  InternalInsertCookie(key, std::move(cc), true, access_result);
   MaybeRunCookieCallback(std::move(callback), access_result);
 }
 
-void CookieMonster::InternalUpdateCookieAccessTime(CanonicalCookie* cc,
-                                                   const Time& current) {
+void CookieMonster::InternalUpdateCookieAccessTime(CanonicalCookie& cc,
+                                                   Time current) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   // Based off the Mozilla code.  When a cookie has been accessed recently,
   // don't bother updating its access time again.  This reduces the number of
   // updates we do during pageload, which in turn reduces the chance our storage
   // backend will hit its batch thresholds and be forced to update.
-  if ((current - cc->LastAccessDate()) < last_access_threshold_)
+  if ((current - cc.LastAccessDate()) < last_access_threshold_) {
     return;
+  }
 
-  cc->SetLastAccessDate(current);
+  cc.SetLastAccessDate(current);
   if (ShouldUpdatePersistentStore(cc))
-    store_->UpdateCookieAccessTime(*cc);
+    store_->UpdateCookieAccessTime(cc);
 }
 
 // InternalDeleteCookies must not invalidate iterators other than the one being
@@ -1955,11 +1965,12 @@ void CookieMonster::InternalDeleteCookie(CookieMap::iterator it,
                 "kChangeCauseMapping size should match DeletionCause size");
 
   CanonicalCookie* cc = it->second.get();
+  DCHECK(cc);
   DVLOG(net::cookie_util::kVlogSetCookies)
       << "InternalDeleteCookie()"
       << ", cause:" << deletion_cause << ", cc: " << cc->DebugString();
 
-  ChangeCausePair mapping = UNSAFE_TODO(kChangeCauseMapping[deletion_cause]);
+  ChangeCausePair mapping = kChangeCauseMapping[deletion_cause];
   if (deletion_cause != DELETE_COOKIE_DONT_RECORD) {
     net_log_.AddEvent(NetLogEventType::COOKIE_STORE_COOKIE_DELETED,
                       [&](NetLogCaptureMode capture_mode) {
@@ -1968,8 +1979,9 @@ void CookieMonster::InternalDeleteCookie(CookieMap::iterator it,
                       });
   }
 
-  if (ShouldUpdatePersistentStore(cc) && sync_to_store)
+  if (ShouldUpdatePersistentStore(*cc) && sync_to_store) {
     store_->DeleteCookie(*cc);
+  }
 
   change_dispatcher_.DispatchChange(
       CookieChangeInfo(
@@ -2010,12 +2022,13 @@ void CookieMonster::InternalDeletePartitionedCookie(
                 "kChangeCauseMapping size should match DeletionCause size");
 
   CanonicalCookie* cc = cookie_it->second.get();
+  DCHECK(cc);
   DCHECK(cc->IsPartitioned());
   DVLOG(net::cookie_util::kVlogSetCookies)
       << "InternalDeletePartitionedCookie()"
       << ", cause:" << deletion_cause << ", cc: " << cc->DebugString();
 
-  ChangeCausePair mapping = UNSAFE_TODO(kChangeCauseMapping[deletion_cause]);
+  ChangeCausePair mapping = kChangeCauseMapping[deletion_cause];
   if (deletion_cause != DELETE_COOKIE_DONT_RECORD) {
     net_log_.AddEvent(NetLogEventType::COOKIE_STORE_COOKIE_DELETED,
                       [&](NetLogCaptureMode capture_mode) {
@@ -2024,8 +2037,9 @@ void CookieMonster::InternalDeletePartitionedCookie(
                       });
   }
 
-  if (ShouldUpdatePersistentStore(cc) && sync_to_store)
+  if (ShouldUpdatePersistentStore(*cc) && sync_to_store) {
     store_->DeleteCookie(*cc);
+  }
 
   change_dispatcher_.DispatchChange(
       CookieChangeInfo(
@@ -2061,8 +2075,7 @@ void CookieMonster::InternalDeletePartitionedCookie(
 
 // Domain expiry behavior is unchanged by key/expiry scheme (the
 // meaning of the key is different, but that's not visible to this routine).
-size_t CookieMonster::GarbageCollect(const Time& current,
-                                     const std::string& key) {
+size_t CookieMonster::GarbageCollect(Time current, const std::string& key) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   size_t num_deleted = 0;
@@ -2160,11 +2173,11 @@ size_t CookieMonster::GarbageCollect(const Time& current,
         if (purge_goal > 0) {
           if (obc_behavior_enabled) {
             just_deleted = PurgeLeastRecentMatchesForOBC(
-                &cookie_it_list, purge_round.priority, quota, purge_goal,
+                cookie_it_list, purge_round.priority, quota, purge_goal,
                 !purge_round.protect_secure_cookies);
           } else {
             just_deleted = PurgeLeastRecentMatches(
-                cookie_its, purge_round.priority, quota, purge_goal,
+                *cookie_its, purge_round.priority, quota, purge_goal,
                 purge_round.protect_secure_cookies);
           }
           DCHECK_LE(just_deleted, purge_goal);
@@ -2204,7 +2217,7 @@ size_t CookieMonster::GarbageCollect(const Time& current,
       base::Time earliest_non_secure_access_time;
       size_t just_deleted = GarbageCollectLeastRecentlyAccessed(
           current, safe_date, non_secure_purge_goal,
-          std::move(non_secure_cookie_its), &earliest_non_secure_access_time);
+          std::move(non_secure_cookie_its), earliest_non_secure_access_time);
       num_deleted += just_deleted;
 
       if (secure_cookie_its.size() == 0) {
@@ -2219,7 +2232,7 @@ size_t CookieMonster::GarbageCollect(const Time& current,
         base::Time earliest_secure_access_time;
         num_deleted += GarbageCollectLeastRecentlyAccessed(
             current, safe_date, secure_purge_goal, std::move(secure_cookie_its),
-            &earliest_secure_access_time);
+            earliest_secure_access_time);
 
         if (!earliest_non_secure_access_time.is_null() &&
             earliest_non_secure_access_time < earliest_secure_access_time) {
@@ -2244,7 +2257,7 @@ size_t CookieMonster::GarbageCollect(const Time& current,
 }
 
 size_t CookieMonster::GarbageCollectPartitionedCookies(
-    const base::Time& current,
+    base::Time current,
     const CookiePartitionKey& cookie_partition_key,
     const std::string& key) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
@@ -2365,7 +2378,7 @@ size_t CookieMonster::GarbageCollectPartitionedCookies(
   return num_deleted;
 }
 
-size_t CookieMonster::PurgeLeastRecentMatches(CookieItVector* cookies,
+size_t CookieMonster::PurgeLeastRecentMatches(CookieItVector& cookies,
                                               CookiePriority priority,
                                               size_t to_protect,
                                               size_t purge_goal,
@@ -2398,16 +2411,16 @@ size_t CookieMonster::PurgeLeastRecentMatches(CookieItVector* cookies,
 
   size_t removed = 0u;
   size_t current = 0u;
-  while ((removed < purge_goal && current < cookies->size()) &&
+  while ((removed < purge_goal && current < cookies.size()) &&
          cookies_count_possibly_to_be_deleted > 0) {
-    const CanonicalCookie* current_cookie = cookies->at(current)->second.get();
+    const CanonicalCookie* current_cookie = cookies.at(current)->second.get();
     // Only delete the current cookie if the priority is equal to
     // the current level.
     if (IsCookieEligibleForEviction(priority, protect_secure_cookies,
                                     current_cookie)) {
-      InternalDeleteCookie(cookies->at(current), true,
+      InternalDeleteCookie(cookies.at(current), true,
                            DELETE_COOKIE_EVICTED_DOMAIN);
-      cookies->erase(cookies->begin() + current);
+      cookies.erase(cookies.begin() + current);
       removed++;
       cookies_count_possibly_to_be_deleted--;
     } else {
@@ -2418,7 +2431,7 @@ size_t CookieMonster::PurgeLeastRecentMatches(CookieItVector* cookies,
 }
 
 size_t CookieMonster::PurgeLeastRecentMatchesForOBC(
-    CookieItList* cookies,
+    CookieItList& cookies,
     CookiePriority priority,
     size_t to_protect,
     size_t purge_goal,
@@ -2467,7 +2480,7 @@ size_t CookieMonster::PurgeLeastRecentMatchesForOBC(
     InternalDeleteCookie(cookie_map_it, /*sync_to_store=*/true,
                          DELETE_COOKIE_EVICTED_DOMAIN);
     // Delete from `cookies`.
-    cookies->erase(cookies_list_it);
+    cookies.erase(cookies_list_it);
     // Delete from `could_be_deleted`.
     domain_list_it = could_be_deleted.domain_cookies.erase(domain_list_it);
 
@@ -2485,7 +2498,7 @@ size_t CookieMonster::PurgeLeastRecentMatchesForOBC(
     InternalDeleteCookie(cookie_map_it, /*sync_to_store=*/true,
                          DELETE_COOKIE_EVICTED_DOMAIN);
     // Delete from `cookies`.
-    cookies->erase(cookies_list_it);
+    cookies.erase(cookies_list_it);
     // Delete from `could_be_deleted`.
     host_list_it = could_be_deleted.host_cookies.erase(host_list_it);
 
@@ -2495,7 +2508,7 @@ size_t CookieMonster::PurgeLeastRecentMatchesForOBC(
   return removed;
 }
 
-size_t CookieMonster::GarbageCollectExpired(const Time& current,
+size_t CookieMonster::GarbageCollectExpired(Time current,
                                             const CookieMapItPair& itpair,
                                             CookieItVector* cookie_its) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
@@ -2517,7 +2530,7 @@ size_t CookieMonster::GarbageCollectExpired(const Time& current,
 }
 
 size_t CookieMonster::GarbageCollectExpiredPartitionedCookies(
-    const Time& current,
+    Time current,
     const PartitionedCookieMap::iterator& cookie_partition_it,
     const CookieMapItPair& itpair,
     CookieItVector* cookie_its) {
@@ -2540,8 +2553,7 @@ size_t CookieMonster::GarbageCollectExpiredPartitionedCookies(
   return num_deleted;
 }
 
-void CookieMonster::GarbageCollectAllExpiredPartitionedCookies(
-    const Time& current) {
+void CookieMonster::GarbageCollectAllExpiredPartitionedCookies(Time current) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   for (auto it = partitioned_cookies_.begin();
        it != partitioned_cookies_.end();) {
@@ -2559,7 +2571,7 @@ void CookieMonster::GarbageCollectAllExpiredPartitionedCookies(
 }
 
 size_t CookieMonster::GarbageCollectDeleteRange(
-    const Time& current,
+    Time current,
     DeletionCause cause,
     CookieItVector::iterator it_begin,
     CookieItVector::iterator it_end) {
@@ -2572,11 +2584,11 @@ size_t CookieMonster::GarbageCollectDeleteRange(
 }
 
 size_t CookieMonster::GarbageCollectLeastRecentlyAccessed(
-    const base::Time& current,
-    const base::Time& safe_date,
+    base::Time current,
+    base::Time safe_date,
     size_t purge_goal,
     CookieItVector cookie_its,
-    base::Time* earliest_time) {
+    base::Time& earliest_time) {
   DCHECK_LE(purge_goal, cookie_its.size());
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
@@ -2594,7 +2606,7 @@ size_t CookieMonster::GarbageCollectLeastRecentlyAccessed(
       GarbageCollectDeleteRange(current, DELETE_COOKIE_EVICTED_GLOBAL,
                                 cookie_its.begin(), global_purge_it);
   if (global_purge_it != cookie_its.end())
-    *earliest_time = (*global_purge_it)->second->LastAccessDate();
+    earliest_time = (*global_purge_it)->second->LastAccessDate();
   return num_deleted;
 }
 
@@ -2645,7 +2657,7 @@ bool CookieMonster::HasCookieableScheme(const GURL& url) {
   if (!is_cookieable) {
     // The scheme didn't match any in our allowed list.
     DVLOG(net::cookie_util::kVlogPerCookieMonster)
-        << "WARNING: Unsupported cookie scheme: " << url.scheme();
+        << "WARNING: Unsupported cookie scheme: " << url.GetScheme();
   }
   return is_cookieable;
 }
@@ -2673,10 +2685,10 @@ CookieScopeSemantics CookieMonster::CheckAndActivateLegacyScopeBehavior(
   if (!pref_delegate_dict_) {
     // TODO(crbug.com/378827534) Add CHECK once callbacks are supported.
     if (pref_delegate_ && pref_delegate_->IsPrefReady()) {
-      pref_delegate_dict_ = std::make_unique<base::Value::Dict>(
+      pref_delegate_dict_ = std::make_unique<base::DictValue>(
           pref_delegate_->GetLegacyDomains().Clone());
     } else {
-      pref_delegate_dict_ = std::make_unique<base::Value::Dict>();
+      pref_delegate_dict_ = std::make_unique<base::DictValue>();
     }
   }
   bool is_in_pref = pref_delegate_dict_->Find(cookie_key);
@@ -2779,7 +2791,7 @@ void CookieMonster::UpdateMostRecentCookie(
 // last_statistic_record_time_ is initialized to Now() rather than null
 // in the constructor so that we won't take statistics right after
 // startup, to avoid bias from browsers that are started but not used.
-void CookieMonster::RecordPeriodicStats(const base::Time& current_time) {
+void CookieMonster::RecordPeriodicStats(base::Time current_time) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   const base::TimeDelta kRecordStatisticsIntervalTime(
@@ -2826,9 +2838,6 @@ bool CookieMonster::DoRecordPeriodicStats() {
     if (maybe_sets.has_value())
       RecordPeriodicFirstPartySetsStats(maybe_sets.value());
   }
-
-  // Can be up to kMaxCookies.
-  UMA_HISTOGRAM_COUNTS_10000("Cookie.NumKeys", num_keys_);
 
   std::map<std::string, size_t> n_same_site_none_cookies;
   size_t n_bytes = 0;
@@ -2904,7 +2913,7 @@ void CookieMonster::RecordPeriodicFirstPartySetsStats(
           DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
           if (!site.has_registrable_domain_or_host())
             return acc;
-          return acc + cookies_.count(GetKey(site.GetURL().host()));
+          return acc + cookies_.count(GetKey(site.GetURL().GetHost()));
         });
     base::UmaHistogramCustomCounts("Cookie.PerFirstPartySetCount", sample, 0,
                                    4000, 50);
@@ -2931,7 +2940,7 @@ void CookieMonster::DoCookieCallback(base::OnceClosure callback) {
 
 void CookieMonster::DoCookieCallbackForURL(base::OnceClosure callback,
                                            const GURL& url) {
-  DoCookieCallbackForHostOrDomain(std::move(callback), url.host_piece());
+  DoCookieCallbackForHostOrDomain(std::move(callback), url.host());
 }
 
 void CookieMonster::DoCookieCallbackForHostOrDomain(
@@ -2988,7 +2997,7 @@ CookieMonster::IsCookieSentToSamePortThatSetIt(
   if (source_port == destination_port)
     return CookieSentToSamePort::kYes;
 
-  const std::string& destination_scheme = destination.scheme();
+  const std::string& destination_scheme = destination.GetScheme();
   bool destination_port_is_default =
       url::DefaultPortForScheme(destination_scheme) == destination_port;
 
@@ -3012,27 +3021,20 @@ CookieMonster::IsCookieSentToSamePortThatSetIt(
 
 std::optional<bool> CookieMonster::SiteHasCookieInOtherPartition(
     const net::SchemefulSite& site,
-    const std::optional<CookiePartitionKey>& partition_key) const {
+    const CookiePartitionKey& partition_key) const {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  // If the partition key is null, it implies the partitioned cookies feature is
-  // not enabled.
-  if (!partition_key)
-    return std::nullopt;
-
-  std::string domain = site.GetURL().host();
+  std::string domain = site.GetURL().GetHost();
   if (store_ && !finished_fetching_all_cookies_ &&
       !keys_loaded_.count(domain)) {
     return std::nullopt;
   }
 
-  for (const auto& it : partitioned_cookies_) {
-    if (it.first == partition_key || CookiePartitionKey::HasNonce(it.first))
-      continue;
-    if (it.second->find(domain) != it.second->end()) {
-      return true;
-    }
-  }
-  return false;
+  return std::ranges::any_of(partitioned_cookies_, [&](const auto& pair) {
+    const auto& [other_key, cookie_map] = pair;
+    return other_key != partition_key &&
+           !CookiePartitionKey::HasNonce(other_key) &&
+           cookie_map->contains(domain);
+  });
 }
 
 }  // namespace net

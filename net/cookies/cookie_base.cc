@@ -4,14 +4,20 @@
 
 #include "net/cookies/cookie_base.h"
 
-#include "base/containers/contains.h"
+#include <algorithm>
+
 #include "base/feature_list.h"
+#include "base/logging.h"
 #include "base/strings/strcat.h"
 #include "base/types/pass_key.h"
 #include "net/base/features.h"
+#include "net/cookies/cookie_access_params.h"
 #include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_inclusion_status.h"
 #include "net/cookies/cookie_util.h"
+#include "net/cookies/ref_unique_cookie_key.h"
+#include "net/cookies/unique_cookie_key.h"
+#include "url/gurl.h"
 
 namespace net {
 
@@ -416,7 +422,7 @@ CookieAccessResult CookieBase::IsSetPermittedInContext(
     access_result = *cookie_access_result;
   }
 
-  if (!base::Contains(cookieable_schemes, source_url.scheme())) {
+  if (!std::ranges::contains(cookieable_schemes, source_url.scheme())) {
     access_result.status.AddExclusionReason(
         CookieInclusionStatus::ExclusionReason::EXCLUDE_NONCOOKIEABLE_SCHEME);
   }
@@ -539,11 +545,11 @@ CookieAccessResult CookieBase::IsSetPermittedInContext(
   return access_result;
 }
 
-bool CookieBase::IsOnPath(const std::string& url_path) const {
+bool CookieBase::IsOnPath(const std::string_view url_path) const {
   return cookie_util::IsOnPath(path_, url_path);
 }
 
-bool CookieBase::IsDomainMatch(const std::string& host) const {
+bool CookieBase::IsDomainMatch(const std::string_view host) const {
   return cookie_util::IsDomainMatch(domain_, host);
 }
 
@@ -554,9 +560,9 @@ bool CookieBase::IsSecure() const {
 
 bool CookieBase::IsFirstPartyPartitioned() const {
   return IsPartitioned() && !CookiePartitionKey::HasNonce(partition_key_) &&
-         SchemefulSite(GURL(
+         partition_key_->site().IsSameSiteWith(GURL(
              base::StrCat({url::kHttpsScheme, url::kStandardSchemeSeparator,
-                           DomainWithoutDot()}))) == partition_key_->site();
+                           DomainWithoutDot()})));
 }
 
 bool CookieBase::IsThirdPartyPartitioned() const {
@@ -567,24 +573,50 @@ std::string CookieBase::DomainWithoutDot() const {
   return cookie_util::CookieDomainAsHost(domain_);
 }
 
+UniqueCookieKey CookieBase::StrictlyUniqueKey() const {
+  return UniqueCookieKey::Strict(base::PassKey<CookieBase>(), partition_key_,
+                                 name_, domain_, path_, source_scheme_,
+                                 source_port_);
+}
+
 UniqueCookieKey CookieBase::UniqueKey() const {
   std::optional<CookieSourceScheme> source_scheme =
       cookie_util::IsSchemeBoundCookiesEnabled()
           ? std::make_optional(source_scheme_)
           : std::nullopt;
 
-  if (IsHostCookie()) {
-    std::optional<int> source_port = cookie_util::IsPortBoundCookiesEnabled()
-                                         ? std::make_optional(source_port_)
-                                         : std::nullopt;
+  if (IsDomainCookie()) {
+    return UniqueCookieKey::Domain(base::PassKey<CookieBase>(), partition_key_,
+                                   name_, domain_, path_, source_scheme);
+  }
+  std::optional<int> source_port = cookie_util::IsPortBoundCookiesEnabled()
+                                       ? std::make_optional(source_port_)
+                                       : std::nullopt;
 
-    return UniqueCookieKey::Host(base::PassKey<CookieBase>(), partition_key_,
-                                 name_, domain_, path_, source_scheme,
-                                 source_port);
+  return UniqueCookieKey::Host(base::PassKey<CookieBase>(), partition_key_,
+                               name_, domain_, path_, source_scheme,
+                               source_port);
+}
+
+RefUniqueCookieKey CookieBase::RefUniqueKey() const {
+  std::optional<CookieSourceScheme> source_scheme =
+      cookie_util::IsSchemeBoundCookiesEnabled()
+          ? std::make_optional(source_scheme_)
+          : std::nullopt;
+
+  if (IsDomainCookie()) {
+    return RefUniqueCookieKey::Domain(base::PassKey<CookieBase>(),
+                                      partition_key_, name_, domain_, path_,
+                                      source_scheme);
   }
 
-  return UniqueCookieKey::Domain(base::PassKey<CookieBase>(), partition_key_,
-                                 name_, domain_, path_, source_scheme);
+  std::optional<int> source_port = cookie_util::IsPortBoundCookiesEnabled()
+                                       ? std::make_optional(source_port_)
+                                       : std::nullopt;
+
+  return RefUniqueCookieKey::Host(base::PassKey<CookieBase>(), partition_key_,
+                                  name_, domain_, path_, source_scheme,
+                                  source_port);
 }
 
 UniqueCookieKey CookieBase::LegacyUniqueKey() const {

@@ -2,12 +2,18 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//components/optimization_guide/features.gni")
+
 source_set("model") {
   sources = [
     "address_normalizer_factory.h",
     "address_normalizer_factory.mm",
     "autocomplete_history_manager_factory.h",
     "autocomplete_history_manager_factory.mm",
+    "autofill_ai_save_entity_infobar_delegate_ios.h",
+    "autofill_ai_save_entity_infobar_delegate_ios.mm",
+    "autofill_ai_util.h",
+    "autofill_ai_util.mm",
     "autofill_image_fetcher_factory.h",
     "autofill_image_fetcher_factory.mm",
     "autofill_image_fetcher_impl.h",
@@ -19,6 +25,16 @@ source_set("model") {
     "form_suggestion_controller.mm",
     "form_suggestion_tab_helper.h",
     "form_suggestion_tab_helper.mm",
+    "ios_account_setting_service_factory.h",
+    "ios_account_setting_service_factory.mm",
+    "ios_autofill_ai_model_cache_factory.h",
+    "ios_autofill_ai_model_cache_factory.mm",
+    "ios_autofill_ai_model_executor_factory.h",
+    "ios_autofill_ai_model_executor_factory.mm",
+    "ios_autofill_entity_data_manager_factory.h",
+    "ios_autofill_entity_data_manager_factory.mm",
+    "ios_autofill_entity_data_manager_observer_bridge.h",
+    "ios_autofill_entity_data_manager_observer_bridge.mm",
     "personal_data_manager_factory.h",
     "personal_data_manager_factory.mm",
     "strike_database_factory.h",
@@ -26,36 +42,51 @@ source_set("model") {
     "validation_rules_storage_factory.cc",
     "validation_rules_storage_factory.h",
   ]
+
+  if (build_with_tflite_lib) {
+    sources += [
+      "ios_autofill_field_classification_model_handler_factory.h",
+      "ios_autofill_field_classification_model_handler_factory.mm",
+    ]
+  }
   deps = [
     ":features",
     ":model_shared",
     "//base",
     "//base:i18n",
+    "//components/application_locale_storage",
     "//components/autofill/core/browser",
     "//components/autofill/ios/browser",
+    "//components/autofill/ios/common",
     "//components/autofill/ios/form_util",
     "//components/image_fetcher/core",
     "//components/image_fetcher/ios",
     "//components/leveldb_proto",
-    "//components/plus_addresses:features",
+    "//components/optimization_guide/core:model_execution",
+    "//components/plus_addresses/core/common:features",
     "//components/prefs",
+    "//components/strings:components_strings__strings_grit",
     "//components/sync/service",
     "//components/variations/service",
+    "//ios/chrome/app/strings",
+    "//ios/chrome/browser/autofill/autofill_ai/public",
     "//ios/chrome/browser/autofill/resources",
     "//ios/chrome/browser/history/model",
+    "//ios/chrome/browser/metrics/model:google_groups_updater",
+    "//ios/chrome/browser/optimization_guide/model",
     "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/browser/shared/model/paths",
     "//ios/chrome/browser/shared/model/prefs:pref_names",
     "//ios/chrome/browser/shared/model/profile",
     "//ios/chrome/browser/shared/model/profile:profile_keyed_service_factory",
-    "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/browser/shared/ui/symbols",
     "//ios/chrome/browser/shared/ui/util:util_swift",
     "//ios/chrome/browser/shared/ui/util/image",
     "//ios/chrome/browser/signin/model",
     "//ios/chrome/browser/sync/model",
+    "//ios/chrome/browser/sync/model:data_type_store_service_factory",
     "//ios/chrome/browser/webdata_services/model",
-    "//ios/chrome/common/ui/colors:colors",
+    "//ios/chrome/common/ui/colors",
     "//ios/web/common",
     "//ios/web/public",
     "//ios/web/public:web_state_observer",
@@ -66,6 +97,10 @@ source_set("model") {
     "//ui/base",
     "//url",
   ]
+
+  if (build_with_tflite_lib) {
+    deps += [ "//ios/chrome/browser/optimization_guide/model" ]
+  }
   public_deps = [ ":constants" ]
   frameworks = [ "QuartzCore.framework" ]
 }
@@ -79,7 +114,6 @@ source_set("autofill_agent_delegate") {
     "//base",
     "//components/autofill/ios/browser",
     "//ios/chrome/browser/shared/public/commands",
-    "//ios/chrome/browser/shared/public/features",
   ]
 }
 
@@ -95,7 +129,6 @@ source_set("model_shared") {
     "//base",
     "//components/autofill/core/browser",
     "//components/autofill/ios/browser",
-    "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/browser/shared/ui/util",
     "//ios/web/public",
     "//ios/web/public/js_messaging",
@@ -123,7 +156,7 @@ source_set("model_internal") {
     "//ios/chrome/browser/infobars/model",
     "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/browser/shared/model/profile",
-    "//ios/chrome/browser/shared/public/commands:commands",
+    "//ios/chrome/browser/shared/public/commands",
     "//third_party/leveldatabase",
     "//ui/gfx/geometry",
     "//url",
@@ -167,6 +200,7 @@ source_set("unit_tests") {
   testonly = true
 
   sources = [
+    "autofill_ai_save_entity_infobar_delegate_ios_unittest.mm",
     "autofill_controller_js_unittest.mm",
     "autofill_controller_unittest.mm",
     "autofill_image_fetcher_impl_unittest.mm",
@@ -196,8 +230,9 @@ source_set("unit_tests") {
     "//components/autofill/ios/common",
     "//components/autofill/ios/form_util",
     "//components/autofill/ios/form_util:autofill_form_features",
+    "//components/autofill/ios/form_util:autofill_form_features_ts",
     "//components/autofill/ios/form_util:child_frame_registration_test_ts",
-    "//components/autofill/ios/form_util:form_util_feature",
+    "//components/autofill/ios/form_util:fill_util_test_js",
     "//components/autofill/ios/form_util:frame_registration_feature",
     "//components/autofill/ios/form_util:test_support",
     "//components/feature_engagement/public",
@@ -205,12 +240,18 @@ source_set("unit_tests") {
     "//components/infobars/core",
     "//components/password_manager/core/browser:test_support",
     "//components/password_manager/ios",
-    "//components/plus_addresses:features",
+    "//components/plus_addresses/core/common:features",
     "//components/security_state/ios",
+    "//components/strings:components_strings__strings_grit",
     "//components/sync_user_events:test_support",
     "//ios/chrome/app/application_delegate:app_state",
+    "//ios/chrome/app/strings",
+    "//ios/chrome/browser/autofill/autofill_ai/public",
+    "//ios/chrome/browser/autofill/form_input_accessory/coordinator",
+    "//ios/chrome/browser/autofill/form_input_accessory/ui",
+    "//ios/chrome/browser/autofill/model/bottom_sheet",
+    "//ios/chrome/browser/autofill/model/bottom_sheet:save_card_bottom_sheet_model",
     "//ios/chrome/browser/autofill/ui_bundled:coordinator",
-    "//ios/chrome/browser/autofill/ui_bundled/form_input_accessory",
     "//ios/chrome/browser/infobars/model",
     "//ios/chrome/browser/passwords/model",
     "//ios/chrome/browser/settings/ui_bundled:test_support",
@@ -218,13 +259,14 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/browser/shared/model/paths",
     "//ios/chrome/browser/shared/model/profile/test",
-    "//ios/chrome/browser/shared/public/features",
+    "//ios/chrome/browser/shared/public/commands",
     "//ios/chrome/browser/ssl/model",
-    "//ios/chrome/browser/sync/model:model",
+    "//ios/chrome/browser/sync/model",
     "//ios/chrome/browser/web/model:web_internal",
     "//ios/chrome/browser/webdata_services/model",
     "//ios/chrome/test:test_support",
     "//ios/testing:block_swizzler",
+    "//ios/testing:embedded_test_server_support",
     "//ios/web/public/js_messaging",
     "//ios/web/public/test",
     "//ios/web/public/test:javascript_test",
@@ -232,6 +274,7 @@ source_set("unit_tests") {
     "//testing/gtest",
     "//third_party/leveldatabase",
     "//third_party/ocmock",
+    "//ui/base",
     "//ui/base:test_support",
     "//ui/gfx:test_support",
   ]
@@ -248,23 +291,4 @@ bundle_data("unit_tests_bundle_data_list") {
   outputs =
       [ "{{bundle_resources_dir}}/" +
         "components/test/data/autofill/heuristics/input/{{source_file_part}}" ]
-}
-
-source_set("eg2_tests") {
-  configs += [ "//build/config/ios:xctest_config" ]
-  testonly = true
-  sources = [ "form_input_egtest.mm" ]
-  deps = [
-    "//base",
-    "//base/test:test_support",
-    "//ios/chrome/app/strings",
-    "//ios/chrome/browser/autofill/ui_bundled:eg_test_support+eg2",
-    "//ios/chrome/test:eg_test_support+eg2",
-    "//ios/chrome/test/earl_grey:eg_test_support+eg2",
-    "//ios/testing/earl_grey:eg_test_support+eg2",
-    "//ios/web/public",
-    "//ios/web/public/test:element_selector",
-    "//net:test_support",
-  ]
-  frameworks = [ "UIKit.framework" ]
 }

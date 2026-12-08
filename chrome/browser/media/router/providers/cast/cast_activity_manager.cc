@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "chrome/browser/media/router/providers/cast/cast_activity_manager.h"
 
 #include <algorithm>
@@ -15,7 +10,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -23,6 +17,7 @@
 #include "base/json/json_writer.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/expected_macros.h"
 #include "chrome/browser/media/router/data_decoder_util.h"
@@ -691,7 +686,7 @@ void CastActivityManager::OnSessionRemoved(const MediaSinkInternal& sink) {
 
 void CastActivityManager::OnMediaStatusUpdated(
     const MediaSinkInternal& sink,
-    const base::Value::Dict& media_status,
+    const base::DictValue& media_status,
     std::optional<int> request_id) {
   auto it = FindActivityBySink(sink);
   if (it != activities_.end()) {
@@ -853,7 +848,6 @@ void CastActivityManager::HandleLaunchSessionResponse(
   // used.
   const std::string sink_name = sink.sink().name();
   const MediaSink::Id sink_id = sink.sink().id();
-  const base::Time request_creation_time = params.creation_time;
 
   auto activity_it = activities_.find(route_id);
   if (activity_it == activities_.end()) {
@@ -876,10 +870,6 @@ void CastActivityManager::HandleLaunchSessionResponse(
             std::move(params),
             "Pending user authentication for the cast request", out_callback);
         SendPendingUserAuthNotification(sink_name, sink_id);
-        MediaRouterMetrics::RecordMediaRouterPendingUserAuthLatency(
-            base::Time::Now() - request_creation_time);
-        MediaRouterMetrics::RecordMediaRouterUserPromptWhenLaunchingCast(
-            MediaRouterUserPromptWhenLaunchingCast::kPendingUserAuth);
         break;
       case cast_channel::LaunchSessionResponse::Result::kUserAllowed:
         HandleLaunchSessionResponseMiddleStages(
@@ -892,8 +882,6 @@ void CastActivityManager::HandleLaunchSessionResponse(
             activity_it, std::move(params),
             "Failed to launch session as the user declined the cast request.",
             mojom::RouteRequestResultCode::USER_NOT_ALLOWED);
-        MediaRouterMetrics::RecordMediaRouterUserPromptWhenLaunchingCast(
-            MediaRouterUserPromptWhenLaunchingCast::kUserNotAllowed);
         media_router_->ClearTopIssueForSink(sink_id);
         break;
       case cast_channel::LaunchSessionResponse::Result::kNotificationDisabled:
@@ -965,10 +953,10 @@ void CastActivityManager::HandleLaunchSessionResponse(
 
   activity_it->second->SetOrUpdateSession(*session, sink, hash_token_);
 
-  if (!client_id.empty() && base::Contains(session->message_namespaces(),
-                                           cast_channel::kMediaNamespace)) {
+  if (!client_id.empty() &&
+      session->message_namespaces().contains(cast_channel::kMediaNamespace)) {
     // Request media status from the receiver.
-    base::Value::Dict request;
+    base::DictValue request;
     request.Set("type", cast_util::EnumToString<
                             cast_channel::V2MessageType,
                             cast_channel::V2MessageType::kMediaGetStatus>());

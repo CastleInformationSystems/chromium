@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <memory>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
@@ -28,20 +27,19 @@
 PermissionPromptChip::PermissionPromptChip(Browser* browser,
                                            content::WebContents* web_contents,
                                            Delegate* delegate)
-    : PermissionPromptDesktop(browser, web_contents, delegate),
-      delegate_(delegate) {
-  DCHECK(delegate_);
-  LocationBarView* lbv = GetLocationBarView();
+    : PermissionPromptDesktop(browser, web_contents, delegate) {
+  DCHECK(delegate);
+  LocationBar* lb = GetLocationBar();
 
   // Before showing a chip make sure the LocationBar is in a valid state. That
   // fixes a bug when a chip overlays the padlock icon.
-  lbv->InvalidateLayout();
+  lb->InvalidateLayout();
 
   if (delegate->ShouldCurrentRequestUseQuietUI()) {
-    PreemptivelyResolvePermissionRequest(web_contents, delegate);
+    delegate->PreIgnoreQuietPrompt();
   }
 
-  chip_controller_ = lbv->GetChipController();
+  chip_controller_ = lb->GetChipController();
   chip_controller_->ShowPermissionPrompt(delegate->GetWeakPtr());
 }
 
@@ -58,18 +56,17 @@ bool PermissionPromptChip::UpdateAnchor() {
     return false;
   }
 
-  LocationBarView* lbv = GetLocationBarView();
+  LocationBar* lb = GetLocationBar();
 
-  if (!lbv || !lbv->IsInitialized()) {
+  if (!lb || !lb->IsInitialized()) {
     return false;  // view should be recreated
   }
 
-  const bool is_location_bar_drawn =
-      lbv->IsDrawn() && !lbv->GetWidget()->IsFullscreen();
+  const bool is_location_bar_drawn = lb->IsDrawn() && !lb->IsFullscreen();
   if (chip_controller_->IsPermissionPromptChipVisible() &&
       !is_location_bar_drawn) {
     chip_controller_->ResetPermissionPromptChip();
-    if (delegate_) {
+    if (delegate()) {
       return false;
     }
   }
@@ -101,50 +98,10 @@ std::optional<gfx::Rect> PermissionPromptChip::GetViewBoundsInScreen() const {
 
 views::Widget* PermissionPromptChip::GetPromptBubbleWidgetForTesting() {
   CHECK_IS_TEST();
-  LocationBarView* lbv = GetLocationBarView();
+  LocationBar* lb = GetLocationBar();
 
   return chip_controller_->IsPermissionPromptChipVisible() &&
-                 lbv->GetChipController()->IsBubbleShowing()
-             ? lbv->GetChipController()->GetBubbleWidget()
+                 lb->GetChipController()->IsBubbleShowing()
+             ? lb->GetChipController()->GetBubbleWidget()
              : nullptr;
-}
-
-void PermissionPromptChip::PreemptivelyResolvePermissionRequest(
-    content::WebContents* web_contents,
-    Delegate* delegate) {
-  DCHECK(delegate->ShouldCurrentRequestUseQuietUI());
-
-  bool is_subscribed_to_permission_change_event = true;
-  content::PermissionController* permission_controller =
-      web_contents->GetBrowserContext()->GetPermissionController();
-
-  // If at least one RFH is not subscribed to the PermissionChange event, we
-  // should not preemptively resolve a prompt.
-  for (permissions::PermissionRequest* request : delegate->Requests()) {
-    content::RenderFrameHost* rfh =
-        content::RenderFrameHost::FromID(request->get_requesting_frame_id());
-    if (rfh == nullptr) {
-      return;
-    }
-
-    ContentSettingsType type = request->GetContentSettingsType();
-
-    blink::PermissionType permission_type =
-        permissions::PermissionUtil::ContentSettingsTypeToPermissionType(type);
-
-    // Pre-ignore is allowed only for the quiet chip. The quiet chip is
-    // enabled only for `NOTIFICATIONS` and `GEOLOCATION`.
-    DCHECK(permission_type == blink::PermissionType::NOTIFICATIONS ||
-           permission_type == blink::PermissionType::GEOLOCATION);
-
-    is_subscribed_to_permission_change_event &=
-        permission_controller->IsSubscribedToPermissionChangeEvent(
-            permission_type, rfh);
-
-    if (is_subscribed_to_permission_change_event) {
-      // This will resolve a promise so an origin is not waiting for the user's
-      // decision.
-      delegate->PreIgnoreQuietPrompt();
-    }
-  }
 }

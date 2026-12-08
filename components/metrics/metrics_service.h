@@ -10,18 +10,18 @@
 
 #include <stdint.h>
 
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 
 #include "base/callback_list.h"
 #include "base/functional/callback_forward.h"
+#include "base/functional/callback_helpers.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/field_trial.h"
-#include "base/metrics/histogram_flattener.h"
+#include "base/metrics/histogram.h"
 #include "base/metrics/histogram_snapshot_manager.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/metrics/user_metrics.h"
@@ -46,6 +46,7 @@ FORWARD_DECLARE_TEST(IOSChromeMetricsServiceClientTest,
 
 namespace first_run {
 class FirstRunCoordinatorMetricsHelper;
+class FirstRunProfileAgentMetricsHelper;
 }
 
 namespace variations {
@@ -113,6 +114,7 @@ class MetricsService {
     OutOfBandUploadPasskey() = default;
     ~OutOfBandUploadPasskey() = default;
     friend class first_run::FirstRunCoordinatorMetricsHelper;
+    friend class first_run::FirstRunProfileAgentMetricsHelper;
 
     FRIEND_TEST_ALL_PREFIXES(MetricsServiceTest, OutOfBandLogUpload);
   };
@@ -170,7 +172,13 @@ class MetricsService {
 
   // Called when the application is coming out of background mode.
   void OnAppEnterForeground(bool force_open_new_log = false);
+
 #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+
+  // Flushes state that would be lost if the browser were to be killed. On
+  // Android, this should be called when an Activity pauses, as Android could
+  // suddenly kill the app at that point.
+  void Flush();
 
   // Called when a document first starts loading.
   void OnPageLoadStarted();
@@ -300,10 +308,19 @@ class MetricsService {
     return logs_event_observer_.get();
   }
 
+  MetricsReportingService* reporting_service() { return &reporting_service_; }
+
   // Creates a new MetricsLog instance with the given |log_type|.
   std::unique_ptr<MetricsLog> CreateLogForTesting(
       MetricsLog::LogType log_type) {
     return CreateLog(log_type);
+  }
+
+  // Used to test observers of the logs_event_manager_.
+  void NotifyLogsEventManagerForTesting(MetricsLogsEventManager::LogEvent event,
+                                        std::string_view log_hash,
+                                        std::string_view message) {
+    logs_event_manager_.NotifyLogEvent(event, log_hash, message);
   }
 
  protected:
@@ -398,10 +415,6 @@ class MetricsService {
     // SnapshotStatisticsRecorderHistograms().
     const base::HistogramBase::Flags required_flags_;
 
-    // Used to write histograms to the log passed in the constructor. Null after
-    // `NotifyLogBeingFinalized()`.
-    std::unique_ptr<base::HistogramFlattener> flattener_;
-
     // Used to snapshot histograms.
     std::unique_ptr<base::HistogramSnapshotManager> histogram_snapshot_manager_;
   };
@@ -441,7 +454,6 @@ class MetricsService {
 
    private:
     std::unique_ptr<MetricsLog> log_;
-    std::unique_ptr<base::HistogramFlattener> flattener_;
     std::unique_ptr<base::HistogramSnapshotManager> snapshot_manager_;
     bool run_called_ = false;
 

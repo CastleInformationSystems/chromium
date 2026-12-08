@@ -91,7 +91,7 @@ class RequestHandler:
             "os_version": "local-dev",
             "textdirection": "ltr",
             "cca_disallowed": False,
-            "preview_ocr": True,
+            "cloud_destination": "",
             "super_res": True,
         }
         load_time_data.update(self._load_grd_strings())

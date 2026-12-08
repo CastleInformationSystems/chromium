@@ -7,7 +7,6 @@
 #include <math.h>
 
 #include <queue>
-#include <unordered_map>
 #include <utility>
 
 #include "base/debug/crash_logging.h"
@@ -37,6 +36,7 @@
 #include "content/public/common/content_features.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/frame/fenced_frame_sandbox_flags.h"
 #include "third_party/blink/public/common/loader/loader_constants.h"
@@ -49,7 +49,7 @@ namespace {
 
 // This is a global map between frame_tree_node_ids and pointers to
 // FrameTreeNodes.
-using FrameTreeNodeIdMap = std::unordered_map<FrameTreeNodeId, FrameTreeNode*>;
+using FrameTreeNodeIdMap = absl::flat_hash_map<FrameTreeNodeId, FrameTreeNode*>;
 
 base::LazyInstance<FrameTreeNodeIdMap>::DestructorAtExit
     g_frame_tree_node_id_map = LAZY_INSTANCE_INITIALIZER;
@@ -170,7 +170,7 @@ FrameTreeNode::FrameTreeNode(
       fenced_frame_status_(
           ComputeFencedFrameStatus(frame_tree, parent_, frame_policy)),
       render_manager_(this, frame_tree.manager_delegate()) {
-  TRACE_EVENT_BEGIN("navigation", "FrameTreeNode",
+  TRACE_EVENT_BEGIN("navigation.debug", "FrameTreeNode",
                     perfetto::Track::FromPointer(this),
                     "frame_tree_node_when_created", this);
   std::pair<FrameTreeNodeIdMap::iterator, bool> result =
@@ -243,18 +243,6 @@ FrameTreeNode::~FrameTreeNode() {
     CHECK(!render_manager()->speculative_frame_host());
   }
 
-  // If the removed frame was created by a script, then its history entry will
-  // never be reused - we can save some memory by removing the history entry.
-  // See also https://crbug.com/784356.
-  if (is_created_by_script_ && parent_) {
-    NavigationEntryImpl* nav_entry =
-        navigator().controller().GetLastCommittedEntry();
-    if (nav_entry) {
-      nav_entry->RemoveEntryForFrame(this,
-                                     /* only_if_different_position = */ false);
-    }
-  }
-
   frame_tree_->FrameRemoved(this);
 
   DestroyInnerFrameTreeIfExists();
@@ -320,7 +308,21 @@ FrameTreeNode::~FrameTreeNode() {
   DCHECK(!current_frame_host() || !IsLoading());
 
   // Matches the TRACE_EVENT_BEGIN in the constructor.
-  TRACE_EVENT_END("navigation", perfetto::Track::FromPointer(this));
+  TRACE_EVENT_END("navigation.debug", perfetto::Track::FromPointer(this));
+}
+
+void FrameTreeNode::MaybeRemoveFromLastCommittedEntry() {
+  // If the removed frame was created by a script, then its history entry will
+  // never be reused - we can save some memory by removing the history entry.
+  // See also https://crbug.com/784356.
+  if (is_created_by_script_ && parent_) {
+    NavigationEntryImpl* nav_entry =
+        navigator().controller().GetLastCommittedEntry();
+    if (nav_entry) {
+      nav_entry->RemoveEntryForFrame(this,
+                                     /* only_if_different_position = */ false);
+    }
+  }
 }
 
 void FrameTreeNode::AddObserver(Observer* observer) {
@@ -803,7 +805,7 @@ bool FrameTreeNode::NotifyUserActivation(
   // If we're in a picture-in-picture frame tree, then also activate the opener
   // frame of the picture-in-picture root.
   FrameTree* pip_opener =
-      frame_tree().delegate()->GetPictureInPictureOpenerFrameTree();
+      frame_tree().delegate()->GetDocumentPictureInPictureOpenerFrameTree();
   if (base::FeatureList::IsEnabled(
           blink::features::kDocumentPictureInPictureUserActivation) &&
       pip_opener) {
@@ -834,7 +836,7 @@ bool FrameTreeNode::NotifyUserActivation(
     // If we own a picture-in-picture window, then also activate same-origin
     // frames within the picture-in-picture window.
     FrameTree* picture_in_picture_frame_tree =
-        frame_tree().delegate()->GetOwnedPictureInPictureFrameTree();
+        frame_tree().delegate()->GetOwnedDocumentPictureInPictureFrameTree();
     if (picture_in_picture_frame_tree) {
       for (FrameTreeNode* node : picture_in_picture_frame_tree->Nodes()) {
         if (node->current_frame_host()
@@ -876,7 +878,7 @@ bool FrameTreeNode::ConsumeTransientUserActivation() {
     // If we're consuming user activation in a picture-in-picture window, ensure
     // that its opener's frames also consume activation.
     FrameTree* pip_opener =
-        frame_tree().delegate()->GetPictureInPictureOpenerFrameTree();
+        frame_tree().delegate()->GetDocumentPictureInPictureOpenerFrameTree();
     if (pip_opener) {
       for (FrameTreeNode* node : pip_opener->Nodes()) {
         node->current_frame_host()->ConsumeTransientUserActivation();
@@ -886,7 +888,7 @@ bool FrameTreeNode::ConsumeTransientUserActivation() {
     // If we own a picture-in-picture window, ensure that its frames also
     // consume activation.
     FrameTree* picture_in_picture_frame_tree =
-        frame_tree().delegate()->GetOwnedPictureInPictureFrameTree();
+        frame_tree().delegate()->GetOwnedDocumentPictureInPictureFrameTree();
     if (picture_in_picture_frame_tree) {
       for (FrameTreeNode* node : picture_in_picture_frame_tree->Nodes()) {
         node->current_frame_host()->ConsumeTransientUserActivation();
@@ -1248,14 +1250,15 @@ FrameTreeNode::CreateNavigationRequestForSynchronousRendererCommit(
     const GURL& original_url,
     std::unique_ptr<CrossOriginEmbedderPolicyReporter> coep_reporter,
     std::unique_ptr<DocumentIsolationPolicyReporter> dip_reporter,
-    int http_response_code) {
+    int http_response_code,
+    base::TimeTicks actual_navigation_start) {
   return NavigationRequest::CreateForSynchronousRendererCommit(
       this, render_frame_host, is_same_document, url, origin,
       initiator_base_url, isolation_info_for_subresources, std::move(referrer),
       transition, should_replace_current_entry, method,
       has_transient_activation, is_overriding_user_agent, redirects,
       original_url, std::move(coep_reporter), std::move(dip_reporter),
-      http_response_code);
+      http_response_code, actual_navigation_start);
 }
 
 void FrameTreeNode::CancelNavigation(NavigationDiscardReason reason) {

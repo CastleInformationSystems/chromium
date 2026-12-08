@@ -20,7 +20,7 @@ class FullscreenController;
 @protocol SideSwipeToolbarInteracting;
 @protocol SideSwipeToolbarSnapshotProviding;
 @protocol SideSwipeUIControllerDelegate;
-@protocol TabStripHighlighting;
+class SnapshotBrowserAgent;
 class WebStateList;
 
 // Controls how an edge gesture is processed, either as tab change or a page
@@ -54,9 +54,6 @@ class WebStateList;
 @property(nonatomic, weak) id<SideSwipeToolbarInteracting>
     toolbarInteractionHandler;
 
-// Delegate for tab strip highlighting.
-@property(nonatomic, weak) id<TabStripHighlighting> tabStripDelegate;
-
 // Snapshot provider for top and bottom toolbars.
 @property(nonatomic, weak) id<SideSwipeToolbarSnapshotProviding>
     toolbarSnapshotProvider;
@@ -64,12 +61,14 @@ class WebStateList;
 // The card swipe delegate.
 @property(nonatomic, weak) id<CardSwipeViewDelegate> cardSwipeViewDelegate;
 
+/// Fullscreen controller used for collapsing the view above the keyboard.
 @property(nonatomic, assign) FullscreenController* fullscreenController;
 
 // Initializer.
-- (instancetype)initWithFullscreenController:
-                    (FullscreenController*)fullscreenController
-                                webStateList:(WebStateList*)webStateList;
+- (instancetype)
+    initWithFullscreenController:(FullscreenController*)fullscreenController
+                    webStateList:(WebStateList*)webStateList
+            snapshotBrowserAgent:(SnapshotBrowserAgent*)snapshotBrowserAgent;
 
 // Disconnects the view controller.
 - (void)disconnect;

@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "sandbox/win/src/process_mitigations.h"
 
 #include <windows.h>
@@ -15,7 +10,9 @@
 #include <ktmw32.h>
 #include <ntstatus.h>
 
-#include "base/files/file_util.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/files/file.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/path_service.h"
 #include "base/process/kill.h"
@@ -517,6 +514,9 @@ SBOX_TESTS_COMMAND int CheckWin10FontLoad(int argc, wchar_t** argv) {
                   ->RevertedToSelf()) {
     // Need to warm up gdi32.dll for the test.
     CHECK(::LoadLibrary(L"gdi32.dll"));
+
+    // Need to warm up random for this test.
+    sandbox::WarmupRandomnessInfrastructure();
     return 0;
   }
 
@@ -533,11 +533,10 @@ SBOX_TESTS_COMMAND int CheckWin10FontLoad(int argc, wchar_t** argv) {
     return SBOX_TEST_NOT_FOUND;
   font_data.resize(len);
 
-  int read = file.Read(0, &font_data[0], base::checked_cast<int>(len));
-  file.Close();
-
-  if (read != len)
+  if (!file.ReadAndCheck(0, base::as_writable_byte_span(font_data))) {
     return SBOX_TEST_NOT_FOUND;
+  }
+  file.Close();
 
   DWORD font_count = 0;
   HANDLE font_handle = ::AddFontMemResourceEx(
@@ -571,13 +570,13 @@ SBOX_TESTS_COMMAND int TestChildProcess(int argc, wchar_t** argv) {
     return SBOX_TEST_INVALID_PARAMETER;
 
   bool process_finishes = true;
-  std::wstring arg2 = argv[1];
+  std::wstring arg2 = UNSAFE_TODO(argv[1]);
   if (arg2.compare(L"false") == 0)
     process_finishes = false;
 
   int desired_exit_code = 0;
   if (argc == 3) {
-    desired_exit_code = wcstoul(argv[2], nullptr, 0);
+    desired_exit_code = UNSAFE_TODO(wcstoul(argv[2], nullptr, 0));
   }
 
   std::wstring cmd = argv[0];
@@ -907,10 +906,31 @@ TEST(ProcessMitigationsTest, CheckWin10MsSignedPolicyAndDllLoadSuccess) {
   EXPECT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_path));
   EXPECT_EQ(sandbox::SBOX_ALL_OK,
             config->AllowExtraDll(
-                exe_path.Append(hooking_dll::g_hook_dll_file).value().c_str()));
+                exe_path.Append(hooking_dll::g_hook_dll_file).value()));
 
   EXPECT_EQ(SBOX_TEST_SUCCEEDED, runner.RunTest(test_command.c_str()));
 #endif  // !defined(ADDRESS_SANITIZER) && !defined(COMPONENT_BUILD)
+}
+
+// This test validates that AllowExtraDll can be called twice on the same DLL.
+TEST(ProcessMitigationsTest, CheckWin10MsSignedPolicyMultipleLoads) {
+  if (base::win::GetVersion() < base::win::Version::WIN10_TH2) {
+    return;
+  }
+
+  base::FilePath exe_path;
+  ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_path));
+  std::wstring path = exe_path.Append(hooking_dll::g_hook_dll_file).value();
+  TestRunner runner;
+  sandbox::TargetConfig* config = runner.GetPolicy()->GetConfig();
+  EXPECT_EQ(config->SetProcessMitigations(MITIGATION_FORCE_MS_SIGNED_BINS),
+            SBOX_ALL_OK);
+  EXPECT_EQ(sandbox::SBOX_ALL_OK, config->AllowExtraDll(path));
+  TestRunner runner2;
+  config = runner2.GetPolicy()->GetConfig();
+  EXPECT_EQ(config->SetProcessMitigations(MITIGATION_FORCE_MS_SIGNED_BINS),
+            SBOX_ALL_OK);
+  EXPECT_EQ(sandbox::SBOX_ALL_OK, config->AllowExtraDll(path));
 }
 
 //------------------------------------------------------------------------------
@@ -919,7 +939,7 @@ TEST(ProcessMitigationsTest, CheckWin10MsSignedPolicyAndDllLoadSuccess) {
 // - JobLevel <= JobLevel::kLimitedUser which also triggers setting
 //   PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY to
 //   PROCESS_CREATION_CHILD_PROCESS_RESTRICTED in
-//   BrokerServicesBase::SpawnTarget (on >= WIN10_TH2).
+//   BrokerServicesBase::SpawnTargetAsync (on >= WIN10_TH2).
 //------------------------------------------------------------------------------
 
 // This test validates that we can spawn a child process if
@@ -999,7 +1019,8 @@ TEST(ProcessMitigationsTest, CheckChildProcessAbnormalExit) {
   std::wstring test_command = L"TestChildProcess \"";
   test_command += cmd.value().c_str();
   test_command += L"\" false ";
-  test_command += base::NumberToWString(STATUS_ACCESS_VIOLATION);
+  test_command +=
+      base::NumberToWString(static_cast<unsigned int>(STATUS_ACCESS_VIOLATION));
 
   EXPECT_EQ(SBOX_TEST_SUCCEEDED, runner.RunTest(test_command.c_str()));
 }
@@ -1409,7 +1430,7 @@ TEST(ProcessMitigationsTest, NoAllowExtraDllWildcards) {
   base::FilePath exe_path;
   EXPECT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_path));
   EXPECT_EQ(sandbox::SBOX_ERROR_BAD_PARAMS,
-            config->AllowExtraDll(exe_path.Append(L"*.dll").value().c_str()));
+            config->AllowExtraDll(exe_path.Append(L"*.dll").value()));
 }
 
 }  // namespace sandbox

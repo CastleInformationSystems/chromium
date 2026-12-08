@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/exo/data_offer.h"
 
 #include <fcntl.h>
@@ -14,12 +9,13 @@
 
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
-#include "base/functional/callback_forward.h"
 #include "base/pickle.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
@@ -33,7 +29,6 @@
 #include "components/exo/test/test_data_offer_delegate.h"
 #include "components/exo/test/test_security_delegate.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
@@ -82,7 +77,7 @@ class TestDataTransferPolicyController : ui::DataTransferPolicyController {
   void PasteIfAllowed(
       base::optional_ref<const ui::DataTransferEndpoint> data_src,
       base::optional_ref<const ui::DataTransferEndpoint> data_dst,
-      absl::variant<size_t, std::vector<base::FilePath>> pasted_content,
+      std::variant<size_t, std::vector<base::FilePath>> pasted_content,
       content::RenderFrameHost* web_contents,
       base::OnceCallback<void(bool)> callback) override {}
 
@@ -98,15 +93,15 @@ class TestDataTransferPolicyController : ui::DataTransferPolicyController {
 };
 
 bool ReadString(base::ScopedFD fd, std::string* out) {
-  std::array<char, 128> buffer;
+  std::array<char, 1024> buffer;
   char* it = buffer.data();
-  char* end = it + buffer.size();
+  char* end = UNSAFE_TODO(it + buffer.size());
   while (it != end) {
     int result = read(fd.get(), it, end - it);
     PCHECK(-1 != result);
     if (result == 0)
       break;
-    it += result;
+    UNSAFE_TODO(it += result);
   }
   *out = std::string(reinterpret_cast<char*>(buffer.data()),
                      (it - buffer.data()) / sizeof(char));
@@ -114,17 +109,17 @@ bool ReadString(base::ScopedFD fd, std::string* out) {
 }
 
 bool ReadString16(base::ScopedFD fd, std::u16string* out) {
-  std::array<char, 128> buffer;
+  std::array<char, 1024> buffer;
   char* it = buffer.data();
-  char* end = it + buffer.size();
-  while (it != it + buffer.size()) {
+  char* end = UNSAFE_TODO(it + buffer.size());
+  while (it != UNSAFE_TODO(it + buffer.size())) {
     int result = read(fd.get(), it, end - it);
     PCHECK(-1 != result);
     if (result == 0)
       break;
-    it += result;
+    UNSAFE_TODO(it += result);
   }
-  *out = std::u16string(reinterpret_cast<char16_t*>(buffer.data()),
+  *out = std::u16string(UNSAFE_TODO(reinterpret_cast<char16_t*>(buffer.data())),
                         (it - buffer.data()) / sizeof(char16_t));
   return true;
 }
@@ -439,7 +434,7 @@ TEST_F(DataOfferTest, SetClipboardDataPlainText) {
     writer.WriteText(u"Test data");
   }
 
-  auto* window = CreateTestWindowInShellWithBounds(gfx::Rect());
+  auto* window = CreateTestWindowInShell({});
   data_offer.SetClipboardData(
       &data_exchange_delegate, *ui::Clipboard::GetForCurrentThread(),
       data_exchange_delegate.GetDataTransferEndpointType(window));
@@ -483,7 +478,7 @@ TEST_F(DataOfferTest, SetClipboardDataHTML) {
     writer.WriteHTML(u"Test data", "");
   }
 
-  auto* window = CreateTestWindowInShellWithBounds(gfx::Rect());
+  auto* window = CreateTestWindowInShell({});
   data_offer.SetClipboardData(
       &data_exchange_delegate, *ui::Clipboard::GetForCurrentThread(),
       data_exchange_delegate.GetDataTransferEndpointType(window));
@@ -524,7 +519,7 @@ TEST_F(DataOfferTest, SetClipboardDataRTF) {
     writer.WriteRTF("Test data");
   }
 
-  auto* window = CreateTestWindowInShellWithBounds(gfx::Rect());
+  auto* window = CreateTestWindowInShell({});
   data_offer.SetClipboardData(
       &data_exchange_delegate, *ui::Clipboard::GetForCurrentThread(),
       data_exchange_delegate.GetDataTransferEndpointType(window));
@@ -556,7 +551,7 @@ TEST_F(DataOfferTest, SetClipboardDataImage) {
     writer.WriteImage(image);
   }
 
-  auto* window = CreateTestWindowInShellWithBounds(gfx::Rect());
+  auto* window = CreateTestWindowInShell({});
   data_offer.SetClipboardData(
       &data_exchange_delegate, *ui::Clipboard::GetForCurrentThread(),
       data_exchange_delegate.GetDataTransferEndpointType(window));
@@ -602,7 +597,7 @@ TEST_F(DataOfferTest, SetClipboardDataFilenames) {
     writer.WriteFilenames("file:///test/path");
   }
 
-  auto* window = CreateTestWindowInShellWithBounds(gfx::Rect());
+  auto* window = CreateTestWindowInShell({});
   data_offer.SetClipboardData(
       &data_exchange_delegate, *ui::Clipboard::GetForCurrentThread(),
       data_exchange_delegate.GetDataTransferEndpointType(window));
@@ -640,7 +635,7 @@ TEST_F(DataOfferTest, SetClipboardDataWithTransferPolicy) {
     writer.WriteText(u"Test data");
   }
 
-  auto* window = CreateTestWindowInShellWithBounds(gfx::Rect());
+  auto* window = CreateTestWindowInShell({});
   data_offer.SetClipboardData(
       &data_exchange_delegate, *ui::Clipboard::GetForCurrentThread(),
       data_exchange_delegate.GetDataTransferEndpointType(window));

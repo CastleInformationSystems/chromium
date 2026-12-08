@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
@@ -36,7 +37,6 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/common/printing/printer_capabilities.h"
 #include "chrome/test/base/testing_profile.h"
-#include "chromeos/crosapi/mojom/local_printer.mojom-forward.h"
 #include "chromeos/crosapi/mojom/local_printer.mojom.h"
 #include "chromeos/printing/cups_printer_status.h"
 #include "chromeos/printing/ppd_provider.h"
@@ -53,7 +53,6 @@
 #include "printing/backend/printing_restrictions.h"
 #include "printing/backend/test_print_backend.h"
 #include "printing/buildflags/buildflags.h"
-#include "printing/mojom/print.mojom-forward.h"
 #include "printing/mojom/print.mojom.h"
 #include "printing/printing_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -852,7 +851,7 @@ TEST_F(LocalPrinterAshTest, GetPolicies_Unset) {
 
 TEST_F(LocalPrinterAshTest, GetPolicies_PaperSize) {
   auto* prefs = GetPrefs();
-  base::Value::Dict paper_size;
+  base::DictValue paper_size;
   paper_size.Set(kPaperSizeName, "iso_a4_210x297mm");
   prefs->Set("printing.paper_size_default", base::Value(std::move(paper_size)));
 
@@ -886,7 +885,7 @@ TEST_F(LocalPrinterAshTest, GetPolicies_BackgroundGraphics) {
 
 TEST_F(LocalPrinterAshTest, GetPolicies_MaxSheetsAllowed) {
   auto* prefs = GetPrefs();
-  prefs->SetInteger(prefs::kPrintingMaxSheetsAllowed, 5);
+  prefs->SetInteger(ash::prefs::kPrintingMaxSheetsAllowed, 5);
 
   crosapi::mojom::PoliciesPtr policies;
   local_printer_ash()->GetPolicies(base::BindLambdaForTesting(
@@ -899,7 +898,7 @@ TEST_F(LocalPrinterAshTest, GetPolicies_MaxSheetsAllowed) {
 // Zero sheets allowed is a valid policy.
 TEST_F(LocalPrinterAshTest, GetPolicies_ZeroSheetsAllowed) {
   auto* prefs = GetPrefs();
-  prefs->SetInteger(prefs::kPrintingMaxSheetsAllowed, 0);
+  prefs->SetInteger(ash::prefs::kPrintingMaxSheetsAllowed, 0);
 
   crosapi::mojom::PoliciesPtr policies;
   local_printer_ash()->GetPolicies(base::BindLambdaForTesting(
@@ -913,7 +912,7 @@ TEST_F(LocalPrinterAshTest, GetPolicies_ZeroSheetsAllowed) {
 // Negative sheets allowed is not a valid policy.
 TEST_F(LocalPrinterAshTest, GetPolicies_NegativeMaxSheets) {
   auto* prefs = GetPrefs();
-  prefs->SetInteger(prefs::kPrintingMaxSheetsAllowed, -1);
+  prefs->SetInteger(ash::prefs::kPrintingMaxSheetsAllowed, -1);
 
   crosapi::mojom::PoliciesPtr policies;
   local_printer_ash()->GetPolicies(base::BindLambdaForTesting(
@@ -982,8 +981,8 @@ TEST_F(LocalPrinterAshTest, GetPolicies_Color) {
       static_cast<int32_t>(printing::mojom::ColorModeRestriction::kMonochrome) |
       static_cast<int32_t>(printing::mojom::ColorModeRestriction::kColor));
   auto* prefs = GetPrefs();
-  prefs->SetInteger(prefs::kPrintingAllowedColorModes, 3);
-  prefs->SetInteger(prefs::kPrintingColorDefault, 2);
+  prefs->SetInteger(ash::prefs::kPrintingAllowedColorModes, 3);
+  prefs->SetInteger(ash::prefs::kPrintingColorDefault, 2);
 
   crosapi::mojom::PoliciesPtr policies;
   local_printer_ash()->GetPolicies(base::BindLambdaForTesting(
@@ -999,8 +998,8 @@ TEST_F(LocalPrinterAshTest, GetPolicies_Duplex) {
       static_cast<int32_t>(printing::mojom::DuplexModeRestriction::kSimplex) |
       static_cast<int32_t>(printing::mojom::DuplexModeRestriction::kDuplex));
   auto* prefs = GetPrefs();
-  prefs->SetInteger(prefs::kPrintingAllowedDuplexModes, 7);
-  prefs->SetInteger(prefs::kPrintingDuplexDefault, 1);
+  prefs->SetInteger(ash::prefs::kPrintingAllowedDuplexModes, 7);
+  prefs->SetInteger(ash::prefs::kPrintingDuplexDefault, 1);
 
   crosapi::mojom::PoliciesPtr policies;
   local_printer_ash()->GetPolicies(base::BindLambdaForTesting(
@@ -1013,8 +1012,8 @@ TEST_F(LocalPrinterAshTest, GetPolicies_Duplex) {
 
 TEST_F(LocalPrinterAshTest, GetPolicies_Pin) {
   auto* prefs = GetPrefs();
-  prefs->SetInteger(prefs::kPrintingAllowedPinModes, 1);
-  prefs->SetInteger(prefs::kPrintingPinDefault, 2);
+  prefs->SetInteger(ash::prefs::kPrintingAllowedPinModes, 1);
+  prefs->SetInteger(ash::prefs::kPrintingPinDefault, 2);
 
   crosapi::mojom::PoliciesPtr policies;
   local_printer_ash()->GetPolicies(base::BindLambdaForTesting(
@@ -1028,7 +1027,8 @@ TEST_F(LocalPrinterAshTest, GetPolicies_Pin) {
 
 TEST_F(LocalPrinterAshTest, GetUsernamePerPolicy_Allowed) {
   SetUsername("user@email.com");
-  GetPrefs()->SetBoolean(prefs::kPrintingSendUsernameAndFilenameEnabled, true);
+  GetPrefs()->SetBoolean(ash::prefs::kPrintingSendUsernameAndFilenameEnabled,
+                         true);
   std::optional<std::string> username;
   local_printer_ash()->GetUsernamePerPolicy(
       base::BindOnce(base::BindLambdaForTesting(
@@ -1039,7 +1039,8 @@ TEST_F(LocalPrinterAshTest, GetUsernamePerPolicy_Allowed) {
 
 TEST_F(LocalPrinterAshTest, GetUsernamePerPolicy_Denied) {
   SetUsername("user@email.com");
-  GetPrefs()->SetBoolean(prefs::kPrintingSendUsernameAndFilenameEnabled, false);
+  GetPrefs()->SetBoolean(ash::prefs::kPrintingSendUsernameAndFilenameEnabled,
+                         false);
   std::optional<std::string> username;
   local_printer_ash()->GetUsernamePerPolicy(
       base::BindOnce(base::BindLambdaForTesting(

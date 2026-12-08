@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -43,26 +43,21 @@
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/signin/account_consistency_mode_manager.h"
 #include "chrome/browser/signin/account_reconcilor_factory.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/chrome_signin_client_test_util.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_window.h"
-#include "chrome/common/chrome_features.h"
+#include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/extensions/api/identity.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/test/base/ui_test_utils.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "components/crx_file/id_util.h"
-#include "components/guest_view/browser/guest_view_base.h"
-#include "components/guest_view/browser/guest_view_manager_delegate.h"
-#include "components/guest_view/browser/guest_view_manager_factory.h"
-#include "components/guest_view/browser/test_guest_view_manager.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/prefs/pref_service.h"
@@ -75,6 +70,11 @@
 #include "components/signin/public/identity_manager/accounts_mutator.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/sync/base/command_line_switches.h"
+#include "components/sync/base/features.h"
+#include "components/sync/base/user_selectable_type.h"
+#include "components/sync/service/sync_service.h"
+#include "components/sync/service/sync_user_settings.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
@@ -83,7 +83,9 @@
 #include "content/public/test/test_utils.h"
 #include "extensions/browser/api/extensions_api_client.h"
 #include "extensions/browser/api_test_utils.h"
+#include "extensions/browser/extension_function_dispatcher.h"
 #include "extensions/browser/pref_names.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/api/oauth2.h"
 #include "extensions/common/extension_builder.h"
 #include "extensions/common/extension_features.h"
@@ -100,22 +102,38 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/idle/idle.h"
-#include "ui/base/idle/scoped_set_idle_state.h"
 #include "ui/gfx/geometry/rect.h"
-#include "ui/views/widget/any_widget_observer.h"
-#include "ui/views/window/dialog_delegate.h"
 #include "url/gurl.h"
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/test/base/ui_test_utils.h"
+#include "components/guest_view/browser/guest_view_base.h"
+#include "components/guest_view/browser/guest_view_manager_delegate.h"
+#include "components/guest_view/browser/guest_view_manager_factory.h"
+#include "components/guest_view/browser/test_guest_view_manager.h"
+#include "ui/base/idle/scoped_set_idle_state.h"
+#include "ui/views/widget/any_widget_observer.h"
+#include "ui/views/window/dialog_delegate.h"
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+
 #if BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/ash/net/network_portal_detector_test_impl.h"
+#include "chrome/browser/ash/test/kiosk_app_logged_in_browser_test_mixin.h"
+#include "chrome/browser/ash/test/public_account_logged_in_browser_test_mixin.h"
+#include "chrome/browser/ash/test/web_kiosk_app_logged_in_browser_test_mixin.h"
+#include "chrome/test/base/mixin_based_in_process_browser_test.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
-#include "chromeos/ash/components/login/login_state/login_state.h"
 #include "chromeos/ash/components/network/network_handler.h"
 #include "chromeos/ash/components/network/network_state.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
-#include "components/user_manager/scoped_user_manager.h"
+#include "components/account_id/account_id.h"
+#include "components/user_manager/user_manager.h"
 #endif
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 using extensions::ExtensionsAPIClient;
 using testing::_;
@@ -130,9 +148,13 @@ namespace utils = api_test_utils;
 
 using api::oauth2::OAuth2Info;
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
 const char kAccessToken[] = "auth_token";
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+
 const char kExtensionId[] = "ext_id";
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
 const char kGetAuthTokenResultHistogramName[] =
     "Signin.Extensions.GetAuthTokenResult";
 const char kGetAuthTokenResultAfterConsentApprovedHistogramName[] =
@@ -140,18 +162,7 @@ const char kGetAuthTokenResultAfterConsentApprovedHistogramName[] =
 
 const char kLaunchWebAuthFlowResultHistogramName[] =
     "Signin.Extensions.LaunchWebAuthFlowResult";
-
-#if BUILDFLAG(IS_CHROMEOS)
-void InitNetwork() {
-  const ash::NetworkState* default_network =
-      ash::NetworkHandler::Get()->network_state_handler()->DefaultNetwork();
-
-  auto* portal_detector = new ash::NetworkPortalDetectorTestImpl();
-  portal_detector->SetDefaultNetworkForTesting(default_network->guid());
-
-  ash::network_portal_detector::InitializeForTesting(portal_detector);
-}
-#endif
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // Asynchronous function runner allows tests to manipulate the browser window
 // after the call happens.
@@ -163,7 +174,7 @@ class AsyncFunctionRunner {
     response_delegate_ =
         std::make_unique<api_test_utils::SendResponseHelper>(function);
     function->preserve_results_for_testing();
-    base::Value::List parsed_args = base::test::ParseJsonList(args);
+    base::ListValue parsed_args = base::test::ParseJsonList(args);
     function->SetArgs(std::move(parsed_args));
 
     if (!function->extension()) {
@@ -183,7 +194,8 @@ class AsyncFunctionRunner {
   std::string WaitForError(ExtensionFunction* function) {
     RunMessageLoopUntilResponse();
     CHECK(function->response_type());
-    EXPECT_EQ(ExtensionFunction::FAILED, *function->response_type());
+    EXPECT_EQ(ExtensionFunction::ResponseType::kFailed,
+              *function->response_type());
     return function->GetError();
   }
 
@@ -215,7 +227,7 @@ class AsyncExtensionBrowserTest : public ExtensionBrowserTest {
   void RunFunctionAsync(ExtensionFunction* function, const std::string& args) {
     async_function_runners_[function] = std::make_unique<AsyncFunctionRunner>();
     async_function_runners_[function]->RunFunctionAsync(function, args,
-                                                        browser()->profile());
+                                                        profile());
   }
 
   std::string WaitForError(ExtensionFunction* function) {
@@ -231,6 +243,7 @@ class AsyncExtensionBrowserTest : public ExtensionBrowserTest {
       async_function_runners_;
 };
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
 class TestHangOAuth2MintTokenFlow : public OAuth2MintTokenFlow {
  public:
   TestHangOAuth2MintTokenFlow()
@@ -339,20 +352,23 @@ CreateLaunchWebAuthFlowFunction() {
 // pattern: "https://%s.chromiumapp.org/".
 void SimulateUrlRedirect(const std::string& url_prefix,
                          content::WebContents* auth_web_contents) {
-  ASSERT_EQ(nullptr, content::EvalJs(auth_web_contents,
-                                     "apply_consent(\"" + url_prefix + "\");"));
+  ASSERT_EQ(base::Value(),
+            content::EvalJs(auth_web_contents,
+                            "apply_consent(\"" + url_prefix + "\");"));
 }
 
 // Similar to SimulateUrlRedirect, but uses provided url instead of the pattern
 void SimulateCustomUrlRedirect(const std::string& redirect_url,
                                content::WebContents* auth_web_contents) {
-  ASSERT_EQ(nullptr,
+  ASSERT_EQ(base::Value(),
             content::EvalJs(auth_web_contents, "window.location.replace(\"" +
                                                    redirect_url + "\");"));
 }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 }  // namespace
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
 class FakeGetAuthTokenFunction : public IdentityGetAuthTokenFunction {
  public:
   FakeGetAuthTokenFunction()
@@ -454,14 +470,15 @@ class FakeGetAuthTokenFunction : public IdentityGetAuthTokenFunction {
     bool fixed_auth_error = false;
     for (const auto& account_info : accounts) {
       CoreAccountId account_id = account_info.account_id;
-      if (account_id == primary_id)
+      if (account_id == primary_id) {
         continue;
+      }
       if (identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
               account_id)) {
         identity_manager->GetAccountsMutator()->AddOrUpdateAccount(
             account_info.gaia, account_info.email, "token",
             account_info.is_under_advanced_protection,
-            signin_metrics::AccessPoint::kUnknown,
+            signin_metrics::AccessPoint::kStartPage,
             signin_metrics::SourceForRefreshTokenOperation::kUnknown);
         fixed_auth_error = true;
       }
@@ -493,7 +510,7 @@ class FakeGetAuthTokenFunction : public IdentityGetAuthTokenFunction {
               ->AreExtensionsRestrictedToPrimaryAccount()) {
         // Set a primary account.
         ASSERT_FALSE(
-            identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
+            identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
         signin::MakeAccountAvailable(identity_manager, "primary@example.com");
         signin::SetPrimaryAccount(identity_manager, "primary@example.com",
                                   signin::ConsentLevel::kSignin);
@@ -508,10 +525,11 @@ class FakeGetAuthTokenFunction : public IdentityGetAuthTokenFunction {
   void ShowRemoteConsentDialog(
       const RemoteConsentResolutionData& resolution_data) override {
     scope_ui_shown_ = true;
-    if (!scope_ui_async_)
+    if (!scope_ui_async_) {
       CompleteRemoteConsentDialog();
-    else
+    } else {
       std::move(on_scope_ui_shown_).Run();
+    }
   }
 
   void CompleteRemoteConsentDialog() {
@@ -567,6 +585,7 @@ class MockQueuedMintRequest : public IdentityMintRequestQueue::Request {
  public:
   MOCK_METHOD1(StartMintToken, void(IdentityMintRequestQueue::MintType));
 };
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 class IdentityTestWithSignin : public AsyncExtensionBrowserTest {
  public:
@@ -585,11 +604,6 @@ class IdentityTestWithSignin : public AsyncExtensionBrowserTest {
   void SetUpOnMainThread() override {
     AsyncExtensionBrowserTest::SetUpOnMainThread();
 
-#if BUILDFLAG(IS_CHROMEOS)
-    // Fake the network online state so that Gaia requests can come through.
-    InitNetwork();
-#endif
-
     identity_test_env_profile_adaptor_ =
         std::make_unique<IdentityTestEnvironmentProfileAdaptor>(profile());
 
@@ -606,18 +620,17 @@ class IdentityTestWithSignin : public AsyncExtensionBrowserTest {
   }
 
  protected:
-  // Signs in (at sync consent level) and returns the account ID of the primary
-  // account.
+  // Signs in and returns the account ID of the primary account.
   CoreAccountId SignIn(const std::string& email) {
     auto account_info = identity_test_env()->MakePrimaryAccountAvailable(
-        email, signin::ConsentLevel::kSync);
+        email, signin::ConsentLevel::kSignin);
     EXPECT_TRUE(identity_test_env()->identity_manager()->HasPrimaryAccount(
-        signin::ConsentLevel::kSync));
+        signin::ConsentLevel::kSignin));
     return account_info.account_id;
   }
 
   IdentityAPI* id_api() {
-    return IdentityAPI::GetFactoryInstance()->Get(browser()->profile());
+    return IdentityAPI::GetFactoryInstance()->Get(profile());
   }
 
   signin::IdentityTestEnvironment* identity_test_env() {
@@ -641,15 +654,16 @@ class IdentityGetAccountsFunctionTest : public IdentityTestWithSignin {
         new IdentityGetAccountsFunction);
     func->set_extension(
         ExtensionBuilder("Test").SetID(kExtensionId).Build().get());
-    if (!utils::RunFunction(func.get(), std::string("[]"), browser()->profile(),
+    if (!utils::RunFunction(func.get(), std::string("[]"), profile(),
                             api_test_utils::FunctionMode::kNone)) {
       return GenerateFailureResult(gaia_ids, nullptr)
              << "getAccounts did not return a result.";
     }
-    const base::Value::List* callback_arguments_list =
+    const base::ListValue* callback_arguments_list =
         func->GetResultListForTest();
-    if (!callback_arguments_list)
+    if (!callback_arguments_list) {
       return GenerateFailureResult(gaia_ids, nullptr) << "NULL result";
+    }
 
     if (callback_arguments_list->size() != 1u) {
       return GenerateFailureResult(gaia_ids, nullptr)
@@ -657,9 +671,10 @@ class IdentityGetAccountsFunctionTest : public IdentityTestWithSignin {
              << callback_arguments_list->size();
     }
 
-    if (!(*callback_arguments_list)[0].is_list())
+    if (!(*callback_arguments_list)[0].is_list()) {
       GenerateFailureResult(gaia_ids, nullptr) << "Result was not an array";
-    const base::Value::List& results = (*callback_arguments_list)[0].GetList();
+    }
+    const base::ListValue& results = (*callback_arguments_list)[0].GetList();
 
     std::vector<std::string> result_ids;
     for (const base::Value& item : results) {
@@ -681,7 +696,7 @@ class IdentityGetAccountsFunctionTest : public IdentityTestWithSignin {
 
   testing::AssertionResult GenerateFailureResult(
       const ::std::vector<std::string>& gaia_ids,
-      const base::Value::List* results) {
+      const base::ListValue* results) {
     testing::Message msg("Expected: ");
     for (const std::string& gaia_id : gaia_ids) {
       msg << gaia_id << " ";
@@ -758,8 +773,8 @@ class IdentityGetProfileUserInfoFunctionTest : public IdentityTestWithSignin {
         new IdentityGetProfileUserInfoFunction);
     func->set_extension(
         ExtensionBuilder("Test").SetID(kExtensionId).Build().get());
-    std::optional<base::Value> value = utils::RunFunctionAndReturnSingleResult(
-        func.get(), "[]", browser()->profile());
+    std::optional<base::Value> value =
+        utils::RunFunctionAndReturnSingleResult(func.get(), "[]", profile());
     return api::identity::ProfileUserInfo::FromValue(*value);
   }
 
@@ -768,8 +783,8 @@ class IdentityGetProfileUserInfoFunctionTest : public IdentityTestWithSignin {
     scoped_refptr<IdentityGetProfileUserInfoFunction> func(
         new IdentityGetProfileUserInfoFunction);
     func->set_extension(CreateExtensionWithEmailPermission());
-    std::optional<base::Value> value = utils::RunFunctionAndReturnSingleResult(
-        func.get(), "[]", browser()->profile());
+    std::optional<base::Value> value =
+        utils::RunFunctionAndReturnSingleResult(func.get(), "[]", profile());
     return api::identity::ProfileUserInfo::FromValue(*value);
   }
 
@@ -785,11 +800,22 @@ IN_PROC_BROWSER_TEST_F(IdentityGetProfileUserInfoFunctionTest, NotSignedIn) {
   EXPECT_TRUE(info->id.empty());
 }
 
-IN_PROC_BROWSER_TEST_F(IdentityGetProfileUserInfoFunctionTest, SignedIn) {
-  SignIn("president@example.com");
+IN_PROC_BROWSER_TEST_F(IdentityGetProfileUserInfoFunctionTest, ExtensionSync) {
+  constexpr char kEmail[] = "president@example.com";
+#if BUILDFLAG(IS_CHROMEOS)
+  identity_test_env()->MakePrimaryAccountAvailable(kEmail,
+                                                   signin::ConsentLevel::kSync);
+#else
+  SignIn(kEmail);
+  SyncServiceFactory::GetForProfile(profile())
+      ->GetUserSettings()
+      ->SetSelectedTypes(
+          /*sync_everything=*/false,
+          /*types=*/{syncer::UserSelectableType::kExtensions});
+#endif  // BUILDFLAG(IS_CHROMEOS)
   std::optional<api::identity::ProfileUserInfo> info =
       RunGetProfileUserInfoWithEmail();
-  EXPECT_EQ("president@example.com", info->email);
+  EXPECT_EQ(kEmail, info->email);
   EXPECT_EQ("gaia_id_for_president_example.com", info->id);
 }
 
@@ -799,8 +825,17 @@ IN_PROC_BROWSER_TEST_F(IdentityGetProfileUserInfoFunctionTest,
       "test@example.com", signin::ConsentLevel::kSignin);
   std::optional<api::identity::ProfileUserInfo> info =
       RunGetProfileUserInfoWithEmail();
-  EXPECT_TRUE(info->email.empty());
-  EXPECT_TRUE(info->id.empty());
+  // The account is only returned if extensions are syncing. Whether or not
+  // extensions sync upon sign-in depends on
+  // `kReplaceSyncPromosWithSignInPromos`.
+  if (base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    EXPECT_EQ("test@example.com", info->email);
+    EXPECT_EQ("gaia_id_for_test_example.com", info->id);
+  } else {
+    EXPECT_TRUE(info->email.empty());
+    EXPECT_TRUE(info->id.empty());
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(IdentityGetProfileUserInfoFunctionTest,
@@ -818,6 +853,37 @@ IN_PROC_BROWSER_TEST_F(IdentityGetProfileUserInfoFunctionTest,
   EXPECT_TRUE(info->id.empty());
 }
 
+class IdentityGetProfileUserInfoFunctionNoSyncServiceTest
+    : public IdentityGetProfileUserInfoFunctionTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    IdentityGetProfileUserInfoFunctionTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch(syncer::kDisableSync);
+  }
+
+  void SetUpBrowserContextKeyedServices(
+      content::BrowserContext* context) override {
+    IdentityGetProfileUserInfoFunctionTest::SetUpBrowserContextKeyedServices(
+        context);
+  }
+};
+
+// Regression test for crbug.com/433499860.
+IN_PROC_BROWSER_TEST_F(IdentityGetProfileUserInfoFunctionNoSyncServiceTest,
+                       NoCrash) {
+  // SyncService is not created.
+  ASSERT_EQ(nullptr, SyncServiceFactory::GetForProfile(profile()));
+
+  identity_test_env()->MakePrimaryAccountAvailable(
+      "test@example.com", signin::ConsentLevel::kSignin);
+
+  // This should not crash.
+  std::optional<api::identity::ProfileUserInfo> profile_user_info =
+      RunGetProfileUserInfoWithEmail();
+  EXPECT_TRUE(profile_user_info->email.empty());
+  EXPECT_TRUE(profile_user_info->id.empty());
+}
+
 class IdentityGetProfileUserInfoFunctionTestWithAccountStatusParam
     : public IdentityGetProfileUserInfoFunctionTest,
       public ::testing::WithParamInterface<std::string> {
@@ -829,8 +895,8 @@ class IdentityGetProfileUserInfoFunctionTestWithAccountStatusParam
     func->set_extension(CreateExtensionWithEmailPermission());
     std::string args = base::StringPrintf(R"([{"accountStatus": "%s"}])",
                                           account_status().c_str());
-    std::optional<base::Value> value = utils::RunFunctionAndReturnSingleResult(
-        func.get(), args, browser()->profile());
+    std::optional<base::Value> value =
+        utils::RunFunctionAndReturnSingleResult(func.get(), args, profile());
     return api::identity::ProfileUserInfo::FromValue(*value);
   }
 
@@ -853,11 +919,22 @@ IN_PROC_BROWSER_TEST_P(
 
 IN_PROC_BROWSER_TEST_P(
     IdentityGetProfileUserInfoFunctionTestWithAccountStatusParam,
-    SignedIn) {
-  SignIn("test@example.com");
+    ExtensionSync) {
+  constexpr char kEmail[] = "test@example.com";
+#if BUILDFLAG(IS_CHROMEOS)
+  identity_test_env()->MakePrimaryAccountAvailable(kEmail,
+                                                   signin::ConsentLevel::kSync);
+#else
+  SignIn(kEmail);
+  SyncServiceFactory::GetForProfile(profile())
+      ->GetUserSettings()
+      ->SetSelectedTypes(
+          /*sync_everything=*/false,
+          /*types=*/{syncer::UserSelectableType::kExtensions});
+#endif  // BUILDFLAG(IS_CHROMEOS)
   std::optional<api::identity::ProfileUserInfo> info =
       RunGetProfileUserInfoWithAccountStatus();
-  EXPECT_EQ("test@example.com", info->email);
+  EXPECT_EQ(kEmail, info->email);
   EXPECT_EQ("gaia_id_for_test_example.com", info->id);
 }
 
@@ -868,18 +945,28 @@ IN_PROC_BROWSER_TEST_P(
       "test@example.com", signin::ConsentLevel::kSignin);
   std::optional<api::identity::ProfileUserInfo> info =
       RunGetProfileUserInfoWithAccountStatus();
+
   // The unconsented (Sync off) primary account is returned conditionally,
   // depending on the accountStatus parameter.
   if (account_status() == "ANY") {
     EXPECT_EQ("test@example.com", info->email);
     EXPECT_EQ("gaia_id_for_test_example.com", info->id);
   } else {
-    // accountStatus is SYNC or unspecified.
-    EXPECT_TRUE(info->email.empty());
-    EXPECT_TRUE(info->id.empty());
+    // accountStatus is SYNC or unspecified. In this case, the account is only
+    // returned if extensions are syncing. Whether or not extensions sync upon
+    // sign-in depends on `syncer::kReplaceSyncPromosWithSignInPromos`.
+    if (base::FeatureList::IsEnabled(
+            syncer::kReplaceSyncPromosWithSignInPromos)) {
+      EXPECT_EQ("test@example.com", info->email);
+      EXPECT_EQ("gaia_id_for_test_example.com", info->id);
+    } else {
+      EXPECT_TRUE(info->email.empty());
+      EXPECT_TRUE(info->id.empty());
+    }
   }
 }
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
 class GetAuthTokenFunctionTest
     : public IdentityTestWithSignin,
       public signin::IdentityManager::DiagnosticsObserver {
@@ -936,8 +1023,9 @@ class GetAuthTokenFunctionTest
 
     OAuth2Info& oauth2_info =
         const_cast<OAuth2Info&>(OAuth2ManifestHandler::GetOAuth2Info(*ext));
-    if ((fields_to_set & CLIENT_ID) != 0)
+    if ((fields_to_set & CLIENT_ID) != 0) {
       oauth2_info.client_id = "client1";
+    }
     if ((fields_to_set & SCOPES) != 0) {
       oauth2_info.scopes.push_back("scope1");
       oauth2_info.scopes.push_back("scope2");
@@ -1022,9 +1110,18 @@ class GetAuthTokenFunctionTest
                                Browser* browser,
                                std::string* access_token,
                                std::set<std::string>* granted_scopes) {
+    RunGetAuthTokenFunction(function, args, browser->profile(), access_token,
+                            granted_scopes);
+  }
+
+  void RunGetAuthTokenFunction(ExtensionFunction* function,
+                               const std::string& args,
+                               Profile* profile,
+                               std::string* access_token,
+                               std::set<std::string>* granted_scopes) {
     std::optional<base::Value> result_value =
-        utils::RunFunctionAndReturnSingleResult(function, args,
-                                                browser->profile());
+        utils::RunFunctionAndReturnSingleResult(function, args, profile);
+
     ASSERT_TRUE(result_value);
     std::optional<api::identity::GetAuthTokenResult> result =
         api::identity::GetAuthTokenResult::FromValue(*result_value);
@@ -1077,8 +1174,9 @@ class GetAuthTokenFunctionTest
   void OnAccessTokenRequested(const CoreAccountId& account_id,
                               const std::string& consumer_id,
                               const signin::ScopeSet& scopes) override {
-    if (on_access_token_requested_.is_null())
+    if (on_access_token_requested_.is_null()) {
       return;
+    }
     std::move(on_access_token_requested_).Run();
   }
 
@@ -1091,8 +1189,8 @@ class GetAuthTokenFunctionTest
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, NoClientId) {
   scoped_refptr<FakeGetAuthTokenFunction> func(new FakeGetAuthTokenFunction());
   func->set_extension(CreateExtension(SCOPES));
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_EQ(std::string(errors::kInvalidClientId), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -1104,8 +1202,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, NoClientId) {
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, NoScopes) {
   scoped_refptr<FakeGetAuthTokenFunction> func(new FakeGetAuthTokenFunction());
   func->set_extension(CreateExtension(CLIENT_ID));
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_EQ(std::string(errors::kInvalidScopes), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -1117,8 +1215,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, NoScopes) {
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, NonInteractiveNotSignedIn) {
   scoped_refptr<FakeGetAuthTokenFunction> func(new FakeGetAuthTokenFunction());
   func->set_extension(CreateExtension(CLIENT_ID | SCOPES));
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_EQ(std::string(errors::kUserNotSignedIn), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -1135,7 +1233,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->set_extension(CreateExtension(CLIENT_ID | SCOPES));
   func->set_login_ui_result(false);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_EQ(std::string(errors::kUserNotSignedIn), error);
   EXPECT_TRUE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -1148,19 +1246,17 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
                        PRE_InteractiveNotSignedAndSigninNotAllowed) {
   // kSigninAllowed cannot be set after the profile creation. Use
   // kSigninAllowedOnNextStartup instead.
-  browser()->profile()->GetPrefs()->SetBoolean(
-      prefs::kSigninAllowedOnNextStartup, false);
+  profile()->GetPrefs()->SetBoolean(prefs::kSigninAllowedOnNextStartup, false);
 }
 
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
                        InteractiveNotSignedAndSigninNotAllowed) {
-  ASSERT_FALSE(
-      browser()->profile()->GetPrefs()->GetBoolean(prefs::kSigninAllowed));
+  ASSERT_FALSE(profile()->GetPrefs()->GetBoolean(prefs::kSigninAllowed));
   scoped_refptr<FakeGetAuthTokenFunction> func(new FakeGetAuthTokenFunction());
   func->set_extension(CreateExtension(CLIENT_ID | SCOPES));
   func->set_login_ui_result(false);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_EQ(std::string(errors::kBrowserSigninNotAllowed), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -1175,8 +1271,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, NonInteractiveMintFailure) {
   scoped_refptr<FakeGetAuthTokenFunction> func(new FakeGetAuthTokenFunction());
   func->set_extension(CreateExtension(CLIENT_ID | SCOPES));
   func->push_mint_token_result(TestOAuth2MintTokenFlow::MINT_TOKEN_FAILURE);
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_FALSE(func->login_ui_shown());
@@ -1192,8 +1288,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   scoped_refptr<FakeGetAuthTokenFunction> func(new FakeGetAuthTokenFunction());
   func->set_extension(CreateExtension(CLIENT_ID | SCOPES));
   func->set_login_access_token_result(false);
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   histogram_tester()->ExpectUniqueSample(
@@ -1208,8 +1304,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   scoped_refptr<FakeGetAuthTokenFunction> func(new FakeGetAuthTokenFunction());
   func->set_extension(extension.get());
   func->push_mint_token_result(TestOAuth2MintTokenFlow::REMOTE_CONSENT_SUCCESS);
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_EQ(std::string(errors::kNoGrant), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -1228,8 +1324,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->set_extension(CreateExtension(CLIENT_ID | SCOPES));
   func->push_mint_token_result(
       TestOAuth2MintTokenFlow::MINT_TOKEN_BAD_CREDENTIALS);
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_FALSE(func->login_ui_shown());
@@ -1246,8 +1342,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->set_extension(CreateExtension(CLIENT_ID | SCOPES));
   func->push_mint_token_result(
       TestOAuth2MintTokenFlow::MINT_TOKEN_SERVICE_ERROR);
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_FALSE(func->login_ui_shown());
@@ -1265,7 +1361,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->push_mint_token_result(
       TestOAuth2MintTokenFlow::MINT_TOKEN_SERVICE_ERROR);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
 
@@ -1291,7 +1387,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   // The function should complete with an error, showing the signin UI only
   // once for the initial signin.
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_TRUE(func->login_ui_shown());
@@ -1350,7 +1446,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, InteractiveLoginCanceled) {
   func->set_extension(CreateExtension(CLIENT_ID | SCOPES));
   func->set_login_ui_result(false);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_EQ(std::string(errors::kUserNotSignedIn), error);
 // Ash does not support the interactive login flow, so the login UI will never
 // be shown on that platform.
@@ -1371,7 +1467,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->push_mint_token_result(
       TestOAuth2MintTokenFlow::MINT_TOKEN_BAD_CREDENTIALS);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   // The login UI should not be shown as the account is in a valid state.
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
@@ -1393,7 +1489,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->set_login_ui_result(true);
   func->push_mint_token_result(TestOAuth2MintTokenFlow::MINT_TOKEN_FAILURE);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_TRUE(func->login_ui_shown());
@@ -1411,7 +1507,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->push_mint_token_result(
       TestOAuth2MintTokenFlow::MINT_TOKEN_BAD_CREDENTIALS);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_TRUE(func->login_ui_shown());
@@ -1428,7 +1524,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->set_login_ui_result(true);
   func->set_login_access_token_result(false);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_TRUE(func->login_ui_shown());
@@ -1559,11 +1655,11 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
 
   AsyncFunctionRunner func1_runner;
   func1_runner.RunFunctionAsync(func1.get(), "[{\"interactive\": true}]",
-                                browser()->profile());
+                                profile());
 
   AsyncFunctionRunner func2_runner;
   func2_runner.RunFunctionAsync(func2.get(), "[{\"interactive\": true}]",
-                                browser()->profile());
+                                profile());
 
   views::NamedWidgetShownWaiter widget_waiter(
       views::test::AnyWidgetTestPasskey{},
@@ -1607,7 +1703,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->push_mint_token_result(TestOAuth2MintTokenFlow::REMOTE_CONSENT_SUCCESS);
   func->set_scope_ui_failure(GaiaRemoteConsentFlow::WINDOW_CLOSED);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_EQ(std::string(errors::kUserRejected), error);
   EXPECT_TRUE(func->login_ui_shown());
   EXPECT_TRUE(func->scope_ui_shown());
@@ -1691,8 +1787,8 @@ IN_PROC_BROWSER_TEST_P(GetAuthTokenFunctionInteractivityTest,
       GetParam() ==
           IdentityGetAuthTokenFunction::InteractivityStatus::kNotRequested) {
     // Interactivity is not allowed, return an error.
-    std::string error = utils::RunFunctionAndReturnError(
-        func.get(), function_args, browser()->profile());
+    std::string error =
+        utils::RunFunctionAndReturnError(func.get(), function_args, profile());
     std::string expected_error;
     if (GetParam() ==
         IdentityGetAuthTokenFunction::InteractivityStatus::kDisallowedIdle) {
@@ -1747,8 +1843,8 @@ IN_PROC_BROWSER_TEST_P(GetAuthTokenFunctionInteractivityTest,
       GetParam() ==
           IdentityGetAuthTokenFunction::InteractivityStatus::kNotRequested) {
     // Interactivity is not allowed, return an error.
-    std::string error = utils::RunFunctionAndReturnError(
-        func.get(), function_args, browser()->profile());
+    std::string error =
+        utils::RunFunctionAndReturnError(func.get(), function_args, profile());
     std::string expected_error;
     if (GetParam() ==
         IdentityGetAuthTokenFunction::InteractivityStatus::kDisallowedIdle) {
@@ -1795,7 +1891,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, InteractiveApprovalAborted) {
   func->push_mint_token_result(TestOAuth2MintTokenFlow::REMOTE_CONSENT_SUCCESS);
   func->set_scope_ui_failure(GaiaRemoteConsentFlow::WINDOW_CLOSED);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_EQ(std::string(errors::kUserRejected), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_TRUE(func->scope_ui_shown());
@@ -1812,7 +1908,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->push_mint_token_result(TestOAuth2MintTokenFlow::REMOTE_CONSENT_SUCCESS);
   func->set_scope_ui_failure(GaiaRemoteConsentFlow::LOAD_FAILED);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_EQ(std::string(errors::kPageLoadFailure), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_TRUE(func->scope_ui_shown());
@@ -1829,7 +1925,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   func->push_mint_token_result(TestOAuth2MintTokenFlow::REMOTE_CONSENT_SUCCESS);
   func->set_scope_ui_failure(GaiaRemoteConsentFlow::INVALID_CONSENT_RESULT);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kInvalidConsentResult,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_FALSE(func->login_ui_shown());
@@ -1846,7 +1942,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, InteractiveApprovalNoGrant) {
   func->push_mint_token_result(TestOAuth2MintTokenFlow::REMOTE_CONSENT_SUCCESS);
   func->set_scope_ui_failure(GaiaRemoteConsentFlow::NO_GRANT);
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kNoGrant,
                                base::CompareCase::INSENSITIVE_ASCII));
 
@@ -1871,7 +1967,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   // The function should complete with an error, showing the signin UI only
   // once for the initial signin.
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kNoGrant,
                                base::CompareCase::INSENSITIVE_ASCII));
 
@@ -1884,11 +1980,11 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
 #endif
 
 #if !BUILDFLAG(IS_MAC)
-// Test was originally written for http://crbug.com/753014 and subsequently
+// Test was originally written for http://crbug.com/41338040 and subsequently
 // modified to use the remote consent flow.
 //
 // On macOS, closing all browsers does not shut down the browser process.
-// TODO(http://crbug.com/756462): Figure out how to shut down the browser
+// TODO(http://crbug.com/41339839): Figure out how to shut down the browser
 // process on macOS and enable this test on macOS as well.
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
                        InteractiveSigninFailedDuringBrowserProcessShutDown) {
@@ -1903,7 +1999,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   CloseAllBrowsers();
 
   std::string error = utils::RunFunctionAndReturnError(
-      func.get(), "[{\"interactive\": true}]", browser()->profile());
+      func.get(), "[{\"interactive\": true}]", profile());
   // Check that the remote consent dialog is shown to ensure that the remote
   // consent flow fails.
   EXPECT_TRUE(func->scope_ui_shown());
@@ -2095,8 +2191,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
 
   // Non-interactive requests fail without hitting GAIA, because a
   // consent UI is known to be up.
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_EQ(std::string(errors::kNoGrant), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -2175,8 +2271,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   SetCachedToken(token);
 
   // Should return an error without a GAIA request.
-  std::string error = utils::RunFunctionAndReturnError(func.get(), "[{}]",
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(func.get(), "[{}]", profile());
   EXPECT_EQ(std::string(errors::kNoGrant), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -2361,10 +2457,10 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   // that wrap it, as each AsyncFunctionRunner instance sets itself as the
   // delegate of exactly one function.
   AsyncFunctionRunner func1_runner;
-  func1_runner.RunFunctionAsync(func1.get(), "[{}]", browser()->profile());
+  func1_runner.RunFunctionAsync(func1.get(), "[{}]", profile());
 
   AsyncFunctionRunner func2_runner;
-  func2_runner.RunFunctionAsync(func2.get(), "[{}]", browser()->profile());
+  func2_runner.RunFunctionAsync(func2.get(), "[{}]", profile());
 
   // Shut down IdentityAPI and ensure that both functions complete with an
   // error.
@@ -2527,7 +2623,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     // Fail if extensions are restricted to the primary account.
     std::string error = utils::RunFunctionAndReturnError(
-        func.get(), kFunctionParams, browser()->profile());
+        func.get(), kFunctionParams, profile());
     EXPECT_EQ(std::string(errors::kUserNonPrimary), error);
     EXPECT_FALSE(func->login_ui_shown());
     EXPECT_FALSE(func->scope_ui_shown());
@@ -2572,7 +2668,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
 
   std::string error = utils::RunFunctionAndReturnError(
       func.get(), "[{\"account\": { \"id\": \"unknown@example.com\" } }]",
-      browser()->profile());
+      profile());
   std::string expected_error;
   if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     EXPECT_EQ(errors::kUserNonPrimary, error);
@@ -2590,8 +2686,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
                        MultiSecondaryNonInteractiveMintFailure) {
   // This test is only relevant if extensions see all accounts.
-  if (id_api()->AreExtensionsRestrictedToPrimaryAccount())
+  if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     return;
+  }
 
   SignIn("primary@example.com");
   identity_test_env()->MakeAccountAvailable("secondary@example.com");
@@ -2602,7 +2699,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   std::string error = utils::RunFunctionAndReturnError(
       func.get(),
       "[{\"account\": { \"id\": \"gaia_id_for_secondary_example.com\" } }]",
-      browser()->profile());
+      profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   EXPECT_FALSE(func->login_ui_shown());
@@ -2615,8 +2712,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
                        MultiSecondaryNonInteractiveLoginAccessTokenFailure) {
   // This test is only relevant if extensions see all accounts.
-  if (id_api()->AreExtensionsRestrictedToPrimaryAccount())
+  if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     return;
+  }
 
   SignIn("primary@example.com");
   identity_test_env()->MakeAccountAvailable("secondary@example.com");
@@ -2627,7 +2725,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   std::string error = utils::RunFunctionAndReturnError(
       func.get(),
       "[{\"account\": { \"id\": \"gaia_id_for_secondary_example.com\" } }]",
-      browser()->profile());
+      profile());
   EXPECT_TRUE(base::StartsWith(error, errors::kAuthFailure,
                                base::CompareCase::INSENSITIVE_ASCII));
   histogram_tester()->ExpectUniqueSample(
@@ -2638,8 +2736,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
                        MultiSecondaryInteractiveApprovalAborted) {
   // This test is only relevant if extensions see all accounts.
-  if (id_api()->AreExtensionsRestrictedToPrimaryAccount())
+  if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     return;
+  }
 
   SignIn("primary@example.com");
   identity_test_env()->MakeAccountAvailable("secondary@example.com");
@@ -2652,7 +2751,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
       func.get(),
       "[{\"account\": { \"id\": \"gaia_id_for_secondary_example.com\" }, "
       "\"interactive\": true}]",
-      browser()->profile());
+      profile());
   EXPECT_EQ(std::string(errors::kUserRejected), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_TRUE(func->scope_ui_shown());
@@ -2777,11 +2876,11 @@ IN_PROC_BROWSER_TEST_F(
 
   AsyncFunctionRunner func1_runner;
   func1_runner.RunFunctionAsync(func1.get(), "[{\"interactive\": true}]",
-                                browser()->profile());
+                                profile());
 
   AsyncFunctionRunner func2_runner;
   func2_runner.RunFunctionAsync(func2.get(), "[{\"interactive\": true}]",
-                                browser()->profile());
+                                profile());
 
   // Allows func2 to put a task in the queue.
   base::RunLoop().RunUntilIdle();
@@ -2844,11 +2943,11 @@ IN_PROC_BROWSER_TEST_F(
   on_access_token_requested_ = access_token_run_loop.QuitClosure();
   AsyncFunctionRunner func1_runner;
   func1_runner.RunFunctionAsync(func1.get(), "[{\"interactive\": true}]",
-                                browser()->profile());
+                                profile());
 
   AsyncFunctionRunner func2_runner;
   func2_runner.RunFunctionAsync(func2.get(), "[{\"interactive\": true}]",
-                                browser()->profile());
+                                profile());
 
   // Allows func2 to put a task in the queue.
   base::RunLoop().RunUntilIdle();
@@ -2914,7 +3013,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest,
   if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     // Fail if extensions are restricted to the primary account.
     std::string error = utils::RunFunctionAndReturnError(
-        func.get(), kFunctionParams, browser()->profile());
+        func.get(), kFunctionParams, profile());
     EXPECT_EQ(std::string(errors::kUserNonPrimary), error);
     EXPECT_FALSE(func->login_ui_shown());
     EXPECT_FALSE(func->scope_ui_shown());
@@ -2955,8 +3054,8 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, ScopesDefault) {
   const ExtensionTokenKey* token_key = func->GetExtensionTokenKeyForTest();
   EXPECT_EQ(token_key->scopes, granted_scopes);
   EXPECT_EQ(2ul, token_key->scopes.size());
-  EXPECT_TRUE(base::Contains(token_key->scopes, "scope1"));
-  EXPECT_TRUE(base::Contains(token_key->scopes, "scope2"));
+  EXPECT_TRUE(token_key->scopes.contains("scope1"));
+  EXPECT_TRUE(token_key->scopes.contains("scope2"));
   histogram_tester()->ExpectUniqueSample(
       kGetAuthTokenResultHistogramName, IdentityGetAuthTokenError::State::kNone,
       1);
@@ -2968,7 +3067,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, ScopesEmpty) {
   func->set_extension(extension.get());
 
   std::string error(utils::RunFunctionAndReturnError(
-      func.get(), "[{\"scopes\": []}]", browser()->profile()));
+      func.get(), "[{\"scopes\": []}]", profile()));
 
   EXPECT_EQ(errors::kInvalidScopes, error);
   histogram_tester()->ExpectUniqueSample(
@@ -3106,82 +3205,11 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionTest, GranularPermissionsResponse) {
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
-enum class DeviceLocalAccountSessionType { kPublic, kAppKiosk, kWebKiosk };
-
-class GetAuthTokenFunctionDeviceLocalAccountTestPlatformHelper {
- public:
-  const AccountId kFakeAccountId = AccountId::FromUserEmail("test@test");
-
-  explicit GetAuthTokenFunctionDeviceLocalAccountTestPlatformHelper(
-      DeviceLocalAccountSessionType session_type)
-      : session_type_(session_type) {}
-
-  void SetUpOnMainThread() {
-    ash::LoginState::Get()->SetLoggedInState(
-        ash::LoginState::LoggedInState::LOGGED_IN_ACTIVE,
-        session_type_ == DeviceLocalAccountSessionType::kPublic
-            ? ash::LoginState::LoggedInUserType::LOGGED_IN_USER_PUBLIC_ACCOUNT
-            : ash::LoginState::LoggedInUserType::LOGGED_IN_USER_KIOSK);
-    auto user_manager = std::make_unique<ash::FakeChromeUserManager>();
-    user_manager::User* user = nullptr;
-    switch (session_type_) {
-      case DeviceLocalAccountSessionType::kPublic:
-        user = user_manager->AddPublicAccountUser(kFakeAccountId);
-        break;
-      case DeviceLocalAccountSessionType::kAppKiosk:
-        user = user_manager->AddKioskAppUser(kFakeAccountId);
-        break;
-      case DeviceLocalAccountSessionType::kWebKiosk:
-        user = user_manager->AddWebKioskAppUser(kFakeAccountId);
-        break;
-    }
-    ASSERT_TRUE(user);
-    user_manager->UserLoggedIn(kFakeAccountId, user->username_hash(),
-                               /*browser_restart=*/false, /*is_child=*/false);
-    scoped_user_manager_ = std::make_unique<user_manager::ScopedUserManager>(
-        std::move(user_manager));
-  }
-
-  void TearDownOnMainThread() {
-    auto* fake_manager = static_cast<ash::FakeChromeUserManager*>(
-        user_manager::UserManager::Get());
-    // Explicitly removing the user is required; otherwise ProfileHelper keeps
-    // a dangling pointer to the User.
-    // TODO(b/208629291): Consider removing all users from ProfileHelper in the
-    // destructor of `ash::FakeChromeUserManager`.
-    fake_manager->RemoveUserFromList(kFakeAccountId);
-    scoped_user_manager_.reset();
-  }
-
- private:
-  const DeviceLocalAccountSessionType session_type_;
-
-  // Set up fake install attributes to make the device appeared as
-  // enterprise-managed.
-  ash::ScopedStubInstallAttributes test_install_attributes_{
-      ash::StubInstallAttributes::CreateCloudManaged("example.com", "fake-id")};
-
-  std::unique_ptr<user_manager::ScopedUserManager> scoped_user_manager_;
-};
-
 class GetAuthTokenFunctionDeviceLocalAccountTest
-    : public GetAuthTokenFunctionTest {
- public:
-  explicit GetAuthTokenFunctionDeviceLocalAccountTest(
-      DeviceLocalAccountSessionType session_type)
-      : platform_helper_(session_type) {}
-
-  void SetUpOnMainThread() override {
-    platform_helper_.SetUpOnMainThread();
-    GetAuthTokenFunctionTest::SetUpOnMainThread();
-  }
-
-  void TearDownOnMainThread() override {
-    GetAuthTokenFunctionTest::TearDownOnMainThread();
-    platform_helper_.TearDownOnMainThread();
-  }
-
+    : public InProcessBrowserTestMixinHostSupport<GetAuthTokenFunctionTest> {
  protected:
+  GetAuthTokenFunctionDeviceLocalAccountTest() { set_chromeos_user_ = false; }
+
   void RunExtensionAndVerifyNoError(bool is_extension_allowlisted) {
     scoped_refptr<FakeGetAuthTokenFunction> func(
         new FakeGetAuthTokenFunction());
@@ -3193,7 +3221,10 @@ class GetAuthTokenFunctionDeviceLocalAccountTest
 
     std::string access_token;
     std::set<std::string> granted_scopes;
-    RunGetAuthTokenFunction(func.get(), "[{}]", browser(), &access_token,
+    auto* profile = Profile::FromBrowserContext(
+        ash::BrowserContextHelper::Get()->GetBrowserContextByUser(
+            user_manager::UserManager::Get()->GetActiveUser()));
+    RunGetAuthTokenFunction(func.get(), "[{}]", profile, &access_token,
                             &granted_scopes);
     EXPECT_EQ(std::string(kAccessToken), access_token);
     EXPECT_EQ(func->GetExtensionTokenKeyForTest()->scopes, granted_scopes);
@@ -3204,23 +3235,26 @@ class GetAuthTokenFunctionDeviceLocalAccountTest
 
   scoped_refptr<const Extension> CreateTestExtension(const std::string& id) {
     return ExtensionBuilder("Test")
-        .SetManifestKey(
-            "oauth2", base::Value::Dict()
-                          .Set("client_id", "clientId")
-                          .Set("scopes", base::Value::List().Append("scope1")))
+        .SetManifestKey("oauth2",
+                        base::DictValue()
+                            .Set("client_id", "clientId")
+                            .Set("scopes", base::ListValue().Append("scope1")))
         .SetID(id)
         .Build();
   }
 
-  GetAuthTokenFunctionDeviceLocalAccountTestPlatformHelper platform_helper_;
+ private:
+  // Set up fake install attributes to make the device appeared as
+  // enterprise-managed.
+  ash::ScopedStubInstallAttributes test_install_attributes_{
+      ash::StubInstallAttributes::CreateCloudManaged("example.com", "fake-id")};
 };
 
 class GetAuthTokenFunctionPublicSessionTest
     : public GetAuthTokenFunctionDeviceLocalAccountTest {
- protected:
-  GetAuthTokenFunctionPublicSessionTest()
-      : GetAuthTokenFunctionDeviceLocalAccountTest(
-            DeviceLocalAccountSessionType::kPublic) {}
+ private:
+  ash::PublicAccountLoggedInBrowserTestMixin mixin_{&mixin_host_,
+                                                    "public-account"};
 };
 
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionPublicSessionTest, NonAllowlisted) {
@@ -3229,7 +3263,7 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionPublicSessionTest, NonAllowlisted) {
   scoped_refptr<FakeGetAuthTokenFunction> func(new FakeGetAuthTokenFunction());
   func->set_extension(CreateTestExtension("test-id"));
   std::string error =
-      utils::RunFunctionAndReturnError(func.get(), "[]", browser()->profile());
+      utils::RunFunctionAndReturnError(func.get(), "[]", profile());
   EXPECT_EQ(std::string(errors::kUserNotSignedIn), error);
   EXPECT_FALSE(func->login_ui_shown());
   EXPECT_FALSE(func->scope_ui_shown());
@@ -3240,10 +3274,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionPublicSessionTest, NonAllowlisted) {
 
 class GetAuthTokenFunctionChromeKioskTest
     : public GetAuthTokenFunctionDeviceLocalAccountTest {
- protected:
-  GetAuthTokenFunctionChromeKioskTest()
-      : GetAuthTokenFunctionDeviceLocalAccountTest(
-            DeviceLocalAccountSessionType::kAppKiosk) {}
+ private:
+  ash::KioskAppLoggedInBrowserTestMixin mixin_{&mixin_host_,
+                                               "kiosk-app-account"};
 };
 
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionChromeKioskTest, NonAllowlisted) {
@@ -3254,10 +3287,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionChromeKioskTest, NonAllowlisted) {
 
 class GetAuthTokenFunctionWebKioskTest
     : public GetAuthTokenFunctionDeviceLocalAccountTest {
- protected:
-  GetAuthTokenFunctionWebKioskTest()
-      : GetAuthTokenFunctionDeviceLocalAccountTest(
-            DeviceLocalAccountSessionType::kWebKiosk) {}
+ private:
+  ash::WebKioskAppLoggedInBrowserTestMixin mixin_{&mixin_host_,
+                                                  "web-kiosk-app-account"};
 };
 
 IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionWebKioskTest, NonAllowlisted) {
@@ -3323,11 +3355,11 @@ class RemoveCachedAuthTokenFunctionTest : public ExtensionBrowserTest {
         ExtensionBuilder("Test").SetID(kExtensionId).Build().get());
     return utils::RunFunction(
         func.get(), std::string("[{\"token\": \"") + kAccessToken + "\"}]",
-        browser()->profile(), api_test_utils::FunctionMode::kNone);
+        profile(), api_test_utils::FunctionMode::kNone);
   }
 
   IdentityAPI* id_api() {
-    return IdentityAPI::GetFactoryInstance()->Get(browser()->profile());
+    return IdentityAPI::GetFactoryInstance()->Get(profile());
   }
 
   IdentityTokenCacheValue CreateToken(const std::string& token,
@@ -3429,8 +3461,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionSelectedUserIdTest,
                        MultipleAccounts) {
   // This test requires the use of a secondary account. If extensions are
   // restricted to primary account only, this test wouldn't make too much sense.
-  if (id_api()->AreExtensionsRestrictedToPrimaryAccount())
+  if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     return;
+  }
 
   auto extension = base::WrapRefCounted(CreateExtension(CLIENT_ID | SCOPES));
   SignIn("primary@example.com");
@@ -3452,8 +3485,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionSelectedUserIdTest,
                        RequestedAccountAvailable) {
   // This test requires the use of a secondary account. If extensions are
   // restricted to primary account only, this test wouldn't make too much sense.
-  if (id_api()->AreExtensionsRestrictedToPrimaryAccount())
+  if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     return;
+  }
 
   auto extension = base::WrapRefCounted(CreateExtension(CLIENT_ID | SCOPES));
   SignIn("primary@example.com");
@@ -3479,8 +3513,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionSelectedUserIdTest,
                        RequestedAccountUnavailable) {
   // This test requires the use of a secondary account. If extensions are
   // restricted to primary account only, this test wouldn't make too much sense.
-  if (id_api()->AreExtensionsRestrictedToPrimaryAccount())
+  if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     return;
+  }
 
   auto extension = base::WrapRefCounted(CreateExtension(CLIENT_ID | SCOPES));
   SignIn("primary@example.com");
@@ -3506,8 +3541,9 @@ IN_PROC_BROWSER_TEST_F(GetAuthTokenFunctionSelectedUserIdTest,
                        RequestedAccountLogin) {
   // This test requires the use of a secondary account. If extensions are
   // restricted to primary account only, this test wouldn't make too much sense.
-  if (id_api()->AreExtensionsRestrictedToPrimaryAccount())
+  if (id_api()->AreExtensionsRestrictedToPrimaryAccount()) {
     return;
+  }
 
   auto extension = base::WrapRefCounted(CreateExtension(CLIENT_ID | SCOPES));
   SignIn("primary@example.com");
@@ -3588,8 +3624,8 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, InteractionRequired) {
 
   std::string args =
       "[{\"interactive\": false, \"url\": \"" + auth_url.spec() + "\"}]";
-  std::string error = utils::RunFunctionAndReturnError(function.get(), args,
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(function.get(), args, profile());
 
   EXPECT_EQ(std::string(errors::kInteractionRequired), error);
   histogram_tester()->ExpectUniqueSample(
@@ -3609,8 +3645,8 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest,
 
   std::string args = base::StringPrintf(
       R"([{"interactive": false, "url": "%s"}])", auth_url.spec().c_str());
-  std::string error = utils::RunFunctionAndReturnError(function.get(), args,
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(function.get(), args, profile());
 
   EXPECT_EQ(errors::kInteractionRequired, error);
 }
@@ -3633,8 +3669,8 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest,
         "timeoutMsForNonInteractive": 5000
       }])",
       auth_url.spec().c_str());
-  std::string error = utils::RunFunctionAndReturnError(function.get(), args,
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(function.get(), args, profile());
 
   // The function is expected to return `errors::kInteractionRequired` as the
   // page is expected to be loaded within the allotted time, but a race is still
@@ -3663,8 +3699,8 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, LoadTimedOut) {
         "timeoutMsForNonInteractive": 10
       }])",
       auth_url.spec().c_str());
-  std::string error = utils::RunFunctionAndReturnError(function.get(), args,
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(function.get(), args, profile());
 
   EXPECT_EQ(errors::kPageLoadTimedOut, error);
 }
@@ -3678,8 +3714,8 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, LoadFailed) {
 
   std::string args =
       "[{\"interactive\": true, \"url\": \"" + auth_url.spec() + "\"}]";
-  std::string error = utils::RunFunctionAndReturnError(function.get(), args,
-                                                       browser()->profile());
+  std::string error =
+      utils::RunFunctionAndReturnError(function.get(), args, profile());
 
   EXPECT_EQ(std::string(errors::kPageLoadFailure), error);
   histogram_tester()->ExpectUniqueSample(
@@ -3696,7 +3732,7 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, NonInteractiveSuccess) {
       function.get(),
       "[{\"interactive\": false,"
       "\"url\": \"https://abcdefghij.chromiumapp.org/callback#test\"}]",
-      browser()->profile());
+      profile());
 
   EXPECT_TRUE(value->is_string());
   EXPECT_EQ(std::string("https://abcdefghij.chromiumapp.org/callback#test"),
@@ -3725,8 +3761,8 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest,
         "timeoutMsForNonInteractive": 20000
       }])",
       auth_url.spec().c_str());
-  std::optional<base::Value> value = utils::RunFunctionAndReturnSingleResult(
-      function.get(), args, browser()->profile());
+  std::optional<base::Value> value =
+      utils::RunFunctionAndReturnSingleResult(function.get(), args, profile());
 
   EXPECT_TRUE(value->is_string());
   EXPECT_EQ("https://abcdefghij.chromiumapp.org/callback#test",
@@ -3743,7 +3779,7 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest,
       function.get(),
       "[{\"interactive\": true,"
       "\"url\": \"https://abcdefghij.chromiumapp.org/callback#test\"}]",
-      browser()->profile());
+      profile());
 
   EXPECT_TRUE(value->is_string());
   EXPECT_EQ(std::string("https://abcdefghij.chromiumapp.org/callback#test"),
@@ -3764,8 +3800,8 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest,
   function->InitFinalRedirectURLDomainsForTest("abcdefghij");
   std::string args =
       "[{\"interactive\": true, \"url\": \"" + auth_url.spec() + "\"}]";
-  std::optional<base::Value> value = utils::RunFunctionAndReturnSingleResult(
-      function.get(), args, browser()->profile());
+  std::optional<base::Value> value =
+      utils::RunFunctionAndReturnSingleResult(function.get(), args, profile());
 
   EXPECT_TRUE(value->is_string());
   EXPECT_EQ(std::string("https://abcdefghij.chromiumapp.org/callback#test"),
@@ -3806,7 +3842,7 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, UserCloseWindow) {
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
-IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, ProfileShutDown) {
+IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, CloseBrowser) {
   std::unique_ptr<net::EmbeddedTestServer> https_server =
       std::make_unique<net::EmbeddedTestServer>(
           net::EmbeddedTestServer::TYPE_HTTPS);
@@ -3825,14 +3861,54 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, ProfileShutDown) {
   RunFunctionAsync(function.get(), args);
   CloseBrowserSynchronously(browser());
 
-  // Because the navigation to auth_url is still ongoing when profile shutdown
-  // starts, it will be canceled before proceeding with shutdown, and hence the
-  // error message below will reflect a canceled navigation.
-  EXPECT_EQ(std::string(errors::kPageLoadFailure),
+  // The ongoing navigation to auth_url will be skipped if the profile shutdown
+  // has already started, hence the error message below will reflect a shutdown
+  // context.
+  EXPECT_EQ(std::string(errors::kBrowserContextShutDown),
             WaitForError(function.get()));
   base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
       FROM_HERE, std::move(keep_alive));
 }
+
+IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTest, DestroyProfile) {
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+  base::FilePath path_profile2 =
+      profile_manager->GenerateNextProfileDirectoryPath();
+  // Create an additional profile.
+  Profile& profile2 =
+      profiles::testing::CreateProfileSync(profile_manager, path_profile2);
+
+  std::unique_ptr<net::EmbeddedTestServer> https_server =
+      std::make_unique<net::EmbeddedTestServer>(
+          net::EmbeddedTestServer::TYPE_HTTPS);
+  net::test_server::RegisterDefaultHandlers(https_server.get());
+  EXPECT_TRUE(https_server->Start());
+  // Make sure we can shutdown profile before getting response.
+  GURL auth_url(https_server->GetURL("/hung"));
+  auto keep_alive = std::make_unique<ScopedKeepAlive>(
+      KeepAliveOrigin::BROWSER, KeepAliveRestartOption::DISABLED);
+  scoped_refptr<IdentityLaunchWebAuthFlowFunction> function =
+      CreateLaunchWebAuthFlowFunction();
+  std::string args =
+      "[{\"interactive\": true, \"url\": \"" + auth_url.spec() + "\"}]";
+
+  AsyncFunctionRunner func_runner;
+  func_runner.RunFunctionAsync(function.get(), args, &profile2);
+
+  // Destroy profile while waiting for a response.
+  g_browser_process->profile_manager()
+      ->GetDeleteProfileHelper()
+      .MaybeScheduleProfileForDeletion(
+          profile2.GetPath(), base::DoNothing(),
+          ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+
+  // The ongoing navigation to auth_url will be skipped if the profile shutdown
+  // has already started, hence the error message below will reflect a shutdown
+  // context.
+  EXPECT_EQ(std::string(errors::kBrowserContextShutDown),
+            func_runner.WaitForError(function.get()));
+}
+
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
 // Regression test for http://b/290733700.
@@ -3919,15 +3995,13 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTestWithBrowserTab,
   function->SetLaunchWebAuthFlowDelegateForTesting(
       std::make_unique<TestDelegate>());
 
-  ui_test_utils::BrowserChangeObserver browser_opened(
-      nullptr, ui_test_utils::BrowserChangeObserver::ChangeType::kAdded);
+  ui_test_utils::BrowserCreatedObserver browser_opened;
 
   std::string args =
       "[{\"interactive\": true, \"url\": \"" + auth_url.spec() + "\"}]";
   RunFunctionAsync(function.get(), args);
 
   Browser* popup_browser = browser_opened.Wait();
-
   gfx::Rect bounds = popup_browser->window()->GetBounds();
   EXPECT_EQ(bounds.x(), TestDelegate::kTestBounds.x());
   EXPECT_EQ(bounds.y(), TestDelegate::kTestBounds.y());
@@ -3949,10 +4023,10 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAuthFlowFunctionTestWithBrowserTab,
   const std::string args =
       "[{\"interactive\": true, \"url\": \"" + auth_url.spec() + "\"}]";
 
-  browser()->profile()->GetPrefs()->SetDict(
+  profile()->GetPrefs()->SetDict(
       extensions::pref_names::kOAuthRedirectUrls,
-      base::Value::Dict().Set(function->extension()->id(),
-                              base::Value::List().Append(final_url.spec())));
+      base::DictValue().Set(function->extension()->id(),
+                            base::ListValue().Append(final_url.spec())));
   RunFunctionAndWaitForNavigation(function.get(), auth_url, args);
 
   SimulateCustomUrlRedirect(
@@ -4153,12 +4227,12 @@ class ClearAllCachedAuthTokensFunctionTest : public AsyncExtensionBrowserTest {
     auto function =
         base::MakeRefCounted<IdentityClearAllCachedAuthTokensFunction>();
     function->set_extension(extension_.get());
-    return utils::RunFunction(function.get(), "[]", browser()->profile(),
+    return utils::RunFunction(function.get(), "[]", profile(),
                               api_test_utils::FunctionMode::kNone);
   }
 
   IdentityAPI* id_api() {
-    return IdentityAPI::GetFactoryInstance()->Get(browser()->profile());
+    return IdentityAPI::GetFactoryInstance()->Get(profile());
   }
 
  private:
@@ -4186,6 +4260,7 @@ IN_PROC_BROWSER_TEST_F(ClearAllCachedAuthTokensFunctionTest,
   EXPECT_EQ(IdentityTokenCacheValue::CACHE_STATUS_NOTFOUND,
             id_api()->token_cache()->GetToken(token_key).status());
 }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 class OnSignInChangedEventTest : public IdentityTestWithSignin {
  protected:
@@ -4201,7 +4276,7 @@ class OnSignInChangedEventTest : public IdentityTestWithSignin {
   }
 
   IdentityAPI* id_api() {
-    return IdentityAPI::GetFactoryInstance()->Get(browser()->profile());
+    return IdentityAPI::GetFactoryInstance()->Get(profile());
   }
 
   // Adds an event that is expected to fire. Events are unordered, i.e., when an
@@ -4209,11 +4284,11 @@ class OnSignInChangedEventTest : public IdentityTestWithSignin {
   // been added. This is because the order of multiple events firing due to the
   // same underlying state change is undefined in the
   // chrome.identity.onSignInEventChanged() API.
-  void AddExpectedEvent(base::Value::List args) {
+  void AddExpectedEvent(base::ListValue args) {
     expected_events_.insert(
         std::make_unique<Event>(events::IDENTITY_ON_SIGN_IN_CHANGED,
                                 api::identity::OnSignInChanged::kEventName,
-                                std::move(args), browser()->profile()));
+                                std::move(args), profile()));
   }
 
   bool HasExpectedEvent() { return !expected_events_.empty(); }
@@ -4230,8 +4305,9 @@ class OnSignInChangedEventTest : public IdentityTestWithSignin {
       EXPECT_EQ(expected_event->event_name, event->event_name);
 
       const auto& expected_event_args = expected_event->event_args;
-      if (event_args != expected_event_args)
+      if (event_args != expected_event_args) {
         continue;
+      }
 
       expected_events_.erase(expected_event);
       found_event = true;
@@ -4273,8 +4349,9 @@ IN_PROC_BROWSER_TEST_F(OnSignInChangedEventTest, FireOnPrimaryAccountSignIn) {
 // account does not result in its refresh token being removed and hence does
 // not trigger an event to fire.
 IN_PROC_BROWSER_TEST_F(OnSignInChangedEventTest, FireOnPrimaryAccountSignOut) {
-  if (AccountConsistencyModeManager::IsDiceEnabledForProfile(profile()))
+  if (AccountConsistencyModeManager::IsDiceEnabledForProfile(profile())) {
     return;
+  }
 
   api::identity::AccountInfo account_info;
   account_info.id = "gaia_id_for_primary_example.com";

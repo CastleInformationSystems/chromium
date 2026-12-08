@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/views/find_bar_host.h"
+
 #include <stddef.h>
 
 #include <string>
@@ -21,13 +23,16 @@
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/find_bar/find_bar.h"
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
-#include "chrome/browser/ui/find_bar/find_bar_host_unittest_util.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/url_constants.h"
+#include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/find_result_waiter.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -40,6 +45,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "net/base/filename_util.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -85,8 +91,7 @@ const int kMoveIterations = 30;
 
 class FindInPageControllerTest : public InProcessBrowserTest {
  public:
-  FindInPageControllerTest() { DisableFindBarAnimationsDuringTesting(true); }
-
+  FindInPageControllerTest() = default;
  protected:
   void SetUpOnMainThread() override {
     views::test::WaitForAnimatingLayoutManager(
@@ -98,8 +103,10 @@ class FindInPageControllerTest : public InProcessBrowserTest {
   bool GetFindBarWindowInfoForBrowser(Browser* browser,
                                       gfx::Point* position,
                                       bool* fully_visible) {
-    const FindBarTesting* find_bar =
-        browser->GetFindBarController()->find_bar()->GetFindBarTesting();
+    const FindBarTesting* find_bar = browser->GetFeatures()
+                                         .GetFindBarController()
+                                         ->find_bar()
+                                         ->GetFindBarTesting();
     return find_bar->GetFindBarWindowInfo(position, fully_visible);
   }
 
@@ -108,7 +115,8 @@ class FindInPageControllerTest : public InProcessBrowserTest {
   }
 
   std::u16string_view GetFindBarTextForBrowser(Browser* browser) {
-    FindBar* find_bar = browser->GetFindBarController()->find_bar();
+    FindBar* find_bar =
+        browser->GetFeatures().GetFindBarController()->find_bar();
     return find_bar->GetFindText();
   }
 
@@ -117,7 +125,8 @@ class FindInPageControllerTest : public InProcessBrowserTest {
   }
 
   std::u16string_view GetFindBarMatchCountTextForBrowser(Browser* browser) {
-    return browser->GetFindBarController()
+    return browser->GetFeatures()
+        .GetFindBarController()
         ->find_bar()
         ->GetFindBarTesting()
         ->GetMatchCountText();
@@ -128,14 +137,18 @@ class FindInPageControllerTest : public InProcessBrowserTest {
   }
 
   int GetFindBarWidthForBrowser(Browser* browser) {
-    const FindBarTesting* find_bar =
-        browser->GetFindBarController()->find_bar()->GetFindBarTesting();
+    const FindBarTesting* find_bar = browser->GetFeatures()
+                                         .GetFindBarController()
+                                         ->find_bar()
+                                         ->GetFindBarTesting();
     return find_bar->GetContentsWidth();
   }
 
   size_t GetFindBarAudibleAlertsForBrowser(Browser* browser) {
-    const FindBarTesting* find_bar =
-        browser->GetFindBarController()->find_bar()->GetFindBarTesting();
+    const FindBarTesting* find_bar = browser->GetFeatures()
+                                         .GetFindBarController()
+                                         ->find_bar()
+                                         ->GetFindBarTesting();
     return find_bar->GetAudibleAlertCount();
   }
 
@@ -151,7 +164,7 @@ class FindInPageControllerTest : public InProcessBrowserTest {
   void EnsureFindBoxOpen() { EnsureFindBoxOpenForBrowser(browser()); }
 
   int FindNext(WebContents* web_contents, int* ordinal) {
-    browser()->GetFindBarController()->Show(true /*find_next*/);
+    browser()->GetFeatures().GetFindBarController()->Show(true /*find_next*/);
     ui_test_utils::FindResultWaiter observer(web_contents);
     observer.Wait();
     if (ordinal) {
@@ -166,8 +179,10 @@ class FindInPageControllerTest : public InProcessBrowserTest {
                    bool case_sensitive,
                    int* ordinal) {
     Browser* browser = chrome::FindBrowserWithTab(web_contents);
-    browser->GetFindBarController()->find_bar()->SetFindTextAndSelectedRange(
-        search_str, gfx::Range());
+    browser->GetFeatures()
+        .GetFindBarController()
+        ->find_bar()
+        ->SetFindTextAndSelectedRange(search_str, gfx::Range());
     return ui_test_utils::FindInPage(web_contents, search_str, forward,
                                      case_sensitive, ordinal, nullptr);
   }
@@ -209,10 +224,14 @@ class FindInPageControllerTest : public InProcessBrowserTest {
   }
 
   GURL GetURL(const std::string& filename) {
-    return ui_test_utils::GetTestUrl(
+    return chrome_test_utils::GetTestUrl(
         base::FilePath().AppendASCII("find_in_page"),
         base::FilePath().AppendASCII(filename));
   }
+
+ private:
+  base::AutoReset<bool> enable_animation_for_test_ =
+      FindBarHost::SetEnableAnimationsForTesting(false);
 };
 
 // This test loads a page with frames and starts FindInPage requests.
@@ -399,11 +418,11 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_EQ(0,
             FindInPageASCII(web_contents, "zzz", kFwd, kIgnoreCase, nullptr));
   EXPECT_EQ(1u, GetFindBarAudibleAlertsForBrowser(browser()));
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Now show the findbar (prepopulated) and ensure there's no alert.
-  browser()->GetFindBarController()->Show(false /*find_next*/);
+  browser()->GetFeatures().GetFindBarController()->Show(false /*find_next*/);
   EXPECT_EQ(u"zzz", GetFindBarText());
   ui_test_utils::FindResultWaiter observer1(web_contents);
   observer1.Wait();
@@ -411,7 +430,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_EQ(1u, GetFindBarAudibleAlertsForBrowser(browser()));
 
   // Now do a find-next and ensure there *is* an alert
-  browser()->GetFindBarController()->Show(true /*find_next*/);
+  browser()->GetFeatures().GetFindBarController()->Show(true /*find_next*/);
   EXPECT_EQ(u"zzz", GetFindBarText());
   ui_test_utils::FindResultWaiter observer2(web_contents);
   observer2.Wait();
@@ -461,11 +480,11 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, StaleCountAfterNoResults) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetURL("simple.html")));
   EXPECT_EQ(0,
             FindInPageASCII(web_contents, "link", kFwd, kIgnoreCase, nullptr));
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetURL("link.html")));
-  browser()->GetFindBarController()->Show();
+  browser()->GetFeatures().GetFindBarController()->Show();
   ui_test_utils::FindResultWaiter observer(web_contents);
   observer.Wait();
   EXPECT_EQ(1, observer.number_of_matches());
@@ -505,7 +524,10 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, SpanSearchable) {
 // TODO(crbug.com/40129326): Test is flaky on Mac debug builds.
 #if BUILDFLAG(IS_MAC) && !defined(NDEBUG)
 #define MAYBE_LargePage DISABLED_LargePage
-#elif BUILDFLAG(IS_LINUX) && (!defined(NDEBUG) || defined(ADDRESS_SANITIZER))
+#elif (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)) && \
+    (!defined(NDEBUG) || defined(ADDRESS_SANITIZER))
+// TODO(crbug.com/404825193): Test is flaky on Linux ChromiumOS debug and ASAN
+// builds.
 // TODO(crbug.com/40751034): Test is flaky on Linux debug builds.
 // TODO(crbug.com/40760850): Test is flaky on Linux ASAN builds.
 #define MAYBE_LargePage DISABLED_LargePage
@@ -526,7 +548,8 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_LargePage) {
 // TODO(crbug.com/40700976): Test is flaky on Mac debug builds and Linux asan.
 #if (BUILDFLAG(IS_MAC) && !defined(NDEBUG)) || defined(ADDRESS_SANITIZER)
 #define MAYBE_FindLongString DISABLED_FindLongString
-#elif BUILDFLAG(IS_LINUX) && !defined(NDEBUG)
+#elif (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)) && !defined(NDEBUG)
+// TODO(crbug.com/404825193): Test is flaky on Linux ChromiumOS debug builds.
 // TODO(crbug.com/40751034): Test is flaky on Linux debug builds.
 #define MAYBE_FindLongString DISABLED_FindLongString
 #else
@@ -538,7 +561,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_FindLongString) {
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetURL("largepage.html")));
 
-  base::FilePath path = ui_test_utils::GetTestFilePath(
+  base::FilePath path = chrome_test_utils::GetTestFilePath(
       base::FilePath().AppendASCII("find_in_page"),
       base::FilePath().AppendASCII("LongFind.txt"));
   std::string query;
@@ -598,7 +621,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindWholeFileContent) {
   WebContents* web_contents =
       browser()->tab_strip_model()->GetActiveWebContents();
 
-  base::FilePath path = ui_test_utils::GetTestFilePath(
+  base::FilePath path = chrome_test_utils::GetTestFilePath(
       base::FilePath().AppendASCII("find_in_page"),
       base::FilePath().AppendASCII("find_test.txt"));
   ASSERT_TRUE(
@@ -812,6 +835,143 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NavigateClearsOrdinal) {
 
   EXPECT_EQ(u"e", GetFindBarText());
   EXPECT_TRUE(GetMatchCountText().empty());
+}
+
+// This test verifies that an open find bar closes on navigation, if it was
+// visible prior to the navigation starting. This is the expected behavior when
+// navigating away from a page the user is done searching on.
+IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
+                       FindBarClosesWhenVisibleAtNavigationStart) {
+  // First we navigate to our test content.
+  GURL url = GetURL(kSimple);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  // Open the Find box and perform a search.
+  EnsureFindBoxOpen();
+  WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(web_contents);
+  int ordinal = 0;
+  EXPECT_EQ(8, FindInPageASCII(web_contents, "e", kFwd, kIgnoreCase, &ordinal));
+
+  // The find bar should be visible at this point.
+  gfx::Point position;
+  bool fully_visible = false;
+  EXPECT_TRUE(GetFindBarWindowInfo(&position, &fully_visible));
+  EXPECT_TRUE(fully_visible);
+
+  // Navigate to a different page while the find bar is visible.
+  // The find bar should be closed because the user was searching the old page.
+  url = GetURL(kLinkPage);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  // Verify that the find bar is now hidden.
+  EXPECT_TRUE(GetFindBarWindowInfo(&position, &fully_visible));
+  EXPECT_FALSE(fully_visible);
+}
+
+// This tests that the find bar does not close if it was opened after the
+// current navigation starts. See crbug.com/469819146: user types URL + Enter,
+// then immediately presses Ctrl+F - the find bar should remain open because the
+// user likely intends to search the new page.
+IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
+                       FindBarStaysOpenWhenOpenedAfterCurrentNavigation) {
+  // First we navigate to our test content.
+  GURL url = GetURL(kSimple);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(web_contents);
+
+  // Ensure FindBarController exists and is observing the WebContents before
+  // we start the navigation. If we create the controller after
+  // navigation starts, it will miss the DidStartNavigation callback.
+  browser()->GetFeatures().GetFindBarController();
+
+  // Start a navigation but don't wait for it to complete.
+  url = GetURL(kLinkPage);
+  content::TestNavigationObserver observer(web_contents, 1);
+  ASSERT_TRUE(content::BeginNavigateToURLFromRenderer(web_contents, url));
+
+  // Now open the find bar after the current navigation.
+  // At this point, the find bar was not visible when navigation started.
+  EnsureFindBoxOpen();
+
+  // The find bar should be visible.
+  gfx::Point position;
+  bool fully_visible = false;
+  EXPECT_TRUE(GetFindBarWindowInfo(&position, &fully_visible));
+  EXPECT_TRUE(fully_visible);
+
+  // Wait for the navigation to complete.
+  observer.Wait();
+
+  // The find bar should still be visible because it was opened after
+  // navigation started - user intends to search the new page.
+  EXPECT_TRUE(GetFindBarWindowInfo(&position, &fully_visible));
+  EXPECT_TRUE(fully_visible);
+}
+
+// This tests that when the find bar stays open after navigation commits,
+// any active search is stopped to prevent auto-scrolling to matches.
+// The user must press Enter to initiate a new search on the new page.
+// This prevents leaking what the user was searching for on the previous
+// origin by automatically scrolling after navigation.
+IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
+                       FindBarResetsSearchStateOnNavigationCommit) {
+  // First navigate to a page with searchable content.
+  GURL url = GetURL(kSimple);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(web_contents);
+
+  // Ensure FindBarController exists and is observing the WebContents before
+  // we start the navigation.
+  browser()->GetFeatures().GetFindBarController();
+
+  // Start a navigation but don't wait for it to complete.
+  url = GetURL(kLinkPage);
+  content::TestNavigationObserver observer(web_contents, 1);
+  ASSERT_TRUE(content::BeginNavigateToURLFromRenderer(web_contents, url));
+
+  // Open the find bar after the navigation and search for text.
+  EnsureFindBoxOpen();
+  int ordinal = 0;
+  // This search happens on the old page (kSimple) which contains "test".
+  FindInPageASCII(web_contents, "test", kFwd, kIgnoreCase, &ordinal);
+  EXPECT_GT(ordinal, 0);
+
+  // Wait for the navigation to complete.
+  observer.Wait();
+
+  // The find bar should still be visible.
+  gfx::Point position;
+  bool fully_visible = false;
+  EXPECT_TRUE(GetFindBarWindowInfo(&position, &fully_visible));
+  EXPECT_TRUE(fully_visible);
+
+  // The search text should still be in the find bar (for user convenience).
+  EXPECT_EQ(u"test", GetFindBarText());
+
+  // But the match count should be cleared - search state was reset.
+  // This ensures we don't auto-scroll to matches on the new page.
+  EXPECT_TRUE(GetMatchCountText().empty());
+
+  // The find session should not be active - user must press Enter to search.
+  // This is the key check that ensures the first search has not occurred
+  // and that performing the first search requires action from the user.
+  find_in_page::FindTabHelper* find_tab_helper =
+      find_in_page::FindTabHelper::FromWebContents(web_contents);
+  ASSERT_TRUE(find_tab_helper);
+
+  // Verify that the search was stopped (find_text cleared internally).
+  EXPECT_TRUE(find_tab_helper->find_text().empty());
+
+  // Verify that no find session is active.
+  EXPECT_FALSE(find_tab_helper->is_find_session_active());
 }
 
 // Load a page with no selectable text and make sure we don't crash.
@@ -1032,14 +1192,8 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_FALSE(fully_visible);
 }
 
-// TODO(crbug.com/353259716): Test is flaky on Mac.
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_FindMovesWhenObscuring DISABLED_FindMovesWhenObscuring
-#else
-#define MAYBE_FindMovesWhenObscuring FindMovesWhenObscuring
-#endif
 // Make sure Find box moves out of the way if it is obscuring the active match.
-IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_FindMovesWhenObscuring) {
+IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindMovesWhenObscuring) {
   GURL url = GetURL(kMoveIfOver);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
@@ -1053,19 +1207,12 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_FindMovesWhenObscuring) {
   bool fully_visible = false;
   int ordinal = 0;
 
-  WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-
-  // Make a query so the Lens entrypoint disappears. If not, the start position,
-  // will be off since the Lens entrypoint will disappear on the first query,
-  // and the start_position vs position will be comparing the position of the
-  // find bar with vs without the Lens entrypoint.
   // Make sure it is open.
-  FindInPageASCII(web_contents, "a", kFwd, kIgnoreCase, &ordinal);
-
-  // Make sure it is open and store starting position.
   EXPECT_TRUE(GetFindBarWindowInfo(&start_position, &fully_visible));
   EXPECT_TRUE(fully_visible);
+
+  WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
 
   int moved_x_coord = FindInPageTillBoxMoves(web_contents, start_position.x(),
                                              "Chromium", kMoveIterations);
@@ -1177,7 +1324,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, RestartSearchFromF3) {
   EXPECT_EQ(1, ordinal);
 
   // End the Find session, thereby making the next F3 start afresh.
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Simulate F3 while Find box is closed. Should have 1 match.
@@ -1221,11 +1368,12 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_PreferPreviousSearch) {
 
   // Switch back to first tab.
   browser()->tab_strip_model()->ActivateTabAt(0);
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
   // Simulate F3.
   FindNext(web_contents_1, &ordinal);
-  FindBar* find_bar = browser()->GetFindBarController()->find_bar();
+  FindBar* find_bar =
+      browser()->GetFeatures().GetFindBarController()->find_bar();
   if (find_bar->HasGlobalFindPasteboard()) {
     EXPECT_EQ(find_in_page::FindTabHelper::FromWebContents(web_contents_1)
                   ->find_text(),
@@ -1258,7 +1406,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulateSameTab) {
   EXPECT_EQ(u"1/1", GetMatchCountText());
 
   // Close the Find box.
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Open the Find box again.
@@ -1306,7 +1454,8 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulateInNewTab) {
 // when we come back to tabA we should still see A (because that was the last
 // search in that tab).
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
-  FindBar* find_bar = browser()->GetFindBarController()->find_bar();
+  FindBar* find_bar =
+      browser()->GetFeatures().GetFindBarController()->find_bar();
   if (find_bar->HasGlobalFindPasteboard()) {
     return;
   }
@@ -1328,7 +1477,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
   EXPECT_EQ(u"page", GetFindBarText());
 
   // Close the Find box.
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Now create a second tab and load the same page.
@@ -1353,7 +1502,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
   EXPECT_EQ(u"page", GetFindBarText());
 
   // Close the Find box.
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Re-open the Find box.
@@ -1370,7 +1519,8 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
 // This tests that search terms entered into an incognito find bar are not used
 // as prepopulate terms for non-incognito windows.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoIncognitoPrepopulate) {
-  FindBar* find_bar = browser()->GetFindBarController()->find_bar();
+  FindBar* find_bar =
+      browser()->GetFeatures().GetFindBarController()->find_bar();
   if (find_bar->HasGlobalFindPasteboard()) {
     return;
   }
@@ -1391,7 +1541,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoIncognitoPrepopulate) {
   EXPECT_EQ(u"page", GetFindBarTextForBrowser(browser()));
 
   // Close the Find box.
-  browser()->GetFindBarController()->EndFindSession(
+  browser()->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Open a new incognito window and navigate to the same page.
@@ -1417,7 +1567,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoIncognitoPrepopulate) {
   EXPECT_EQ(u"text", GetFindBarTextForBrowser(incognito_browser));
 
   // Close the Find box.
-  incognito_browser->GetFindBarController()->EndFindSession(
+  incognito_browser->GetFeatures().GetFindBarController()->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Now open a new tab in the original (non-incognito) browser.
@@ -1526,7 +1676,8 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
 #endif
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
                        MAYBE_GlobalPasteBoardClearMatches) {
-  FindBar* find_bar = browser()->GetFindBarController()->find_bar();
+  FindBar* find_bar =
+      browser()->GetFeatures().GetFindBarController()->find_bar();
   if (!find_bar->HasGlobalFindPasteboard()) {
     return;
   }

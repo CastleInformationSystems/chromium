@@ -6,6 +6,7 @@
 #include <optional>
 #include <vector>
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notreached.h"
 #include "base/test/task_environment.h"
@@ -42,8 +43,8 @@ class MockVideoFrameBuffer : public webrtc::VideoFrameBuffer {
   int width() const override { return width_; }
   int height() const override { return height_; }
 
-  rtc::scoped_refptr<webrtc::I420BufferInterface> ToI420() override {
-    rtc::scoped_refptr<webrtc::I420Buffer> buffer =
+  webrtc::scoped_refptr<webrtc::I420BufferInterface> ToI420() override {
+    webrtc::scoped_refptr<webrtc::I420Buffer> buffer =
         webrtc::I420Buffer::Create(width_, height_);
     webrtc::I420Buffer::SetBlack(buffer.get());
     return buffer;
@@ -57,7 +58,7 @@ class MockVideoFrameBuffer : public webrtc::VideoFrameBuffer {
 webrtc::VideoFrame CreateMockFrame(int width, int height, uint32_t timestamp) {
   return webrtc::VideoFrame::Builder()
       .set_video_frame_buffer(
-          rtc::make_ref_counted<MockVideoFrameBuffer>(width, height))
+          webrtc::make_ref_counted<MockVideoFrameBuffer>(width, height))
       .set_rtp_timestamp(timestamp)
       .build();
 }
@@ -172,9 +173,10 @@ class StatsCollectingDecoderTest : public ::testing::Test {
       encoded_frame.SetRtpTimestamp(
           90000 * frame_counter /
           frame_rate);  // RTP timestamp using 90 kHz clock.
-      encoded_frame._frameType = frame_counter % key_frame_interval == 0
-                                     ? webrtc::VideoFrameType::kVideoFrameKey
-                                     : webrtc::VideoFrameType::kVideoFrameDelta;
+      encoded_frame.set_frame_type(
+          frame_counter % key_frame_interval == 0
+              ? webrtc::VideoFrameType::kVideoFrameKey
+              : webrtc::VideoFrameType::kVideoFrameDelta);
       ++frame_counter;
       base::TimeDelta delta = base::Milliseconds(1000 / frame_rate);
       task_environment_.AdvanceClock(delta);

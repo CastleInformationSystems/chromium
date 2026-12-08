@@ -26,7 +26,7 @@ namespace android {
 class ThinWebView : public content::WebContentsObserver {
  public:
   ThinWebView(JNIEnv* env,
-              jobject obj,
+              const base::android::JavaRef<jobject>& obj,
               CompositorView* compositor_view,
               ui::WindowAndroid* window_android);
 
@@ -35,18 +35,24 @@ class ThinWebView : public content::WebContentsObserver {
 
   ~ThinWebView() override;
 
-  void Destroy(JNIEnv* env, const base::android::JavaParamRef<jobject>& object);
+  void Destroy(JNIEnv* env);
+
+  void SetInsets(JNIEnv* env,
+                 int32_t top,
+                 int32_t left,
+                 int32_t bottom,
+                 int32_t right);
 
   void SetWebContents(
       JNIEnv* env,
-      const base::android::JavaParamRef<jobject>& object,
-      const base::android::JavaParamRef<jobject>& jweb_contents,
-      const base::android::JavaParamRef<jobject>& jweb_contents_delegate);
+      const base::android::JavaRef<jobject>& jweb_contents,
+      const base::android::JavaRef<jobject>& jweb_contents_delegate);
 
-  void SizeChanged(JNIEnv* env,
-                   const base::android::JavaParamRef<jobject>& object,
-                   jint width,
-                   jint height);
+  void SetContextMenuPopulatorFactory(
+      JNIEnv* env,
+      const base::android::JavaRef<jobject>& jpopulator_factory);
+
+  void SizeChanged(JNIEnv* env, int32_t width, int32_t height);
 
  private:
   // content::WebContentsObserver overrides:
@@ -64,6 +70,7 @@ class ThinWebView : public content::WebContentsObserver {
   std::unique_ptr<web_contents_delegate_android::WebContentsDelegateAndroid>
       web_contents_delegate_;
   gfx::Size view_size_;
+  gfx::Insets insets_;
 };
 
 }  // namespace android

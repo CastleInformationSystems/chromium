@@ -18,8 +18,6 @@ static_library("file_manager") {
     "event_router_factory.cc",
     "event_router_factory.h",
     "file_manager_private_api_functions.h",
-    "file_stream_md5_digester.cc",
-    "file_stream_md5_digester.h",
     "file_system_provider_metrics_util.cc",
     "file_system_provider_metrics_util.h",
     "fmpi_get_volume_root_function.cc",
@@ -40,8 +38,6 @@ static_library("file_manager") {
     "private_api_guest_os.h",
     "private_api_holding_space.cc",
     "private_api_holding_space.h",
-    "private_api_materialized_views.cc",
-    "private_api_materialized_views.h",
     "private_api_media_parser.cc",
     "private_api_media_parser.h",
     "private_api_media_parser_util.cc",
@@ -70,6 +66,8 @@ static_library("file_manager") {
 
   public_deps = [
     "//chrome/browser:browser_public_dependencies",
+    "//chrome/browser/notifications",
+    "//chrome/browser/sharesheet",
     "//third_party/ced",
   ]
 
@@ -80,11 +78,13 @@ static_library("file_manager") {
     "//base",
     "//chrome/app/vector_icons",
     "//chrome/browser:browser_process",
+    "//chrome/browser/app_mode",
     "//chrome/browser/ash/app_list/search",
     "//chrome/browser/ash/app_list/search/local_image_search",
     "//chrome/browser/ash/arc",
     "//chrome/browser/ash/arc:arc_util",
     "//chrome/browser/ash/arc/fileapi",
+    "//chrome/browser/ash/browser_delegate",
     "//chrome/browser/ash/crostini",
     "//chrome/browser/ash/drive",
     "//chrome/browser/ash/exo",
@@ -107,10 +107,13 @@ static_library("file_manager") {
     "//chrome/browser/chromeos/upload_office_to_cloud",
     "//chrome/browser/devtools",
     "//chrome/browser/feedback",
+    "//chrome/browser/notifications:system_notification_helper",
     "//chrome/browser/pdf",
     "//chrome/browser/pdf:pdf_pref_names",
     "//chrome/browser/pdf:pdf_service",
+    "//chrome/browser/profiles",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/signin",
     "//chrome/browser/ui/ash/login",
     "//chrome/browser/ui/ash/multi_user",
     "//chrome/browser/ui/webui/ash/manage_mirrorsync",
@@ -129,6 +132,7 @@ static_library("file_manager") {
     "//chromeos/ash/experiences/arc",
     "//chromeos/ash/experiences/arc/intent_helper",
     "//chromeos/ash/experiences/arc/mojom",
+    "//chromeos/ash/experiences/settings_ui",
     "//chromeos/components/disks:prefs",
     "//chromeos/components/sharesheet:constants",
     "//chromeos/dbus/dlp",
@@ -205,6 +209,10 @@ source_set("unit_tests") {
     "//ui/chromeos/strings",
     "//ui/display:test_support",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 source_set("browser_tests") {
@@ -230,6 +238,7 @@ source_set("browser_tests") {
     "//chrome/browser/ash/policy/dlp/test:test_support",
     "//chrome/browser/chromeos/policy/dlp",
     "//chrome/browser/chromeos/policy/dlp/test:test_support",
+    "//chrome/browser/signin",
     "//chrome/browser/ui",
     "//chrome/common",
     "//chrome/common:constants",
@@ -254,7 +263,6 @@ fuzzer_test("create_fnmatch_query_fuzzer") {
     ":file_manager",
     "//base",
     "//chrome/browser",
-    "//components/exo/wayland:test_controller",
     "//components/exo/wayland:ui_controls_protocol",
   ]
 }
@@ -266,7 +274,6 @@ fuzzer_test("search_by_pattern_fuzzer") {
     "//base",
     "//chrome/browser",
     "//chrome/browser/ash/fileapi",
-    "//components/exo/wayland:test_controller",
     "//components/exo/wayland:ui_controls_protocol",
   ]
 }

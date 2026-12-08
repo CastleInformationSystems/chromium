@@ -38,6 +38,7 @@
 #include "third_party/blink/renderer/core/editing/visible_position.h"
 #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/character.h"
 #include "third_party/blink/renderer/platform/text/text_boundaries.h"
 #include "third_party/blink/renderer/platform/text/text_break_iterator.h"
@@ -48,7 +49,7 @@ namespace {
 
 // Helpers used during word movement
 static bool IsLineBreak(UChar ch) {
-  return ch == kNewlineCharacter || ch == kCarriageReturnCharacter;
+  return ch == uchar::kLineFeed || ch == uchar::kCarriageReturn;
 }
 
 PositionInFlatTree EndOfWordPositionInternal(const PositionInFlatTree& position,
@@ -125,18 +126,50 @@ PositionInFlatTree NextWordPositionInternal(
       if (offset == text.length() || text.length() == 0)
         return Position();
       TextBreakIterator* it = WordBreakIterator(text.Span16());
+      int punct_runner = -1;
+      bool found_space_before_punct = false;
       for (int runner = it->following(offset); runner != kTextBreakDone;
            runner = it->following(runner)) {
+        const bool has_pending_punctuation =
+            platform_word_behavior_ == PlatformWordBehavior::kWordSkipSpaces &&
+            punct_runner >= 0 && found_space_before_punct;
+
         // Move after line break
-        if (IsLineBreak(text[runner]))
+        if (IsLineBreak(text[runner])) {
+          // Windows: Return accumulated punctuation boundary if it was
+          // preceded by whitespace, even if immediately followed by a line
+          // break.
+          if (RuntimeEnabledFeatures::WordSkipSpacesPunctuationFixEnabled() &&
+              has_pending_punctuation) {
+            return SkipWhitespaceIfNeeded(text, punct_runner);
+          }
           return SkipWhitespaceIfNeeded(text, runner);
+        }
         // Accumulate punctuation/surrogate pair runs.
         if (static_cast<unsigned>(runner) < text.length() &&
-            (WTF::unicode::IsPunct(text[runner]) ||
-             U16_IS_SURROGATE(text[runner]))) {
-          if (WTF::unicode::IsAlphanumeric(text[runner - 1]))
+            IsWordBoundary(text[runner])) {
+          if (unicode::IsAlphanumeric(text[runner - 1])) {
             return SkipWhitespaceIfNeeded(text, runner);
+          }
+          // Track punctuation that follows whitespace for Windows word boundary
+          // behavior. This enables stopping at punctuation after whitespace
+          // (e.g., "word ..." stops at "...") while preserving normal behavior
+          // for punctuation without whitespace (e.g., "word.more")
+          if (platform_word_behavior_ ==
+                  PlatformWordBehavior::kWordSkipSpaces &&
+              punct_runner == -1 && runner > 0 &&
+              IsWhitespace(text[runner - 1])) {
+            punct_runner = runner;
+            found_space_before_punct = true;
+          }
           continue;
+        }
+        // Windows-specific: Return accumulated punctuation boundary if it was
+        // preceded by whitespace. This fixes asymmetric word navigation where
+        // forward/backward movement would stop at different positions for
+        // patterns like "word ..." or "word !!!"
+        if (has_pending_punctuation) {
+          return SkipWhitespaceIfNeeded(text, punct_runner);
         }
         // We stop searching in the following conditions:
         // 1. When the character preceding the break is
@@ -154,8 +187,9 @@ PositionInFlatTree NextWordPositionInternal(
                  IsWhitespace(text[runner - 1]) && IsWordBreak(text[runner]))
           return SkipWhitespaceIfNeeded(text, runner);
       }
-      if (text[text.length() - 1] != kNewlineCharacter)
+      if (text[text.length() - 1] != uchar::kLineFeed) {
         return Position::After(text.length() - 1);
+      }
       return Position();
     }
 
@@ -167,10 +201,11 @@ PositionInFlatTree NextWordPositionInternal(
         for (unsigned runner = static_cast<unsigned>(offset);
              runner < text.length(); ++runner) {
           if (!(IsWhitespace(text[runner]) ||
-                WTF::unicode::Direction(text[runner]) ==
-                    WTF::unicode::kWhiteSpaceNeutral) ||
-              IsLineBreak(text[runner]))
+                unicode::Direction(text[runner]) ==
+                    unicode::kWhiteSpaceNeutral) ||
+              IsLineBreak(text[runner])) {
             return Position::Before(runner);
+          }
         }
       }
       return Position::Before(offset);
@@ -213,10 +248,10 @@ PositionInFlatTree PreviousWordPositionInternal(
            runner = it->preceding(runner)) {
         // Accumulate punctuation/surrogate pair runs.
         if (static_cast<unsigned>(runner) < text.length() &&
-            (WTF::unicode::IsPunct(text[runner]) ||
-             U16_IS_SURROGATE(text[runner]))) {
-          if (WTF::unicode::IsAlphanumeric(text[runner - 1]))
+            IsWordBoundary(text[runner])) {
+          if (unicode::IsAlphanumeric(text[runner - 1])) {
             return Position::Before(runner);
+          }
           punct_runner = runner;
           continue;
         }
@@ -375,7 +410,12 @@ Position MiddleOfWordPosition(const Position& word_start,
 }
 
 bool IsWordBreak(UChar ch) {
-  return (WTF::unicode::IsPrintableChar(ch) && !IsWhitespace(ch)) ||
-         U16_IS_SURROGATE(ch) || IsLineBreak(ch) || ch == kLowLineCharacter;
+  return (unicode::IsPrintableChar(ch) && !IsWhitespace(ch)) ||
+         U16_IS_SURROGATE(ch) || IsLineBreak(ch) || ch == uchar::kLowLine;
 }
+
+bool IsWordBoundary(UChar ch) {
+  return unicode::IsPunct(ch) || unicode::IsSymbol(ch) || U16_IS_SURROGATE(ch);
+}
+
 }  // namespace blink

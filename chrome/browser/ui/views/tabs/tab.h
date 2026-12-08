@@ -11,12 +11,16 @@
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "chrome/browser/ui/tabs/tab_data.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
-#include "chrome/browser/ui/tabs/tab_renderer_data.h"
+#include "chrome/browser/ui/views/tabs/hover_card_anchor_target.h"
+#include "chrome/browser/ui/views/tabs/tab/alert_indicator_button.h"
 #include "chrome/browser/ui/views/tabs/tab_slot_view.h"
 #include "chrome/browser/ui/views/tabs/tab_style_views.h"
+#include "chrome/common/buildflags.h"
 #include "components/performance_manager/public/freezing/freezing.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "components/tabs/public/tab_interface.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/gfx/animation/animation_delegate.h"
 #include "ui/gfx/animation/linear_animation.h"
@@ -28,7 +32,6 @@
 #include "ui/views/masked_targeter_delegate.h"
 #include "ui/views/view_observer.h"
 
-class AlertIndicatorButton;
 class TabCloseButton;
 class TabSlotController;
 class TabIcon;
@@ -43,6 +46,14 @@ class Label;
 class View;
 }  // namespace views
 
+namespace tabs {
+enum class TabAlert;
+}
+
+namespace glic {
+class TabUnderlineView;
+}  // namespace glic
+
 ///////////////////////////////////////////////////////////////////////////////
 //
 //  A View that renders a Tab in a TabStrip.
@@ -51,7 +62,9 @@ class View;
 class Tab : public gfx::AnimationDelegate,
             public views::MaskedTargeterDelegate,
             public views::ViewObserver,
-            public TabSlotView {
+            public TabSlotView,
+            public HoverCardAnchorTarget,
+            public AlertIndicatorButton::Delegate {
   METADATA_HEADER(Tab, TabSlotView)
 
  public:
@@ -65,7 +78,7 @@ class Tab : public gfx::AnimationDelegate,
   // tests to prevent them from interfering with unrelated tests.
   static void SetShowHoverCardOnMouseHoverForTesting(bool value);
 
-  explicit Tab(TabSlotController* controller);
+  explicit Tab(tabs::TabHandle handle, TabSlotController* controller);
   Tab(const Tab&) = delete;
   Tab& operator=(const Tab&) = delete;
   ~Tab() override;
@@ -101,6 +114,7 @@ class Tab : public gfx::AnimationDelegate,
   TabSlotView::ViewType GetTabSlotViewType() const override;
   TabSizeInfo GetTabSizeInfo() const override;
   void SetGroup(std::optional<tab_groups::TabGroupId> group) override;
+  void SetSplit(std::optional<split_tabs::SplitTabId> split) override;
   void UpdateAccessibleName();
 
   void OnAXNameChanged(ax::mojom::StringAttribute attribute,
@@ -115,18 +129,21 @@ class Tab : public gfx::AnimationDelegate,
   // Returns the color for the tab's group, if any.
   std::optional<SkColor> GetGroupColor() const;
 
-  // Returns the color used for the alert indicator icon.
-  ui::ColorId GetAlertIndicatorColor(TabAlertState state) const;
-
-  // Returns true if this tab is the active tab.
-  bool IsActive() const;
+  // HoverCardAnchorTarget:
+  bool IsActive() const override;
+  bool IsValid() const override;
+  const tabs::TabData& data() const override;
+  views::BubbleBorder::Arrow GetAnchorPosition() const override;
 
   // Notifies the AlertIndicatorButton that the active state of this tab has
   // changed.
   void ActiveStateChanged();
 
-  // Called when the alert indicator has changed states.
-  void AlertStateChanged();
+  // AlertIndicatorButton::Delegate
+  bool ShouldEnableMuteToggle(int required_width) override;
+  void ToggleTabAudioMute() override;
+  bool IsApparentlyActive() const override;
+  void AlertStateChanged() override;
 
   // Called when the selected state changes.
   void SelectedStateChanged();
@@ -142,27 +159,21 @@ class Tab : public gfx::AnimationDelegate,
 
   // Sets the data this tabs displays. Should only be called after Tab is added
   // to widget hierarchy.
-  void SetData(TabRendererData data);
-  const TabRendererData& data() const { return data_; }
+  void SetData(tabs::TabData data);
 
   // Redraws the loading animation if one is visible. Otherwise, no-op. The
-  // |elapsed_time| parameter is shared between tabs and used to keep the
+  // `elapsed_time` parameter is shared between tabs and used to keep the
   // throbbers in sync.
   void StepLoadingAnimation(const base::TimeDelta& elapsed_time);
-
-  // Sets the visibility of the indicator shown when the tab needs to indicate
-  // to the user that it needs their attention.
-  void SetTabNeedsAttention(bool attention);
 
   void CreateFreezingVote(content::WebContents* contents);
   void ReleaseFreezingVote();
   bool HasFreezingVote() const { return freezing_vote_.has_value(); }
 
-  // Returns the width of the largest part of the tab that is available for the
-  // user to click to select/activate the tab.
-  int GetWidthOfLargestSelectableRegion() const;
-
   bool mouse_hovered() const { return mouse_hovered_; }
+
+  void ShowHover(TabStyle::ShowHoverStyle style);
+  void HideHover(TabStyle::HideHoverStyle style);
 
   // Returns the TabStyle associated with this tab.
   TabStyleViews* tab_style_views() { return tab_style_views_.get(); }
@@ -171,20 +182,20 @@ class Tab : public gfx::AnimationDelegate,
   }
   const TabStyle* tab_style() const { return tab_style_views_->tab_style(); }
 
-  // Returns the text to show in a tab's tooltip: The contents |title|, followed
-  // by a break, followed by a localized string describing the |alert_state|.
+  // Returns the text to show in a tab's tooltip: The contents `title`, followed
+  // by a break, followed by a localized string describing the `alert_state`.
   // Exposed publicly for tests.
   static std::u16string GetTooltipText(
       const std::u16string& title,
-      std::optional<TabAlertState> alert_state);
-
-  // Returns an alert state to be shown among given alert states.
-  static std::optional<TabAlertState> GetAlertStateToShow(
-      const std::vector<TabAlertState>& alert_states);
+      std::optional<tabs::TabAlert> alert_state);
 
   bool showing_close_button_for_testing() const {
     return showing_close_button_;
   }
+
+  bool showing_icon() const { return showing_icon_; }
+  bool showing_alert_indicator() const { return showing_alert_indicator_; }
+  bool showing_close_button() const { return showing_close_button_; }
 
   raw_ptr<TabCloseButton> close_button() { return close_button_; }
 
@@ -194,11 +205,15 @@ class Tab : public gfx::AnimationDelegate,
     return alert_indicator_button_;
   }
 
-  void SetShouldShowDiscardIndicator(bool enabled);
+  void UpdateInsets();
+
+  glic::TabUnderlineView* glic_underline() const {
+    return glic_tab_underline_view_;
+  }
 
  private:
   class TabCloseButtonObserver;
-  friend class AlertIndicatorButtonTest;
+  friend class TabContentsTest;
   friend class TabTest;
   friend class TabStripTestBase;
 #if BUILDFLAG(IS_CHROMEOS)
@@ -208,10 +223,9 @@ class Tab : public gfx::AnimationDelegate,
   FRIEND_TEST_ALL_PREFIXES(TabTest, TitleTextHasSufficientContrast);
   FRIEND_TEST_ALL_PREFIXES(TabHoverCardInteractiveUiTest,
                            HoverCardVisibleOnTabCloseButtonFocusAfterTabFocus);
-  FRIEND_TEST_ALL_PREFIXES(AlertIndicatorButtonTest, AccessibleNameChanged);
-
-  bool ShouldUpdateAccessibleName(TabRendererData& old_data,
-                                  TabRendererData& new_data);
+  FRIEND_TEST_ALL_PREFIXES(TabContentsTest, AccessibleNameChanged);
+  FRIEND_TEST_ALL_PREFIXES(TabContentsTest,
+                           AccessibleNameChangesWithCollaborationMessages);
 
   // Invoked from Layout to adjust the position of the favicon or alert
   // indicator for pinned tabs. The visual_width parameter is how wide the
@@ -226,9 +240,13 @@ class Tab : public gfx::AnimationDelegate,
   // pinned tab.
   bool ShouldRenderAsNormalTab() const;
 
-  // Updates the blocked attention state of the |icon_|. This only updates
-  // state; it is the responsibility of the caller to request a paint.
-  void UpdateTabIconNeedsAttentionBlocked();
+  // Updates the attention state of the `icon_`. This only updates state; it is
+  // the responsibility of the caller to request a paint.
+  void UpdateTabIconAttention();
+
+  // Returns the width of the largest part of the tab that is available for the
+  // user to click to select/activate the tab.
+  int GetWidthOfLargestSelectableRegion() const;
 
   // Selects, generates, and applies colors for various foreground elements to
   // ensure proper contrast. Elements affected include title text, close button
@@ -242,15 +260,20 @@ class Tab : public gfx::AnimationDelegate,
 
   void CloseButtonPressed(const ui::Event& event);
 
+  // The tab handle associated with the view.
+  const tabs::TabHandle tab_handle_;
+
   // The controller, never nullptr.
   const raw_ptr<TabSlotController> controller_;
 
-  TabRendererData data_;
+  tabs::TabData data_;
 
   std::unique_ptr<TabStyleViews> tab_style_views_;
 
   // True if the tab is being animated closed.
   bool closing_ = false;
+
+  raw_ptr<glic::TabUnderlineView> glic_tab_underline_view_ = nullptr;
 
   raw_ptr<TabIcon> icon_ = nullptr;
   raw_ptr<AlertIndicatorButton> alert_indicator_button_ = nullptr;

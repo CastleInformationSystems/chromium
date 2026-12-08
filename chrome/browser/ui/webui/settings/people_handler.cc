@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
@@ -17,6 +18,7 @@
 #include "base/json/json_reader.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
+#include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
@@ -41,6 +43,7 @@
 #include "chrome/browser/sync/sync_ui_util.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/browser/ui/singleton_tabs.h"
@@ -61,11 +64,12 @@
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/accounts_mutator.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
-#include "components/signin/public/identity_manager/identity_utils.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/sync/base/features.h"
 #include "components/sync/base/passphrase_enums.h"
 #include "components/sync/base/user_selectable_type.h"
+#include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_service_utils.h"
 #include "components/sync/service/sync_user_settings.h"
 #include "components/unified_consent/unified_consent_metrics.h"
@@ -80,6 +84,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
+#include "chromeos/constants/pref_names.h"
 #endif
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -108,6 +113,13 @@ enum class TrustedVaultBannerState {
   kOfferOptIn = 1,
   kOptedIn = 2,
 };
+
+// LINT.IfChange(ChromeSigninAccessPoint)
+enum class ChromeSigninAccessPoint {
+  kSettings = 0,
+  kSettingsYourSavedInfo = 1,
+};
+// LINT.ThenChange(/chrome/browser/resources/settings_shared/people_page/sync_browser_proxy.ts:ChromeSigninAccessPoint)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 // This enum is used for metrics purposes only, it is aligned with
@@ -147,13 +159,14 @@ SyncConfigInfo::SyncConfigInfo() = default;
 SyncConfigInfo::~SyncConfigInfo() = default;
 
 bool GetConfiguration(const std::string& json, SyncConfigInfo* config) {
-  std::optional<base::Value> parsed_value = base::JSONReader::Read(json);
+  std::optional<base::Value> parsed_value =
+      base::JSONReader::Read(json, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!parsed_value.has_value() || !parsed_value->is_dict()) {
     DLOG(ERROR) << "GetConfiguration() not passed a Dictionary";
     return false;
   }
 
-  const base::Value::Dict& root = parsed_value->GetDict();
+  const base::DictValue& root = parsed_value->GetDict();
   std::optional<bool> sync_everything = root.FindBool("syncAllDataTypes");
   if (!sync_everything.has_value()) {
     DLOG(ERROR) << "GetConfiguration() not passed a syncAllDataTypes value";
@@ -178,7 +191,7 @@ bool GetConfiguration(const std::string& json, SyncConfigInfo* config) {
 }
 
 // Guaranteed to return a valid result (or crash).
-void ParseConfigurationArguments(const base::Value::List& args,
+void ParseConfigurationArguments(const base::ListValue& args,
                                  SyncConfigInfo* config,
                                  const base::Value** callback_id) {
   const std::string& json = args[1].GetString();
@@ -189,7 +202,7 @@ void ParseConfigurationArguments(const base::Value::List& args,
   }
 }
 
-std::string GetSyncErrorAction(SyncStatusActionType action_type) {
+std::string_view GetSyncErrorAction(SyncStatusActionType action_type) {
   switch (action_type) {
     case SyncStatusActionType::kReauthenticate:
       return "reauthenticate";
@@ -201,6 +214,8 @@ std::string GetSyncErrorAction(SyncStatusActionType action_type) {
       return "retrieveTrustedVaultKeys";
     case SyncStatusActionType::kConfirmSyncSettings:
       return "confirmSyncSettings";
+    case SyncStatusActionType::kShowBookmarksLimitHelpArticle:
+      return "showBookmarksLimitHelpArticle";
     case SyncStatusActionType::kNoAction:
       return "noAction";
   }
@@ -210,22 +225,20 @@ std::string GetSyncErrorAction(SyncStatusActionType action_type) {
 
 // Returns the base::Value associated with the account, to use in the stored
 // accounts list.
-base::Value::Dict GetAccountValue(signin::IdentityManager* identity_manager,
-                                  const AccountInfo& account) {
+base::DictValue GetAccountValue(signin::IdentityManager* identity_manager,
+                                const AccountInfo& account) {
   DCHECK(!account.IsEmpty());
   auto dict =
-      base::Value::Dict()
-          .Set("email", account.email)
-          .Set("fullName", account.full_name)
-          .Set("givenName", account.given_name)
+      base::DictValue()
+          .Set("email", account.GetEmail())
+          .Set("fullName", account.GetFullName().value_or(""))
+          .Set("givenName", account.GetGivenName().value_or(""))
           .Set("isPrimaryAccount",
-               account.account_id ==
-                   identity_manager
-                       ->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
-                       .account_id);
-  if (!account.account_image.IsEmpty()) {
+               account.GetAccountId() == identity_manager->GetPrimaryAccountId(
+                                             signin::ConsentLevel::kSignin));
+  if (account.GetAvatarImage().has_value()) {
     dict.Set("avatarImage",
-             webui::GetBitmapDataUrl(account.account_image.AsBitmap()));
+             webui::GetBitmapDataUrl(account.GetAvatarImage()->AsBitmap()));
   }
   return dict;
 }
@@ -236,8 +249,7 @@ bool IsChangePrimaryAccountAllowed(Profile* profile, const std::string& email) {
       IdentityManagerFactory::GetForProfile(profile);
 
   if (ChromeSigninClientFactory::GetForProfile(profile)
-          ->IsClearPrimaryAccountAllowed(
-              identity_manager->HasPrimaryAccount(ConsentLevel::kSync)) ||
+          ->IsClearPrimaryAccountAllowed() ||
       !identity_manager->HasPrimaryAccount(ConsentLevel::kSignin)) {
     return true;
   }
@@ -245,6 +257,16 @@ bool IsChangePrimaryAccountAllowed(Profile* profile, const std::string& email) {
   return gaia::AreEmailsSame(
       email,
       identity_manager->GetPrimaryAccountInfo(ConsentLevel::kSignin).email);
+}
+
+signin_metrics::AccessPoint GetAccessPoint(
+    ChromeSigninAccessPoint access_point) {
+  switch (access_point) {
+    case ChromeSigninAccessPoint::kSettings:
+      return signin_metrics::AccessPoint::kSettings;
+    case ChromeSigninAccessPoint::kSettingsYourSavedInfo:
+      return signin_metrics::AccessPoint::kSettingsYourSavedInfo;
+  }
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
@@ -359,6 +381,13 @@ void PeopleHandler::RegisterMessages() {
       "SyncShowSyncPassphraseDialog",
       base::BindRepeating(&PeopleHandler::HandleShowSyncPassphraseDialog,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "ShowAccountSettingsUI",
+      base::BindRepeating(&PeopleHandler::HandleShowAccountSettingsUI,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "SetDatatype", base::BindRepeating(&PeopleHandler::HandleSetDatatype,
+                                         base::Unretained(this)));
 
 #endif
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
@@ -388,6 +417,11 @@ void PeopleHandler::RegisterMessages() {
       "SyncStartKeyRetrieval",
       base::BindRepeating(&PeopleHandler::HandleStartKeyRetrieval,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "SyncShowBookmarkLimitExceededHelp",
+      base::BindRepeating(
+          &PeopleHandler::HandleSyncShowBookmarkLimitExceededHelp,
+          base::Unretained(this)));
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   web_ui()->RegisterMessageCallback(
       "GetChromeSigninUserChoiceInfo",
@@ -396,6 +430,10 @@ void PeopleHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       "SetChromeSigninUserChoice",
       base::BindRepeating(&PeopleHandler::HandleSetChromeSigninUserChoice,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "RecordSigninPendingOffered",
+      base::BindRepeating(&PeopleHandler::HandleRecordSigninPendingOffered,
                           base::Unretained(this)));
 #endif
 }
@@ -485,7 +523,7 @@ void PeopleHandler::DisplayGaiaLoginInNewTabOrWindow(
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
-void PeopleHandler::OnDidClosePage(const base::Value::List& args) {
+void PeopleHandler::OnDidClosePage(const base::ListValue& args) {
   // Don't mark setup as complete if "didAbort" is true, or if authentication
   // is still needed.
   if (!args[0].GetBool() && !IsProfileAuthNeededOrHasErrors()) {
@@ -501,7 +539,7 @@ syncer::SyncService* PeopleHandler::GetSyncService() const {
              : nullptr;
 }
 
-void PeopleHandler::HandleSetDatatypes(const base::Value::List& args) {
+void PeopleHandler::HandleSetDatatypes(const base::ListValue& args) {
   SyncConfigInfo configuration;
   const base::Value* callback_id = nullptr;
   ParseConfigurationArguments(args, &configuration, &callback_id);
@@ -530,7 +568,7 @@ void PeopleHandler::HandleSetDatatypes(const base::Value::List& args) {
   ResolveJavascriptCallback(*callback_id, base::Value(kConfigurePageStatus));
 }
 
-void PeopleHandler::HandleGetStoredAccounts(const base::Value::List& args) {
+void PeopleHandler::HandleGetStoredAccounts(const base::ListValue& args) {
   AllowJavascript();
   CHECK_EQ(1U, args.size());
   const base::Value& callback_id = args[0];
@@ -538,7 +576,7 @@ void PeopleHandler::HandleGetStoredAccounts(const base::Value::List& args) {
   ResolveJavascriptCallback(callback_id, GetStoredAccountsList());
 }
 
-void PeopleHandler::HandleGetProfileAvatar(const base::Value::List& args) {
+void PeopleHandler::HandleGetProfileAvatar(const base::ListValue& args) {
   AllowJavascript();
   CHECK_EQ(1U, args.size());
   const base::Value& callback_id = args[0];
@@ -586,10 +624,6 @@ void PeopleHandler::OnErrorStateOfRefreshTokenUpdatedForAccount(
 }
 
 void PeopleHandler::OnProfileAvatarChanged(const base::FilePath& profile_path) {
-  if (!switches::IsImprovedSettingsUIOnDesktopEnabled()) {
-    return;
-  }
-
   if (profile_path != profile_->GetPath()) {
     return;
   }
@@ -617,8 +651,8 @@ base::Value PeopleHandler::GetProfileAvatar() {
       entry->GetAvatarIcon(profiles::kAvatarIconSize).AsBitmap()));
 }
 
-base::Value::List PeopleHandler::GetStoredAccountsList() {
-  base::Value::List accounts;
+base::ListValue PeopleHandler::GetStoredAccountsList() {
+  base::ListValue accounts;
   bool populate_accounts_list = false;
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile_);
@@ -639,7 +673,7 @@ base::Value::List PeopleHandler::GetStoredAccountsList() {
 
   // Guest mode does not have a primary account (or an IdentityManager).
   if (profile_->IsGuestSession()) {
-    return base::Value::List();
+    return base::ListValue();
   }
   // If DICE is disabled for this profile or unsupported on this platform (e.g.
   // Chrome OS) then show only the primary account, whether or not that account
@@ -652,7 +686,8 @@ base::Value::List PeopleHandler::GetStoredAccountsList() {
   return accounts;
 }
 
-void PeopleHandler::HandleStartSyncingWithEmail(const base::Value::List& args) {
+// TODO(crbug.com/457426419): Rename this method once syncing is removed.
+void PeopleHandler::HandleStartSyncingWithEmail(const base::ListValue& args) {
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   DCHECK(AccountConsistencyModeManager::IsDiceEnabledForProfile(profile_) ||
          AccountConsistencyModeManager::IsMirrorEnabledForProfile(profile_));
@@ -661,7 +696,6 @@ void PeopleHandler::HandleStartSyncingWithEmail(const base::Value::List& args) {
 
   DCHECK(IsChangePrimaryAccountAllowed(profile_, email.GetString()))
       << "Changing the primary account is not allowed!";
-
   AccountInfo maybe_account =
       IdentityManagerFactory::GetForProfile(profile_)
           ->FindExtendedAccountInfoByEmailAddress(email.GetString());
@@ -673,8 +707,7 @@ void PeopleHandler::HandleStartSyncingWithEmail(const base::Value::List& args) {
 #endif
 }
 
-void PeopleHandler::HandleSetEncryptionPassphrase(
-    const base::Value::List& args) {
+void PeopleHandler::HandleSetEncryptionPassphrase(const base::ListValue& args) {
   const base::Value& callback_id = args[0];
 
   // Check the SyncService is up and running before retrieving SyncUserSettings,
@@ -712,8 +745,7 @@ void PeopleHandler::HandleSetEncryptionPassphrase(
   ResolveJavascriptCallback(callback_id, base::Value(successfully_set));
 }
 
-void PeopleHandler::HandleSetDecryptionPassphrase(
-    const base::Value::List& args) {
+void PeopleHandler::HandleSetDecryptionPassphrase(const base::ListValue& args) {
   const base::Value& callback_id = args[0];
 
   // Check the SyncService is up and running before retrieving SyncUserSettings,
@@ -737,7 +769,7 @@ void PeopleHandler::HandleSetDecryptionPassphrase(
   ResolveJavascriptCallback(callback_id, base::Value(successfully_set));
 }
 
-void PeopleHandler::HandleShowSyncSetupUI(const base::Value::List& args) {
+void PeopleHandler::HandleShowSyncSetupUI(const base::ListValue& args) {
   AllowJavascript();
 
   syncer::SyncService* service = GetSyncService();
@@ -746,13 +778,12 @@ void PeopleHandler::HandleShowSyncSetupUI(const base::Value::List& args) {
     sync_blocker_ = service->GetSetupInProgressHandle();
   }
 
-  // Mark Sync as requested by the user. It might already be requested, but
-  // it's not if this is either the first time the user is setting up Sync, or
-  // Sync was set up but then was reset via the dashboard. This also pokes the
-  // SyncService to start up immediately, i.e. bypass deferred startup.
+#if BUILDFLAG(IS_CHROMEOS)
+  // Mark Sync as requested by the user, in case it was reset via dashboard.
   if (service) {
-    service->SetSyncFeatureRequested();
+    service->GetUserSettings()->ClearSyncFeatureDisabledViaDashboard();
   }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   GetLoginUIService()->SetLoginUI(this);
 
@@ -771,36 +802,39 @@ void PeopleHandler::HandleShowSyncSetupUI(const base::Value::List& args) {
 #if BUILDFLAG(IS_CHROMEOS)
 // On ChromeOS, we need to sign out the user session to fix an auth error, so
 // the user goes through the real signin flow to generate a new auth token.
-void PeopleHandler::HandleAttemptUserExit(const base::Value::List& args) {
+void PeopleHandler::HandleAttemptUserExit(const base::ListValue& args) {
   DVLOG(1) << "Signing out the user to fix a sync error.";
   chrome::AttemptUserExit();
 }
 
-void PeopleHandler::HandleTurnOnSync(const base::Value::List& args) {
+void PeopleHandler::HandleTurnOnSync(const base::ListValue& args) {
   NOTREACHED() << "It is not possible to toggle Sync on Ash";
 }
 
-void PeopleHandler::HandleTurnOffSync(const base::Value::List& args) {
+void PeopleHandler::HandleTurnOffSync(const base::ListValue& args) {
   NOTREACHED() << "It is not possible to toggle Sync on Ash";
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if !BUILDFLAG(IS_CHROMEOS)
-void PeopleHandler::HandleStartSignin(const base::Value::List& args) {
+void PeopleHandler::HandleStartSignin(const base::ListValue& args) {
   AllowJavascript();
+  CHECK_EQ(1U, args.size());
+  auto access_point =
+      GetAccessPoint(static_cast<ChromeSigninAccessPoint>(args[0].GetInt()));
 
   // Should only be called if the user is not already signed in, has a auth
   // error, or a unrecoverable sync error requiring re-auth.
   syncer::SyncService* service = GetSyncService();
   DCHECK(IsProfileAuthNeededOrHasErrors() ||
          (service && service->HasUnrecoverableError()));
-  DisplayGaiaLogin(signin_metrics::AccessPoint::kSettings);
+  DisplayGaiaLogin(access_point);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 
-void PeopleHandler::HandleSignout(const base::Value::List& args) {
+void PeopleHandler::HandleSignout(const base::ListValue& args) {
   bool delete_profile = false;
   if (args[0].is_bool()) {
     delete_profile = args[0].GetBool();
@@ -814,7 +848,7 @@ void PeopleHandler::HandleSignout(const base::Value::List& args) {
 
   bool is_clear_primary_account_allowed =
       ChromeSigninClientFactory::GetForProfile(profile_)
-          ->IsClearPrimaryAccountAllowed(is_syncing);
+          ->IsClearPrimaryAccountAllowed();
 
   if (is_syncing) {
     HandleTurnOffSync(delete_profile, is_clear_primary_account_allowed);
@@ -833,7 +867,7 @@ void PeopleHandler::HandleSignout(const base::Value::List& args) {
   if (!browser) {
     return;
   }
-  browser->signin_view_controller()->SignoutOrReauthWithPrompt(
+  browser->GetFeatures().signin_view_controller()->SignoutOrReauthWithPrompt(
       signin_metrics::AccessPoint::kSettingsSignoutConfirmationPrompt,
       signin_metrics::ProfileSignout::kUserClickedSignoutSettings,
       signin_metrics::SourceForRefreshTokenOperation::kSettings_Signout);
@@ -847,21 +881,8 @@ void PeopleHandler::HandleTurnOffSync(bool delete_profile,
       << "Profile deletion is not allowed!";
 
   auto* identity_manager = IdentityManagerFactory::GetForProfile(profile_);
-  auto* signin_client = ChromeSigninClientFactory::GetForProfile(profile_);
-
-  if (!signin_client->IsRevokeSyncConsentAllowed()) {
-    // If the user can't revoke sync the profile must be destroyed.
-    if (delete_profile && delete_profile_allowed) {
-      webui::DeleteProfileAtPath(profile_path,
-                                 ProfileMetrics::DELETE_PROFILE_SETTINGS);
-    } else {
-      DCHECK(delete_profile) << "User signout requires profile destruction.";
-    }
-    return;
-  }
 
   if (!is_clear_primary_account_allowed) {
-    DCHECK(signin_client->IsRevokeSyncConsentAllowed());
     identity_manager->GetPrimaryAccountMutator()->RevokeSyncConsent(
         signin_metrics::ProfileSignout::kRevokeSyncFromSettings);
   } else {
@@ -869,7 +890,7 @@ void PeopleHandler::HandleTurnOffSync(bool delete_profile,
     if (browser) {
       // Clearing the primary account isn't sufficient to signout SAML accounts,
       // see http://crbug.com/1114646.
-      browser->signin_view_controller()->ShowGaiaLogoutTab(
+      browser->GetFeatures().signin_view_controller()->ShowGaiaLogoutTab(
           signin_metrics::SourceForRefreshTokenOperation::kSettings_Signout);
     }
 
@@ -892,7 +913,7 @@ void PeopleHandler::HandleTurnOffSync(bool delete_profile,
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-void PeopleHandler::HandlePauseSync(const base::Value::List& args) {
+void PeopleHandler::HandlePauseSync(const base::ListValue& args) {
   DCHECK(AccountConsistencyModeManager::IsDiceEnabledForProfile(profile_));
   auto* identity_manager = IdentityManagerFactory::GetForProfile(profile_);
   DCHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
@@ -903,33 +924,78 @@ void PeopleHandler::HandlePauseSync(const base::Value::List& args) {
 }
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
-void PeopleHandler::HandleStartKeyRetrieval(const base::Value::List& args) {
+void PeopleHandler::HandleStartKeyRetrieval(const base::ListValue& args) {
   Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
   if (!browser) {
     return;
   }
 
   OpenTabForSyncKeyRetrieval(
-      browser, syncer::TrustedVaultUserActionTriggerForUMA::kSettings);
+      browser, trusted_vault::TrustedVaultUserActionTriggerForUMA::kSettings);
+}
+
+void PeopleHandler::HandleSyncShowBookmarkLimitExceededHelp(
+    const base::ListValue& args) {
+  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  if (!browser) {
+    return;
+  }
+  ShowBookmarksLimitExceededHelp(
+      browser, GetSyncService(),
+      syncer::SyncService::BookmarksLimitExceededHelpClickedSource::kSettings);
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
 void PeopleHandler::HandleShowSyncPassphraseDialog(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
   if (!browser) {
     return;
   }
 
-  ShowSyncPassphraseDialog(
-      *browser,
-      base::BindRepeating(&SyncPassphraseDialogDecryptData,
-                          base::Unretained(SyncServiceFactory::GetForProfile(
-                              browser->profile()))));
+  ShowSyncPassphraseDialogAndDecryptData(*browser);
+}
+
+void PeopleHandler::HandleShowAccountSettingsUI(const base::ListValue& args) {
+  CHECK(
+      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
+  AllowJavascript();
+
+  GetLoginUIService()->SetLoginUI(this);
+
+  // Observe the web contents for a before unload event.
+  Observe(web_ui()->GetWebContents());
+
+  PushSyncPrefs();
+
+  // Focus the web contents in case the location bar was focused before. This
+  // makes sure that page elements for resolving sync errors can be focused.
+  web_ui()->GetWebContents()->Focus();
+}
+
+void PeopleHandler::HandleSetDatatype(const base::ListValue& args) {
+  CHECK(
+      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
+  AllowJavascript();
+
+  CHECK_EQ(3U, args.size());
+  const base::Value& callback_id = args[0];
+  CHECK(args[1].is_int());
+  syncer::UserSelectableType type =
+      static_cast<syncer::UserSelectableType>(args[1].GetInt());
+  const bool value = args[2].GetBool();
+
+  syncer::SyncService* service = GetSyncService();
+  if (service && service->IsEngineInitialized() &&
+      service->GetUserSettings()->GetRegisteredSelectableTypes().Has(type)) {
+    service->GetUserSettings()->SetSelectedType(type, value);
+  }
+
+  ResolveJavascriptCallback(callback_id, base::Value(kConfigurePageStatus));
 }
 #endif
 
-void PeopleHandler::HandleGetSyncStatus(const base::Value::List& args) {
+void PeopleHandler::HandleGetSyncStatus(const base::ListValue& args) {
   AllowJavascript();
 
   CHECK_EQ(1U, args.size());
@@ -938,13 +1004,13 @@ void PeopleHandler::HandleGetSyncStatus(const base::Value::List& args) {
   ResolveJavascriptCallback(callback_id, GetSyncStatusDictionary());
 }
 
-void PeopleHandler::HandleSyncPrefsDispatch(const base::Value::List& args) {
+void PeopleHandler::HandleSyncPrefsDispatch(const base::ListValue& args) {
   AllowJavascript();
   PushSyncPrefs();
 }
 
 void PeopleHandler::HandleTrustedVaultBannerStateDispatch(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
   PushTrustedVaultBannerState();
 }
@@ -1079,6 +1145,12 @@ void PeopleHandler::OnStateChanged(syncer::SyncService* sync_service) {
   PushTrustedVaultBannerState();
 }
 
+void PeopleHandler::OnSyncShutdown(syncer::SyncService* sync_service) {
+  // Unreachable, since this class is tied to UI which gets destroyed before the
+  // Profile and its KeyedServices.
+  NOTREACHED();
+}
+
 void PeopleHandler::BeforeUnloadDialogCancelled() {
   // The before unload dialog is only shown during the first sync setup.
   DCHECK(IdentityManagerFactory::GetForProfile(profile_)->HasPrimaryAccount(
@@ -1091,8 +1163,8 @@ void PeopleHandler::BeforeUnloadDialogCancelled() {
       base::UserMetricsAction("Signin_Signin_CancelAbortAdvancedSyncSettings"));
 }
 
-base::Value::Dict PeopleHandler::GetSyncStatusDictionary() const {
-  base::Value::Dict sync_status;
+base::DictValue PeopleHandler::GetSyncStatusDictionary() const {
+  base::DictValue sync_status;
   if (profile_->IsGuestSession()) {
     // Cannot display signin status when running in guest mode on chromeos
     // because there is no IdentityManager.
@@ -1131,20 +1203,21 @@ base::Value::Dict PeopleHandler::GetSyncStatusDictionary() const {
           !service->GetUserSettings()->IsInitialSyncFeatureSetupComplete() &&
           identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
 
-  SyncStatusLabels status_labels;
+  SyncStatusLabels status_labels = GetSyncStatusLabelsForSettings(
+      SyncServiceFactory::GetForProfile(profile_));
 
-  // if flag enabled
-  if (switches::IsImprovedSettingsUIOnDesktopEnabled()) {
-    const std::optional<AvatarSyncErrorType> error =
-        GetAvatarSyncErrorType(profile_);
-    if (error.has_value()) {
-      status_labels = GetAvatarSyncErrorLabelsForSettings(error.value());
-    } else {
-      status_labels = GetSyncStatusLabelsForSettings(
-          SyncServiceFactory::GetForProfile(profile_));
+  if (service) {
+    const syncer::SyncService::UserActionableError error =
+        service->GetUserActionableError();
+    // Avoid reacting to UserActionableError::kSignInNeedsUpdate in case of no
+    // sync consent, as the signin-pending state is not considered to be an
+    // error here.
+    if (error != syncer::SyncService::UserActionableError::kNone &&
+        (error !=
+             syncer::SyncService::UserActionableError::kSignInNeedsUpdate ||
+         identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync))) {
+      status_labels = GetAvatarSyncErrorLabelsForSettings(profile_, error);
     }
-  } else {
-    status_labels = GetSyncStatusLabels(profile_);
   }
 
   // TODO(crbug.com/40660240): Consider unifying some of the fields below to
@@ -1189,8 +1262,9 @@ base::Value::Dict PeopleHandler::GetSyncStatusDictionary() const {
                   service && service->HasUnrecoverableError());
 #if BUILDFLAG(IS_CHROMEOS)
   if (ash::features::IsFloatingSsoAllowed()) {
-    sync_status.Set("syncCookiesSupported", profile_->GetPrefs()->GetBoolean(
-                                                prefs::kFloatingSsoEnabled));
+    sync_status.Set(
+        "syncCookiesSupported",
+        profile_->GetPrefs()->GetBoolean(chromeos::prefs::kFloatingSsoEnabled));
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
   return sync_status;
@@ -1218,8 +1292,9 @@ void PeopleHandler::PushSyncPrefs() {
   //                   passphrase was set (in milliseconds since the Unix
   //                   epoch); undefined if the time is unknown or no explicit
   //                   passphrase is set.
+  //   localSyncEnabled: true if the user has local sync enabled.
   //
-  base::Value::Dict args;
+  base::DictValue args;
 
   syncer::SyncUserSettings* sync_user_settings = service->GetUserSettings();
   // Tell the UI layer which data types are registered/enabled by the user.
@@ -1259,6 +1334,8 @@ void PeopleHandler::PushSyncPrefs() {
     args.Set("explicitPassphraseTime",
              base::TimeFormatShortDate(passphrase_time));
   }
+
+  args.Set("localSyncEnabled", service->IsLocalSyncEnabled());
 
   FireWebUIListener("sync-prefs-changed", args);
 }
@@ -1300,17 +1377,11 @@ void PeopleHandler::MarkFirstSetupComplete() {
     return;
   }
 
+#if BUILDFLAG(IS_CHROMEOS)
   // Sync is usually already requested at this point, but it might not be if
-  // Sync was reset from the dashboard while this page was open. (In most
-  // situations, resetting Sync also signs the user out of Chrome so this
-  // doesn't come up, but on ChromeOS or for managed (enterprise) accounts
-  // signout isn't possible.)
-  // Note that this has to happen *before* checking if first-time setup is
-  // already marked complete, because on some platforms (e.g. ChromeOS) that
-  // gets set automatically.
-  service->SetSyncFeatureRequested();
-
-#if !BUILDFLAG(IS_CHROMEOS)
+  // Sync was reset from the dashboard while this page was open.
+  service->GetUserSettings()->ClearSyncFeatureDisabledViaDashboard();
+#else   // BUILDFLAG(IS_CHROMEOS)
   // If the first-time setup is already complete, there's nothing else to do.
   if (service->GetUserSettings()->IsInitialSyncFeatureSetupComplete()) {
     return;
@@ -1324,7 +1395,7 @@ void PeopleHandler::MarkFirstSetupComplete() {
   service->GetUserSettings()->SetInitialSyncFeatureSetupComplete(
       syncer::SyncFirstSetupCompleteSource::ADVANCED_FLOW_CONFIRM);
   FireWebUIListener("sync-settings-saved");
-#endif  // !BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
 void PeopleHandler::MaybeMarkSyncConfiguring() {
@@ -1347,7 +1418,7 @@ bool PeopleHandler::IsProfileAuthNeededOrHasErrors() {
 }
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-base::Value::Dict PeopleHandler::GetChromeSigninUserChoiceInfo() {
+base::DictValue PeopleHandler::GetChromeSigninUserChoiceInfo() {
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile_);
   // Gets the Chrome signed in account or the first signed in account in the
@@ -1355,10 +1426,7 @@ base::Value::Dict PeopleHandler::GetChromeSigninUserChoiceInfo() {
   AccountInfo account =
       signin_ui_util::GetSingleAccountForPromos(identity_manager);
 
-  bool should_show_settings =
-      !signin::IsImplicitBrowserSigninOrExplicitDisabled(
-          identity_manager, profile_->GetPrefs()) &&
-      !account.IsEmpty();
+  bool should_show_settings = !account.IsEmpty();
 
   ChromeSigninUserChoice choice =
       should_show_settings
@@ -1369,7 +1437,7 @@ base::Value::Dict PeopleHandler::GetChromeSigninUserChoiceInfo() {
   // Set for metrics purposes.
   chrome_signin_user_choice_shown_ |= should_show_settings;
 
-  base::Value::Dict chrome_signin_user_choice_info;
+  base::DictValue chrome_signin_user_choice_info;
   chrome_signin_user_choice_info.Set("shouldShowSettings",
                                      should_show_settings);
   chrome_signin_user_choice_info.Set("choice", static_cast<int>(choice));
@@ -1379,7 +1447,7 @@ base::Value::Dict PeopleHandler::GetChromeSigninUserChoiceInfo() {
 }
 
 void PeopleHandler::HandleGetChromeSigninUserChoiceInfo(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
 
   CHECK_EQ(1U, args.size());
@@ -1387,9 +1455,7 @@ void PeopleHandler::HandleGetChromeSigninUserChoiceInfo(
 }
 
 void PeopleHandler::HandleSetChromeSigninUserChoice(
-    const base::Value::List& args) {
-  CHECK(!signin::IsImplicitBrowserSigninOrExplicitDisabled(
-      IdentityManagerFactory::GetForProfile(profile_), profile_->GetPrefs()));
+    const base::ListValue& args) {
   CHECK_EQ(2U, args.size());
 
   CHECK(args[0].is_int());
@@ -1398,7 +1464,7 @@ void PeopleHandler::HandleSetChromeSigninUserChoice(
   CHECK_NE(user_choice, ChromeSigninUserChoice::kNoChoice);
 
   CHECK(args[1].is_string());
-  std::string signed_in_email = args[1].GetString();
+  const std::string& signed_in_email = args[1].GetString();
   CHECK(!signed_in_email.empty());
 
   AccountInfo account =
@@ -1430,17 +1496,23 @@ void PeopleHandler::HandleSetChromeSigninUserChoice(
 }
 
 void PeopleHandler::UpdateChromeSigninUserChoiceInfo() {
-    FireWebUIListener("chrome-signin-user-choice-info-change",
-                      GetChromeSigninUserChoiceInfo());
+  FireWebUIListener("chrome-signin-user-choice-info-change",
+                    GetChromeSigninUserChoiceInfo());
 }
 
 void PeopleHandler::HandleSetChromeSigninUserChoiceForTesting(
     const std::string& email,
     ChromeSigninUserChoice choice) {
-  base::Value::List args;
+  base::ListValue args;
   args.Append(static_cast<int>(choice));
   args.Append(email);
   HandleSetChromeSigninUserChoice(args);
+}
+
+void PeopleHandler::HandleRecordSigninPendingOffered(
+    const base::ListValue& /*args*/) {
+  signin_metrics::LogSigninPendingOffered(
+      signin_metrics::AccessPoint::kSettings);
 }
 #endif
 

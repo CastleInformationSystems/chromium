@@ -7,8 +7,12 @@
 #import "base/apple/foundation_util.h"
 #import "base/feature_list.h"
 #import "base/metrics/user_metrics.h"
+#import "components/autofill/core/common/autofill_payments_features.h"
+#import "ios/chrome/browser/autofill/ui_bundled/autofill_credit_card_ui_type.h"
 #import "ios/chrome/browser/autofill/ui_bundled/cells/autofill_credit_card_edit_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_add_credit_card_view_controller_delegate.h"
+#import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_add_credit_card_view_controller_presentation_delegate.h"
+#import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_util.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_edit_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_edit_item_delegate.h"
@@ -39,6 +43,8 @@ typedef NS_ENUM(NSInteger, ItemType) {
   ItemTypeExpirationMonth,
   ItemTypeExpirationYear,
   ItemTypeCardNickname,
+  ItemTypeCardCvc,
+  ItemTypeUseCameraButton,
 };
 
 }  // namespace
@@ -46,27 +52,30 @@ typedef NS_ENUM(NSInteger, ItemType) {
 @interface AutofillAddCreditCardViewController () <
     TableViewTextEditItemDelegate>
 
-// The AddCreditCardViewControllerDelegate for this ViewController.
-@property(nonatomic, weak) id<AddCreditCardViewControllerDelegate> delegate;
-
-// The card holder name updated with the text in tableview cell.
-@property(nonatomic, strong) NSString* cardHolderName;
-
-// The card number in the UI.
-@property(nonatomic, strong) NSString* cardNumber;
-
-// The expiration month in the UI.
-@property(nonatomic, strong) NSString* expirationMonth;
-
-// The expiration year in the UI.
-@property(nonatomic, strong) NSString* expirationYear;
-
-// The user provided nickname for the credit card.
-@property(nonatomic, strong) NSString* cardNickname;
-
 @end
 
-@implementation AutofillAddCreditCardViewController
+@implementation AutofillAddCreditCardViewController {
+  // The AddCreditCardViewControllerDelegate for this ViewController.
+  __weak id<AddCreditCardViewControllerDelegate> _delegate;
+
+  // The card holder name updated with the text in tableview cell.
+  NSString* _cardHolderName;
+
+  // The card number in the UI.
+  NSString* _cardNumber;
+
+  // The expiration month in the UI.
+  NSString* _expirationMonth;
+
+  // The expiration year in the UI.
+  NSString* _expirationYear;
+
+  // The user provided nickname for the credit card.
+  NSString* _cardNickname;
+
+  // The card CVC in the UI.
+  NSString* _cardCvc;
+}
 
 - (instancetype)initWithDelegate:
     (id<AddCreditCardViewControllerDelegate>)delegate {
@@ -91,10 +100,9 @@ typedef NS_ENUM(NSInteger, ItemType) {
 
   // Adds 'Cancel' and 'Add' buttons to Navigation bar.
   self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
-      initWithTitle:l10n_util::GetNSString(IDS_IOS_NAVIGATION_BAR_CANCEL_BUTTON)
-              style:UIBarButtonItemStylePlain
-             target:self
-             action:@selector(handleCancelButton:)];
+      initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+                           target:self
+                           action:@selector(handleCancelButton:)];
   self.navigationItem.leftBarButtonItem.accessibilityIdentifier =
       kSettingsAddCreditCardCancelButtonID;
 
@@ -113,9 +121,9 @@ typedef NS_ENUM(NSInteger, ItemType) {
 - (BOOL)tableViewHasUserInput {
   [self updateCreditCardData];
 
-  BOOL hasUserInput = self.cardHolderName.length || self.cardNumber.length ||
-                      self.expirationMonth.length ||
-                      self.expirationYear.length || self.cardNickname.length;
+  BOOL hasUserInput = _cardHolderName.length || _cardNumber.length ||
+                      _cardCvc.length || _expirationMonth.length ||
+                      _expirationYear.length || _cardNickname.length;
 
   return hasUserInput;
 }
@@ -134,6 +142,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
   AutofillCreditCardEditItem* cardNumberItem = [self cardNumberItem];
   AutofillCreditCardEditItem* expirationMonthItem = [self expirationMonthItem];
   AutofillCreditCardEditItem* expirationYearItem = [self expirationYearItem];
+  AutofillCreditCardEditItem* cardCvcItem = [self cardCvcItem];
 
   [model addSectionWithIdentifier:SectionIdentifierCreditCardDetails];
   [model addItem:cardNumberItem
@@ -146,6 +155,48 @@ typedef NS_ENUM(NSInteger, ItemType) {
       toSectionWithIdentifier:SectionIdentifierCreditCardDetails];
   [model addItem:[self cardNicknameItem]
       toSectionWithIdentifier:SectionIdentifierCreditCardDetails];
+  if (base::FeatureList::IsEnabled(
+          autofill::features::kAutofillEnableCvcStorageAndFilling)) {
+    [model addItem:cardCvcItem
+        toSectionWithIdentifier:SectionIdentifierCreditCardDetails];
+  }
+
+  if (base::FeatureList::IsEnabled(
+          autofill::features::kAutofillCreditCardScannerIos)) {
+    TableViewTextItem* cameraButtonItem =
+        [[TableViewTextItem alloc] initWithType:ItemTypeUseCameraButton];
+    cameraButtonItem.textColor = [UIColor colorNamed:kBlueColor];
+    cameraButtonItem.text = l10n_util::GetNSString(
+        IDS_IOS_AUTOFILL_ADD_CREDIT_CARD_OPEN_CAMERA_BUTTON_LABEL);
+    cameraButtonItem.accessibilityTraits |= UIAccessibilityTraitButton;
+
+    [model addSectionWithIdentifier:SectionIdentifierCameraButton];
+    [model addItem:cameraButtonItem
+        toSectionWithIdentifier:SectionIdentifierCameraButton];
+  }
+}
+
+#pragma mark - UITableViewDelegate
+
+- (void)tableView:(UITableView*)tableView
+    didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+  if ([self.tableViewModel itemTypeForIndexPath:indexPath] ==
+          ItemTypeUseCameraButton &&
+      base::FeatureList::IsEnabled(
+          autofill::features::kAutofillCreditCardScannerIos)) {
+    [self.presentationDelegate
+        addCreditCardViewControllerRequestedCameraScan:self];
+  }
+  [tableView deselectRowAtIndexPath:indexPath animated:YES];
+}
+
+- (NSIndexPath*)tableView:(UITableView*)tableView
+    willSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+  if ([self.tableViewModel itemTypeForIndexPath:indexPath] ==
+      ItemTypeUseCameraButton) {
+    return indexPath;
+  }
+  return [super tableView:tableView willSelectRowAtIndexPath:indexPath];
 }
 
 #pragma mark - TableViewTextEditItemDelegate
@@ -163,12 +214,22 @@ typedef NS_ENUM(NSInteger, ItemType) {
   // the user types a character that makes the form valid/invalid.
   [self updateCreditCardData];
 
+  BOOL isValid = [self isItemValid:tableViewTextEditItem];
+
+  // Update Accessibility Label.
+  NSString* error =
+      isValid ? nil : [self errorMessageForItem:tableViewTextEditItem];
+  [AutofillSettingsUtil updateAccessibilityLabelForItem:tableViewTextEditItem
+                                           isInputValid:isValid
+                                           errorMessage:error];
+
   self.navigationItem.rightBarButtonItem.enabled =
-      [self.delegate addCreditCardViewController:self
-                         isValidCreditCardNumber:self.cardNumber
-                                 expirationMonth:self.expirationMonth
-                                  expirationYear:self.expirationYear
-                                    cardNickname:self.cardNickname];
+      [_delegate addCreditCardViewController:self
+                     isValidCreditCardNumber:_cardNumber
+                             expirationMonth:_expirationMonth
+                              expirationYear:_expirationYear
+                                cardNickname:_cardNickname
+                                     cardCvc:_cardCvc];
 
   [self reconfigureCellsForItems:@[ tableViewTextEditItem ]];
 }
@@ -182,35 +243,23 @@ typedef NS_ENUM(NSInteger, ItemType) {
   // Considers a textfield to be valid if it has no data.
   if (tableViewTextEditItem.textFieldValue.length == 0) {
     tableViewTextEditItem.hasValidText = YES;
+    tableViewTextEditItem.cellAccessibilityLabel = nil;
     [self reconfigureCellsForItems:@[ tableViewTextEditItem ]];
     return;
   }
 
-  switch (tableViewTextEditItem.type) {
-    case ItemTypeCardNumber:
-      tableViewTextEditItem.hasValidText =
-          [self.delegate addCreditCardViewController:self
-                             isValidCreditCardNumber:self.cardNumber];
-      break;
-    case ItemTypeExpirationMonth:
-      tableViewTextEditItem.hasValidText =
-          [self.delegate addCreditCardViewController:self
-                    isValidCreditCardExpirationMonth:self.expirationMonth];
-      break;
-    case ItemTypeExpirationYear:
-      tableViewTextEditItem.hasValidText =
-          [self.delegate addCreditCardViewController:self
-                     isValidCreditCardExpirationYear:self.expirationYear];
-      break;
-    case ItemTypeCardNickname:
-      tableViewTextEditItem.hasValidText =
-          [self.delegate addCreditCardViewController:self
-                                 isValidCardNickname:self.cardNickname];
-      break;
-    default:
-      // For the 'Name on card' textfield.
-      tableViewTextEditItem.hasValidText = YES;
-  }
+  BOOL isValid = [self isItemValid:tableViewTextEditItem];
+
+  // Update Visual State
+  tableViewTextEditItem.hasValidText = isValid;
+
+  // Update Accessibility Label
+  NSString* error =
+      isValid ? nil : [self errorMessageForItem:tableViewTextEditItem];
+  [AutofillSettingsUtil updateAccessibilityLabelForItem:tableViewTextEditItem
+                                           isInputValid:isValid
+                                           errorMessage:error];
+
   [self reconfigureCellsForItems:@[ tableViewTextEditItem ]];
 }
 
@@ -232,6 +281,30 @@ typedef NS_ENUM(NSInteger, ItemType) {
   return cell;
 }
 
+#pragma mark - CreditCardScannerConsumer
+
+- (void)setCreditCardNumber:(NSString*)cardNumber
+            expirationMonth:(NSString*)expirationMonth
+             expirationYear:(NSString*)expirationYear {
+  if (cardNumber) {
+    [self updateCellForItemType:ItemTypeCardNumber
+            inSectionIdentifier:SectionIdentifierCreditCardDetails
+                       withText:cardNumber];
+  }
+
+  if (expirationMonth) {
+    [self updateCellForItemType:ItemTypeExpirationMonth
+            inSectionIdentifier:SectionIdentifierCreditCardDetails
+                       withText:expirationMonth];
+  }
+
+  if (expirationYear) {
+    [self updateCellForItemType:ItemTypeExpirationYear
+            inSectionIdentifier:SectionIdentifierCreditCardDetails
+                       withText:expirationYear];
+  }
+}
+
 #pragma mark - AutofillEditTableViewController
 
 - (BOOL)isItemAtIndexPathTextEditCell:(NSIndexPath*)cellPath {
@@ -242,7 +315,10 @@ typedef NS_ENUM(NSInteger, ItemType) {
     case ItemTypeExpirationMonth:
     case ItemTypeExpirationYear:
     case ItemTypeCardNickname:
+    case ItemTypeCardCvc:
       return YES;
+    case ItemTypeUseCameraButton:
+      return NO;
   }
   NOTREACHED();
 }
@@ -252,35 +328,41 @@ typedef NS_ENUM(NSInteger, ItemType) {
 // Handles Add button to add a new credit card.
 - (void)didTapAddButton:(id)sender {
   [self updateCreditCardData];
-  [self.delegate addCreditCardViewController:self
-                 addCreditCardWithHolderName:self.cardHolderName
-                                  cardNumber:self.cardNumber
-                             expirationMonth:self.expirationMonth
-                              expirationYear:self.expirationYear
-                                cardNickname:self.cardNickname];
+  [_delegate addCreditCardViewController:self
+             addCreditCardWithHolderName:_cardHolderName
+                              cardNumber:_cardNumber
+                         expirationMonth:_expirationMonth
+                          expirationYear:_expirationYear
+                            cardNickname:_cardNickname
+                                 cardCvc:_cardCvc];
 }
 
 // Updates credit card data properties with the text in TableView cells.
 - (void)updateCreditCardData {
-  self.cardHolderName =
+  _cardHolderName =
       [self readTextFromItemtype:ItemTypeName
                sectionIdentifier:SectionIdentifierCreditCardDetails];
 
-  self.cardNumber =
-      [self readTextFromItemtype:ItemTypeCardNumber
-               sectionIdentifier:SectionIdentifierCreditCardDetails];
+  _cardNumber = [self readTextFromItemtype:ItemTypeCardNumber
+                         sectionIdentifier:SectionIdentifierCreditCardDetails];
 
-  self.expirationMonth =
+  _expirationMonth =
       [self readTextFromItemtype:ItemTypeExpirationMonth
                sectionIdentifier:SectionIdentifierCreditCardDetails];
 
-  self.expirationYear =
+  _expirationYear =
       [self readTextFromItemtype:ItemTypeExpirationYear
                sectionIdentifier:SectionIdentifierCreditCardDetails];
 
-  self.cardNickname =
+  _cardNickname =
       [self readTextFromItemtype:ItemTypeCardNickname
                sectionIdentifier:SectionIdentifierCreditCardDetails];
+
+  if (base::FeatureList::IsEnabled(
+          autofill::features::kAutofillEnableCvcStorageAndFilling)) {
+    _cardCvc = [self readTextFromItemtype:ItemTypeCardCvc
+                        sectionIdentifier:SectionIdentifierCreditCardDetails];
+  }
 }
 
 // Reads and returns the data from the item with passed `itemType` and
@@ -308,13 +390,12 @@ typedef NS_ENUM(NSInteger, ItemType) {
   AutofillCreditCardEditItem* item =
       base::apple::ObjCCastStrict<AutofillCreditCardEditItem>(
           [self.tableViewModel itemAtIndexPath:path]);
-  item.textFieldValue = text;
-  [self reconfigureCellsForItems:@[ item ]];
+  [item updateTextFieldValue:text];
 }
 
 // Dimisses this view controller when Cancel button is tapped.
 - (void)handleCancelButton:(id)sender {
-  [self.delegate addCreditCardViewControllerDidCancel:self];
+  [_delegate addCreditCardViewControllerDidCancel:self];
 }
 
 // Returns initialized tableViewItem with passed arguments.
@@ -344,7 +425,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
       [self createTableViewItemWithType:ItemTypeExpirationYear
                      fieldNameLabelText:l10n_util::GetNSString(
                                             IDS_IOS_AUTOFILL_EXP_YEAR)
-                         textFieldValue:self.expirationYear
+                         textFieldValue:_expirationYear
                    textFieldPlaceholder:
                        l10n_util::GetNSString(
                            IDS_IOS_AUTOFILL_DIALOG_PLACEHOLDER_EXPIRATION_YEAR)
@@ -358,7 +439,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
       [self createTableViewItemWithType:ItemTypeExpirationMonth
                      fieldNameLabelText:l10n_util::GetNSString(
                                             IDS_IOS_AUTOFILL_EXP_MONTH)
-                         textFieldValue:self.expirationMonth
+                         textFieldValue:_expirationMonth
                    textFieldPlaceholder:
                        l10n_util::GetNSString(
                            IDS_IOS_AUTOFILL_DIALOG_PLACEHOLDER_EXPIRY_MONTH)
@@ -372,7 +453,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
       [self createTableViewItemWithType:ItemTypeCardNumber
                      fieldNameLabelText:l10n_util::GetNSString(
                                             IDS_IOS_AUTOFILL_CARD_NUMBER)
-                         textFieldValue:self.cardNumber
+                         textFieldValue:_cardNumber
                    textFieldPlaceholder:
                        l10n_util::GetNSString(
                            IDS_IOS_AUTOFILL_DIALOG_PLACEHOLDER_CARD_NUMBER)
@@ -386,7 +467,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
       [self createTableViewItemWithType:ItemTypeName
                      fieldNameLabelText:l10n_util::GetNSString(
                                             IDS_IOS_AUTOFILL_CARDHOLDER)
-                         textFieldValue:self.cardHolderName
+                         textFieldValue:_cardHolderName
                    textFieldPlaceholder:
                        l10n_util::GetNSString(
                            IDS_IOS_AUTOFILL_DIALOG_PLACEHOLDER_CARD_HOLDER_NAME)
@@ -400,13 +481,60 @@ typedef NS_ENUM(NSInteger, ItemType) {
       [self createTableViewItemWithType:ItemTypeCardNickname
                      fieldNameLabelText:l10n_util::GetNSString(
                                             IDS_IOS_AUTOFILL_NICKNAME)
-                         textFieldValue:self.cardNickname
+                         textFieldValue:_cardNickname
                    textFieldPlaceholder:
                        l10n_util::GetNSString(
                            IDS_IOS_AUTOFILL_DIALOG_PLACEHOLDER_NICKNAME)
                            keyboardType:UIKeyboardTypeDefault
-               autofillCreditCardUIType:AutofillCreditCardUIType::kUnknown];
+               autofillCreditCardUIType:AutofillCreditCardUIType::kNickname];
   return cardNicknameItem;
 }
 
+- (AutofillCreditCardEditItem*)cardCvcItem {
+  AutofillCreditCardEditItem* cardCvcItem = [self
+      createTableViewItemWithType:ItemTypeCardCvc
+               fieldNameLabelText:l10n_util::GetNSString(
+                                      IDS_IOS_AUTOFILL_SECURITY_CODE)
+                   textFieldValue:_cardCvc
+             textFieldPlaceholder:
+                 l10n_util::GetNSString(
+                     IDS_IOS_AUTOFILL_DIALOG_PLACEHOLDER_CVC_OPTIONAL)
+                     keyboardType:UIKeyboardTypeNumberPad
+         autofillCreditCardUIType:AutofillCreditCardUIType::kSecurityCode];
+  return cardCvcItem;
+}
+
+#pragma mark - Private Helpers
+
+// Helper to get the localized error message for the item type.
+- (NSString*)errorMessageForItem:(TableViewTextEditItem*)item {
+  AutofillCreditCardEditItem* editItem =
+      base::apple::ObjCCastStrict<AutofillCreditCardEditItem>(item);
+
+  return [AutofillSettingsUtil
+      errorMessageForUIType:editItem.autofillCreditCardUIType];
+}
+
+// Helper to check if the text entered in the item is valid.
+- (BOOL)isItemValid:(TableViewTextEditItem*)item {
+  switch (item.type) {
+    case ItemTypeCardNumber:
+      return [_delegate addCreditCardViewController:self
+                            isValidCreditCardNumber:_cardNumber];
+    case ItemTypeExpirationMonth:
+      return [_delegate addCreditCardViewController:self
+                   isValidCreditCardExpirationMonth:_expirationMonth];
+    case ItemTypeExpirationYear:
+      return [_delegate addCreditCardViewController:self
+                    isValidCreditCardExpirationYear:_expirationYear];
+    case ItemTypeCardNickname:
+      return [_delegate addCreditCardViewController:self
+                                isValidCardNickname:_cardNickname];
+    case ItemTypeCardCvc:
+      return [_delegate addCreditCardViewController:self
+                                     isValidCardCvc:_cardCvc];
+    default:
+      return YES;
+  }
+}
 @end

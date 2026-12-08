@@ -149,12 +149,12 @@ Page* SVGImage::GetPageForTesting() {
 void SVGImage::CheckLoaded() const {
   CHECK(document_host_);
   // Failures of this assertion might result in wrong origin tainting checks,
-  // because CurrentFrameHasSingleSecurityOrigin() assumes all subresources of
+  // because HasSingleSecurityOrigin() assumes all subresources of
   // the SVG are loaded and thus ready for origin checks.
   CHECK(GetFrame()->GetDocument()->LoadEventFinished());
 }
 
-bool SVGImage::CurrentFrameHasSingleSecurityOrigin() const {
+bool SVGImage::HasSingleSecurityOrigin() const {
   if (!document_host_) {
     return true;
   }
@@ -169,11 +169,13 @@ bool SVGImage::CurrentFrameHasSingleSecurityOrigin() const {
     if (IsA<SVGForeignObjectElement>(*node))
       return false;
     if (auto* image = DynamicTo<SVGImageElement>(*node)) {
-      if (!image->CurrentFrameHasSingleSecurityOrigin())
+      if (!image->HasSingleSecurityOrigin()) {
         return false;
+      }
     } else if (auto* fe_image = DynamicTo<SVGFEImageElement>(*node)) {
-      if (!fe_image->CurrentFrameHasSingleSecurityOrigin())
+      if (!fe_image->HasSingleSecurityOrigin()) {
         return false;
+      }
     }
   }
 
@@ -195,7 +197,7 @@ const SVGImageViewInfo* SVGImage::CreateViewInfo(const String& fragment) const {
     return nullptr;
   }
   String decoded_fragment =
-      DecodeURLEscapeSequences(fragment, DecodeURLMode::kUTF8);
+      DecodeUrlEscapeSequences(fragment, DecodeUrlMode::kUtf8);
   Element* target = DynamicTo<Element>(
       root_element->GetDocument().FindAnchor(decoded_fragment));
   const SVGViewSpec* view_spec =
@@ -227,7 +229,11 @@ std::optional<NaturalSizingInfo> SVGImage::GetNaturalDimensions(
       layout_root->UnscaledNaturalSizingInfo(
           override_viewspec ? override_viewspec->ViewBox() : nullptr);
 
-  if (!natural_sizing_info.has_width || !natural_sizing_info.has_height) {
+  // Intrinsic dimensions and aspect ratio should be calculated from the SVG's
+  // width, height and viewBox, regardless of the value of preserveAspectRatio.
+  // For compatibility, the old behavior is preserved behind a runtime flag.
+  if (!RuntimeEnabledFeatures::SvgSizingWithPreserveAspectRatioNoneEnabled() &&
+      (!natural_sizing_info.has_width || !natural_sizing_info.has_height)) {
     // We're not using an intrinsic aspect ratio to resolve a missing
     // intrinsic width or height when preserveAspectRatio is none.
     // (Ref: crbug.com/584172)
@@ -324,8 +330,11 @@ void SVGImage::DrawPatternForContainer(const DrawInfo& draw_info,
   cc::PaintFlags flags = base_flags;
   flags.setColor(tile_shader ? SK_ColorBLACK : SK_ColorTRANSPARENT);
   flags.setShader(std::move(tile_shader));
-  // Reset filter quality.
-  flags.setFilterQuality(cc::PaintFlags::FilterQuality::kNone);
+  if (!RuntimeEnabledFeatures::
+          SvgAvoidResettingFilterQualityForTiledPatternEnabled()) {
+    // Reset filter quality.
+    flags.setFilterQuality(cc::PaintFlags::FilterQuality::kNone);
+  }
 
   context.DrawRect(gfx::RectFToSkRect(dst_rect), flags,
                    PaintAutoDarkMode(DarkModeFilter::ElementRole::kSVG,
@@ -630,11 +639,16 @@ SVGImageChromeClient& SVGImage::ChromeClientForTesting() {
   return *chrome_client_;
 }
 
-void SVGImage::UpdateUseCounters(const Document& document) const {
+void SVGImage::UpdateUseCountersAfterLoad(const Document& document) const {
   if (SVGSVGElement* root_element = RootElement()) {
+    document.CountUse(WebFeature::kSVGImage);
     if (HasSmilAnimations(root_element->GetDocument())) {
       document.CountUse(WebFeature::kSVGSMILAnimationInImageRegardlessOfCache);
     }
+  }
+
+  if (did_encounter_xsl_) {
+    document.CountUse(WebFeature::kXSLPIInSVGImage);
   }
 }
 
@@ -685,9 +699,7 @@ Image::SizeAvailability SVGImage::DataChanged(bool all_data_received) {
   Page* page = !pages.empty() ? *pages.begin() : nullptr;
   const Settings* settings_to_use = page ? &page->GetSettings() : nullptr;
   const ColorProviderColorMaps* color_maps =
-      page && RuntimeEnabledFeatures::IsolatedSVGDocumentOptimizationEnabled()
-          ? &page->GetColorProviderColorMaps()
-          : nullptr;
+      page ? &page->GetColorProviderColorMaps() : nullptr;
 
   // FIXME: If this SVG ends up loading itself, we might leak the world.
   // The Cache code does not know about ImageResources holding Frames and
@@ -697,8 +709,8 @@ Image::SizeAvailability SVGImage::DataChanged(bool all_data_received) {
   // loaded by a top-level document.
   document_host_ = MakeGarbageCollected<IsolatedSVGDocumentHost>(
       *chrome_client_, *agent_group_scheduler_, Data(),
-      WTF::BindOnce(&SVGImage::NotifyAsyncLoadCompleted,
-                    weak_ptr_factory_.GetWeakPtr()),
+      blink::BindOnce(&SVGImage::NotifyAsyncLoadCompleted,
+                      weak_ptr_factory_.GetWeakPtr()),
       settings_to_use, color_maps,
       IsolatedSVGDocumentHost::ProcessingMode::kAnimated);
 

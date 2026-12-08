@@ -8,6 +8,8 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/simple_test_clock.h"
@@ -16,6 +18,7 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/extensions/api/settings_private/generated_prefs.h"
 #include "chrome/browser/interstitials/security_interstitial_page_test_utils.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ssl/chrome_security_blocking_page_factory.h"
 #include "chrome/browser/ssl/generated_https_first_mode_pref.h"
@@ -26,6 +29,8 @@
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/omnibox_controller.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -34,15 +39,15 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/embedder_support/pref_names.h"
 #include "components/omnibox/browser/omnibox_client.h"
-#include "components/omnibox/browser/omnibox_controller.h"
-#include "components/omnibox/browser/omnibox_view.h"
 #include "components/prefs/pref_service.h"
 #include "components/security_interstitials/content/stateful_ssl_host_state_delegate.h"
+#include "components/security_interstitials/core/features.h"
 #include "components/security_interstitials/core/https_only_mode_metrics.h"
 #include "components/security_interstitials/core/metrics_helper.h"
 #include "components/security_state/content/security_state_tab_helper.h"
 #include "components/site_engagement/content/site_engagement_service.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/ukm/test_ukm_recorder.h"
 #include "components/variations/active_field_trials.h"
 #include "components/variations/hashing.h"
 #include "content/public/browser/storage_partition.h"
@@ -59,14 +64,19 @@
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/request_handler_util.h"
 #include "net/test/test_data_directory.h"
+#include "services/metrics/public/cpp/ukm_builders.h"
+#include "services/metrics/public/cpp/ukm_source.h"
+#include "services/network/public/cpp/ip_address_space_overrides_test_utils.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
+#include "services/network/public/mojom/ip_address_space.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/url_constants.h"
 
 using chrome_browser_interstitials::HFMInterstitialType;
+using security_interstitials::https_only_mode::BlockingResult;
 using security_interstitials::https_only_mode::Event;
 using security_interstitials::https_only_mode::InterstitialReason;
 using security_interstitials::https_only_mode::kEventHistogram;
@@ -85,6 +95,7 @@ using security_interstitials::https_only_mode::
     kSiteEngagementHeuristicStateHistogram;
 using security_interstitials::https_only_mode::NavigationRequestSecurityLevel;
 using security_interstitials::https_only_mode::SiteEngagementHeuristicState;
+using UkmEntry = ukm::builders::HttpsFirstMode_Event;
 
 // Many of the following tests have only minor variations for HTTPS-First Mode
 // vs. HTTPS-Upgrades. These get parameterized so the tests run under both
@@ -192,7 +203,8 @@ class HttpsUpgradesBrowserTest
             /*enabled_features=*/{},
             /*disabled_features=*/{
                 features::kHttpsFirstModeV2ForEngagedSites,
-                features::kHttpsFirstModeV2ForTypicallySecureUsers});
+                features::kHttpsFirstModeV2ForTypicallySecureUsers,
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
 
       case HttpsUpgradesTestType::kHttpsFirstModeWithSiteEngagement:
@@ -202,7 +214,8 @@ class HttpsUpgradesBrowserTest
                                   features::kHttpsFirstBalancedMode},
             /*disabled_features=*/{
                 features::kHttpsFirstModeV2ForTypicallySecureUsers,
-                features::kHttpsFirstBalancedModeAutoEnable});
+                features::kHttpsFirstBalancedModeAutoEnable,
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
 
       case HttpsUpgradesTestType::
@@ -212,7 +225,8 @@ class HttpsUpgradesBrowserTest
             /*enabled_features=*/{features::kHttpsFirstModeV2ForEngagedSites},
             /*disabled_features=*/{
                 features::kHttpsFirstModeV2ForTypicallySecureUsers,
-                features::kHttpsFirstBalancedMode});
+                features::kHttpsFirstBalancedMode,
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
 
       case HttpsUpgradesTestType::kHttpsFirstModeForTypicallySecureUsers:
@@ -223,7 +237,8 @@ class HttpsUpgradesBrowserTest
                                   features::kHttpsFirstBalancedMode},
             /*disabled_features=*/{
                 features::kHttpsFirstModeV2ForEngagedSites,
-                features::kHttpsFirstBalancedModeAutoEnable});
+                features::kHttpsFirstBalancedModeAutoEnable,
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
 
       case HttpsUpgradesTestType::kAllAutoHFM:
@@ -234,13 +249,15 @@ class HttpsUpgradesBrowserTest
                                   features::kHttpsFirstModeV2ForEngagedSites,
                                   features::kHttpsFirstBalancedMode},
             /*disabled_features=*/{
-                features::kHttpsFirstBalancedModeAutoEnable});
+                features::kHttpsFirstBalancedModeAutoEnable,
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
 
       case HttpsUpgradesTestType::kHttpsFirstModeIncognito:
         feature_list_.InitWithFeatures(
             /*enabled_features=*/{features::kHttpsFirstModeIncognito},
-            /*disabled_features=*/{});
+            /*disabled_features=*/{
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
 
       case HttpsUpgradesTestType::kHttpsFirstBalancedMode:
@@ -249,7 +266,8 @@ class HttpsUpgradesBrowserTest
                                   features::kHttpsFirstBalancedModeAutoEnable},
             /*disabled_features=*/{
                 features::kHttpsFirstModeV2ForTypicallySecureUsers,
-                features::kHttpsFirstModeV2ForEngagedSites});
+                features::kHttpsFirstModeV2ForEngagedSites,
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
 
       // Enable HFM, HFM with Site Engagement heuristic, HFM for typically
@@ -266,7 +284,8 @@ class HttpsUpgradesBrowserTest
                 features::kHttpsFirstBalancedMode,
                 features::kHttpsFirstBalancedModeAutoEnable,
             },
-            /*disabled_features=*/{});
+            /*disabled_features=*/{
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
 
       // Disable HFM, HFM with Site Engagement heuristic, HFM for Typically
@@ -280,7 +299,8 @@ class HttpsUpgradesBrowserTest
                 features::kHttpsFirstModeV2ForEngagedSites,
                 features::kHttpsFirstModeV2ForTypicallySecureUsers,
                 features::kHttpsFirstBalancedMode,
-                features::kHttpsFirstBalancedModeAutoEnable});
+                features::kHttpsFirstBalancedModeAutoEnable,
+                security_interstitials::features::kHttpsFirstDialogUi});
         break;
     }
 
@@ -344,6 +364,8 @@ class HttpsUpgradesBrowserTest
     if (InBalancedMode()) {
       SetBalancedPref(true);
     }
+
+    test_ukm_recorder_ = std::make_unique<ukm::TestAutoSetUkmRecorder>();
   }
 
   void TearDownOnMainThread() override {
@@ -354,6 +376,9 @@ class HttpsUpgradesBrowserTest
     browser()->profile()->GetPrefs()->ClearPref(
         prefs::kHttpsUpgradeNavigations);
     browser()->profile()->GetPrefs()->ClearPref(prefs::kHttpsFirstBalancedMode);
+
+    HttpsUpgradesInterceptor::SetHttpsPortForTesting(0);
+    HttpsUpgradesInterceptor::SetHttpPortForTesting(0);
   }
 
   void SetUpCommandLine(base::CommandLine* command_line) override {
@@ -547,9 +572,12 @@ class HttpsUpgradesBrowserTest
             contents));
   }
 
+  base::SimpleTestClock* GetTestClock() { return &test_clock_; }
+
   // Prepare the profile so that HFM can be automatically enabled.
-  void SatisfyTypicallySecureHeuristicRequirements(
-      base::SimpleTestClock* clock) {
+  void SatisfyTypicallySecureHeuristicRequirements() {
+    base::SimpleTestClock* clock = GetTestClock();
+
     // The total engagement score of all sites must be over a certain threshold.
     SetSiteEngagementScore(GURL("https://google.com:12345"), 90);
 
@@ -587,15 +615,44 @@ class HttpsUpgradesBrowserTest
     return HttpsFirstModeServiceFactory::GetForProfile(browser()->profile());
   }
 
+  // Checks that the interstitial UKM has an entry for `url` and `result`.
+  void ExpectUKMEntry(
+      const GURL& url,
+      security_interstitials::https_only_mode::BlockingResult result) {
+    auto entries = test_ukm_recorder_->GetEntriesByName(UkmEntry::kEntryName);
+    EXPECT_EQ(1u, entries.size());
+
+    test_ukm_recorder_->ExpectEntrySourceHasUrl(entries[0], url);
+    test_ukm_recorder_->ExpectEntryMetric(entries[0], "Result",
+                                          static_cast<int>(result));
+  }
+
+  // Checks that the interstitial UKM has no entry.
+  void ExpectEmptyUKM() {
+    auto entries = test_ukm_recorder_->GetEntriesByName(UkmEntry::kEntryName);
+    EXPECT_EQ(0u, entries.size());
+  }
+
   void EnableCaptivePortalDetection(Browser* browser);
 
  private:
+  // TODO(https://crbug.com/423465927): Explore a better approach to make the
+  // existing tests run with the prewarm feature enabled.
+  test::ScopedPrewarmFeatureList prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
   base::test::ScopedFeatureList feature_list_;
   net::EmbeddedTestServer http_server_{net::EmbeddedTestServer::TYPE_HTTP};
   net::EmbeddedTestServer https_server_{net::EmbeddedTestServer::TYPE_HTTPS};
   content::ContentMockCertVerifier mock_cert_verifier_;
   base::HistogramTester histograms_;
   raw_ptr<Browser, AcrossTasksDanglingUntriaged> incognito_browser_ = nullptr;
+  std::unique_ptr<ukm::TestAutoSetUkmRecorder> test_ukm_recorder_;
+
+  // A clock that can be installed with
+  // HttpsFirstModeService::SetClockForTesting(). This must outlive the test
+  // because HttpsFirstModeService can access it from shutdown tasks that run
+  // during PostRunTestOnMainThread().
+  base::SimpleTestClock test_clock_;
 };
 
 // HttpsUpgradesBrowserTest is NOT instantiated for unusual configurations like
@@ -667,6 +724,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
                                   NavigationRequestSecurityLevel::kSecure, 1);
   histograms()->ExpectBucketCount(kNavigationRequestSecurityLevelHistogram,
                                   NavigationRequestSecurityLevel::kUpgraded, 1);
+
+  ExpectEmptyUKM();
 }
 
 // If the user navigates to an HTTPS URL for a site that supports HTTPS, the
@@ -685,6 +744,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   histograms()->ExpectTotalCount(kNavigationRequestSecurityLevelHistogram, 1);
   histograms()->ExpectBucketCount(kNavigationRequestSecurityLevelHistogram,
                                   NavigationRequestSecurityLevel::kSecure, 1);
+
+  ExpectEmptyUKM();
 }
 
 // If the user navigates to a localhost URL, the navigation should end up on
@@ -703,6 +764,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, Localhost_ShouldNotUpgrade) {
   histograms()->ExpectBucketCount(kNavigationRequestSecurityLevelHistogram,
                                   NavigationRequestSecurityLevel::kLocalhost,
                                   1);
+
+  ExpectEmptyUKM();
 }
 
 // Test that HTTPS Upgrades are skipped for non-unique hostnames, such as
@@ -755,6 +818,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
         kNavigationRequestSecurityLevelHistogram,
         NavigationRequestSecurityLevel::kNonUniqueHostname, 1);
   }
+
+  ExpectEmptyUKM();
 }
 
 // Test that unique single-label hostnames (e.g. gTLDs) are only upgraded and
@@ -809,6 +874,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
     histograms()->ExpectBucketCount(kNavigationRequestSecurityLevelHistogram,
                                     NavigationRequestSecurityLevel::kSecure, 1);
   }
+
+  ExpectEmptyUKM();
 }
 
 // If the user navigates to a non-unique hostname, the navigation should be
@@ -839,6 +906,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, NonUniqueHost_RecordsMetrics) {
         kNavigationRequestSecurityLevelHistogram,
         NavigationRequestSecurityLevel::kNonUniqueHostname, 2);
   }
+
+  ExpectEmptyUKM();
 }
 
 // Test that non-default ports (e.g. not HTTP80) are only upgraded and warned on
@@ -899,6 +968,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
     histograms()->ExpectBucketCount(kNavigationRequestSecurityLevelHistogram,
                                     NavigationRequestSecurityLevel::kSecure, 1);
   }
+
+  ExpectEmptyUKM();
 }
 
 // If the user navigates to an HTTPS URL, the navigation should end up on that
@@ -917,6 +988,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   // Verify that navigation event metrics were not recorded as the navigation
   // was not upgraded.
   histograms()->ExpectTotalCount(kEventHistogram, 0);
+
+  ExpectEmptyUKM();
 }
 
 // If the user navigates to an HTTP URL for a site with broken HTTPS, the
@@ -942,6 +1015,9 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   histograms()->ExpectBucketCount(kEventHistogram, Event::kUpgradeAttempted, 1);
   histograms()->ExpectBucketCount(kEventHistogram, Event::kUpgradeFailed, 1);
   histograms()->ExpectBucketCount(kEventHistogram, Event::kUpgradeCertError, 1);
+
+  // The user hasn't taken action yet, so this should be empty.
+  ExpectEmptyUKM();
 }
 
 // HTTPS-First Mode in Incognito should customize the interstitial.
@@ -967,6 +1043,9 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
     EXPECT_EQ(HFMInterstitialType::kIncognito,
               chrome_browser_interstitials::GetHFMInterstitialType(contents));
   }
+
+  // The user hasn't taken action yet, so this should be empty.
+  ExpectEmptyUKM();
 }
 
 void MaybeEnableHttpsFirstModeForEngagedSitesAndWait(
@@ -1378,17 +1457,16 @@ IN_PROC_BROWSER_TEST_P(
   // score.
   SetSiteEngagementScore(GURL("https://google.com"), 90);
 
-  base::SimpleTestClock clock;
   base::Time now;
   EXPECT_TRUE(base::Time::FromUTCString("2023-10-15T06:00:00Z", &now));
   // Start the clock at standard system time.
-  clock.SetNow(now);
+  GetTestClock()->SetNow(now);
 
-  profile->SetCreationTimeForTesting(clock.Now() - base::Days(30));
+  profile->SetCreationTimeForTesting(GetTestClock()->Now() - base::Days(30));
 
   HttpsFirstModeService* hfm_service =
       HttpsFirstModeServiceFactory::GetForProfile(profile);
-  hfm_service->SetClockForTesting(&clock);
+  hfm_service->SetClockForTesting(GetTestClock());
 
   GURL http_url = http_server()->GetURL("bad-https.com", "/simple.html");
   GURL https_url = https_server()->GetURL("bad-https.com", "/simple.html");
@@ -1416,7 +1494,7 @@ IN_PROC_BROWSER_TEST_P(
   // Move the clock forward and revisit HTTP. Profile is old enough now, but
   // Typically Secure Users feature will only auto-enable HFM after a restart
   // and show an interstitial.
-  clock.Advance(base::Days(15));
+  GetTestClock()->Advance(base::Days(15));
   NavigateAndWaitForFallback(contents, http_url);
   EXPECT_EQ(http_url, contents->GetLastCommittedURL());
 
@@ -1459,8 +1537,7 @@ IN_PROC_BROWSER_TEST_P(
 
   // Advance the clock to one day after the last fallback event, which happened
   // on the 15th day.
-  base::SimpleTestClock clock;
-  clock.SetNow(base::Time::NowFromSystemTime() + base::Days(16));
+  GetTestClock()->SetNow(base::Time::NowFromSystemTime() + base::Days(16));
 
   content::WebContents* contents =
       GetBrowser()->tab_strip_model()->GetActiveWebContents();
@@ -1473,7 +1550,7 @@ IN_PROC_BROWSER_TEST_P(
     hfm_service->IncrementRecentNavigationCount();
   }
 
-  hfm_service->SetClockForTesting(&clock);
+  hfm_service->SetClockForTesting(GetTestClock());
   // HFM service runs this on startup, but we can't set the test clock before it
   // runs, and we need to move the clock forward for this to work. So call it
   // explicitly again here.
@@ -1523,7 +1600,7 @@ IN_PROC_BROWSER_TEST_P(
 
   // Move the clock forward a day and revisit HTTP. Should still show HFM
   // interstitial.
-  clock.Advance(base::Days(1));
+  GetTestClock()->Advance(base::Days(1));
   NavigateAndWaitForFallback(contents, http_url);
   EXPECT_EQ(http_url, contents->GetLastCommittedURL());
   EXPECT_EQ(initial_navigation_count + 2u,
@@ -1596,8 +1673,7 @@ IN_PROC_BROWSER_TEST_P(
   HttpsUpgradesInterceptor::SetHttpPortForTesting(0);
   auto url_loader_interceptor = MakeInterceptorForSiteEngagementHeuristic();
 
-  base::SimpleTestClock clock;
-  SatisfyTypicallySecureHeuristicRequirements(&clock);
+  SatisfyTypicallySecureHeuristicRequirements();
   // This should auto-enable HFM now:
   hfm_service()
       ->CheckUserIsTypicallySecureAndMaybeEnableHttpsFirstBalancedMode();
@@ -1644,8 +1720,7 @@ IN_PROC_BROWSER_TEST_P(
   HttpsUpgradesInterceptor::SetHttpPortForTesting(0);
   auto url_loader_interceptor = MakeInterceptorForSiteEngagementHeuristic();
 
-  base::SimpleTestClock clock;
-  SatisfyTypicallySecureHeuristicRequirements(&clock);
+  SatisfyTypicallySecureHeuristicRequirements();
 
   // Before running the heuristic checks, also navigate to a non-unique
   // hostname. This will result in an interstitial iff strict mode is enabled.
@@ -1742,7 +1817,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
               return true;
             }
 
-            if (params->url_request.url.host() == "nonexistentsite.com") {
+            if (params->url_request.url.GetHost() == "nonexistentsite.com") {
               // This request must fail for the bug to trigger.
               params->client->OnComplete(network::URLLoaderCompletionStatus(
                   net::ERR_CONNECTION_RESET));
@@ -1782,6 +1857,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
     histograms()->ExpectBucketCount(
         "interstitial.https_first_mode.decision",
         security_interstitials::MetricsHelper::Decision::PROCEED, 1);
+
+    ExpectUKMEntry(http_url, BlockingResult::kInterstitialProceed);
   }
 
   EXPECT_EQ(http_url, contents->GetLastCommittedURL());
@@ -1791,6 +1868,14 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   histograms()->ExpectBucketCount(kEventHistogram, Event::kUpgradeAttempted, 1);
   histograms()->ExpectBucketCount(kEventHistogram, Event::kUpgradeFailed, 1);
   histograms()->ExpectBucketCount(kEventHistogram, Event::kUpgradeCertError, 1);
+
+  // Revisit the site. Should load without a warning, but also record another
+  // UKM.
+  // TODO(crbug.com/406530494): This should also record the allowlisted status.
+  NavigateAndWaitForFallback(contents, http_url);
+  if (IsHttpsFirstModeInterstitialEnabledAcrossSites()) {
+    ExpectUKMEntry(http_url, BlockingResult::kInterstitialProceed);
+  }
 }
 
 // If the upgraded HTTPS URL is not available due to a net error, it should
@@ -1879,7 +1964,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   content::SSLHostStateDelegate* state = profile->GetSSLHostStateDelegate();
   EXPECT_TRUE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
 }
 
 // Test that if one site redirects to a non-existent site, that we show the
@@ -1913,7 +1999,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
           base::BindLambdaForTesting(
               [nonexistent_domain](
                   content::URLLoaderInterceptor::RequestParams* params) {
-                if (params->url_request.url.host() == nonexistent_domain) {
+                if (params->url_request.url.GetHost() == nonexistent_domain) {
                   params->client->OnComplete(network::URLLoaderCompletionStatus(
                       net::ERR_NAME_NOT_RESOLVED));
                   return true;
@@ -1927,8 +2013,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   EXPECT_FALSE(
       chrome_browser_interstitials::IsShowingHttpsFirstModeInterstitial(
           contents));
-  EXPECT_EQ(url::kHttpsScheme, contents->GetLastCommittedURL().scheme());
-  EXPECT_EQ(nonexistent_domain, contents->GetLastCommittedURL().host());
+  EXPECT_EQ(url::kHttpsScheme, contents->GetLastCommittedURL().GetScheme());
+  EXPECT_EQ(nonexistent_domain, contents->GetLastCommittedURL().GetHost());
 }
 
 // If the upgraded HTTPS URL is not available due to a potentially-transient
@@ -1968,7 +2054,10 @@ IN_PROC_BROWSER_TEST_P(
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   content::SSLHostStateDelegate* state = profile->GetSSLHostStateDelegate();
   EXPECT_TRUE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
+
+  ExpectUKMEntry(http_url, BlockingResult::kInterstitialProceed);
 }
 
 // If the upgraded HTTPS URL is not available due to an exempted net error but
@@ -2009,7 +2098,10 @@ IN_PROC_BROWSER_TEST_P(
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   content::SSLHostStateDelegate* state = profile->GetSSLHostStateDelegate();
   EXPECT_TRUE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
+
+  ExpectUKMEntry(http_url, BlockingResult::kInterstitialProceed);
 }
 
 // Navigations in subframes should not get upgraded by HTTPS-Only Mode. They
@@ -2136,7 +2228,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, HttpPageHttpPost_NotUpgraded) {
   nav_observer.Wait();
 
   // Check that the navigation has ended up on the HTTP target.
-  EXPECT_EQ("foo.com", contents->GetLastCommittedURL().host());
+  EXPECT_EQ("foo.com", contents->GetLastCommittedURL().GetHost());
   EXPECT_TRUE(contents->GetLastCommittedURL().SchemeIs(url::kHttpScheme));
 
   // Verify that no new navigation event metrics were recorded for the POST
@@ -2169,7 +2261,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   histograms()->ExpectBucketCount(kEventHistogram, Event::kUpgradeAttempted, 1);
   histograms()->ExpectBucketCount(kEventHistogram, Event::kUpgradeSucceeded, 1);
 
-  EXPECT_EQ("bar.com", contents->GetLastCommittedURL().host());
+  EXPECT_EQ("bar.com", contents->GetLastCommittedURL().GetHost());
 }
 
 // Regression test for crbug.com/41488861.
@@ -2248,7 +2340,7 @@ std::unique_ptr<net::test_server::HttpResponse> RedirectLoopResponse(
     int& http_port,
     int& https_port,
     const net::test_server::HttpRequest& request) {
-  if (request.GetURL().path() == "/redirect") {
+  if (request.GetURL().GetPath() == "/redirect") {
     // Over https, this URL redirects to itself.
     if (request.GetURL().SchemeIs("https")) {
       GURL url(base::StringPrintf("http://a.com:%d/redirect", http_port));
@@ -2559,7 +2651,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, InterstitialLearnMoreLink) {
                 ->tab_strip_model()
                 ->GetActiveWebContents()
                 ->GetVisibleURL()
-                .query(),
+                .GetQuery(),
             "p=first_mode");
 
   // Verify that the interstitial metrics were correctly recorded.
@@ -2589,8 +2681,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, BadHttpsFollowedByGoodHttps) {
   GURL bad_https_url = https_server()->GetURL("foo.com", "/close-socket");
   GURL good_https_url = https_server()->GetURL("foo.com", "/ssl/google.html");
 
-  ASSERT_EQ(http_url.host(), bad_https_url.host());
-  ASSERT_EQ(bad_https_url.host(), good_https_url.host());
+  ASSERT_EQ(http_url.GetHost(), bad_https_url.GetHost());
+  ASSERT_EQ(bad_https_url.GetHost(), good_https_url.GetHost());
 
   auto* tab = GetBrowser()->tab_strip_model()->GetActiveWebContents();
   auto* profile = Profile::FromBrowserContext(tab->GetBrowserContext());
@@ -2609,20 +2701,20 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, BadHttpsFollowedByGoodHttps) {
   }
 
   EXPECT_TRUE(state->HasAllowException(
-      http_url.host(), tab->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(), tab->GetPrimaryMainFrame()->GetStoragePartition()));
 
   EXPECT_TRUE(content::NavigateToURL(tab, good_https_url));
   EXPECT_FALSE(state->HasAllowException(
-      http_url.host(), tab->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(), tab->GetPrimaryMainFrame()->GetStoragePartition()));
 
   // Rarely, an open connection with the bad cert might be reused for the next
   // navigation, which is supposed to show an interstitial. Close open
   // connections to ensure a fresh connection (and certificate validation) for
   // the next navigation. See https://crbug.com/1150592. A deeper fix for this
   // issue would be to unify certificate bypass logic which is currently split
-  // between the net stack and content layer; see https://crbug.com/488043.
+  // between the net stack and content layer; see https://crbug.com/40418163.
   // See also: SSLUITest.BadCertFollowedByGoodCert.
-  state->RevokeUserAllowExceptionsHard(http_url.host());
+  state->RevokeUserAllowExceptionsHard(http_url.GetHost());
 
   // Now check that subresource requests revoke the decision.
 
@@ -2636,11 +2728,13 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, BadHttpsFollowedByGoodHttps) {
   }
 
   EXPECT_TRUE(state->HasAllowException(
-      http_url.host(), tab->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(), tab->GetPrimaryMainFrame()->GetStoragePartition()));
 
   // Load "logo.gif" as an image on the page.
   GURL image = https_server()->GetURL("foo.com", "/ssl/google_files/logo.gif");
 
+  // TODO(crbug.com/422956041): this fetch generates an LNA request, its unclear
+  // why. Investigation is required to see if this is an LNA bug or not.
   EXPECT_EQ(
       true,
       EvalJs(tab,
@@ -2654,7 +2748,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, BadHttpsFollowedByGoodHttps) {
                  "});"));
 
   EXPECT_FALSE(state->HasAllowException(
-      http_url.host(), tab->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(), tab->GetPrimaryMainFrame()->GetStoragePartition()));
 }
 
 // Tests that clicking the "Go back" button in the HTTPS-First Mode interstitial
@@ -2687,6 +2781,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, InterstitialGoBack) {
   histograms()->ExpectBucketCount(
       "interstitial.https_first_mode.decision",
       security_interstitials::MetricsHelper::Decision::DONT_PROCEED, 1);
+
+  ExpectUKMEntry(http_url, BlockingResult::kInterstitialDontProceed);
 }
 
 // Tests that closing the tab of the HTTPS-First Mode interstitial counts as
@@ -2717,6 +2813,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, CloseInterstitialTab) {
   histograms()->ExpectBucketCount(
       "interstitial.https_first_mode.decision",
       security_interstitials::MetricsHelper::Decision::DONT_PROCEED, 1);
+
+  ExpectUKMEntry(http_url, BlockingResult::kInterstitialDontProceed);
 }
 
 // Tests that if a user allowlists a host and then does not visit it again for
@@ -2754,7 +2852,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, AllowlistEntryExpires) {
 
   EXPECT_EQ(http_url, contents->GetLastCommittedURL());
   EXPECT_TRUE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
 
   // Simulate the clock advancing by 16 days, which is past the expiration
   // point.
@@ -2763,7 +2862,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, AllowlistEntryExpires) {
   // The host should no longer be allowlisted, and the interstitial should
   // trigger again.
   EXPECT_FALSE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
   NavigateAndWaitForFallback(contents, http_url);
 
   if (IsHttpsFirstModeInterstitialEnabledAcrossSites()) {
@@ -2808,7 +2908,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, RevisitingBumpsExpiration) {
   EXPECT_EQ(http_url, contents->GetLastCommittedURL());
 
   EXPECT_TRUE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
 
   // Simulate the clock advancing by ten days.
   clock_ptr->Advance(base::Days(10));
@@ -2822,7 +2923,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, RevisitingBumpsExpiration) {
   // expiration date from the second navigation.
   clock_ptr->Advance(base::Days(10));
   EXPECT_TRUE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
   EXPECT_TRUE(content::NavigateToURL(contents, http_url));
   EXPECT_FALSE(
       chrome_browser_interstitials::IsShowingHttpsFirstModeInterstitial(
@@ -2857,7 +2959,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest, PreferHstsOverHttpsFirstMode) {
   auto* network_context =
       profile->GetDefaultStoragePartition()->GetNetworkContext();
   base::RunLoop run_loop;
-  network_context->AddHSTS(http_url.host(), expiry, include_subdomains,
+  network_context->AddHSTS(http_url.GetHost(), expiry, include_subdomains,
                            run_loop.QuitClosure());
   run_loop.Run();
 
@@ -2989,7 +3091,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   // Artificially add the pref that gets mapped from the enterprise policy.
   auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   auto* prefs = profile->GetPrefs();
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append("foo.com");
   allowlist.Append("[*.]bar.com");
   allowlist.Append(http_server()->GetIPLiteralString());
@@ -3092,7 +3194,7 @@ IN_PROC_BROWSER_TEST_P(
 
   // Artificially add the pref that gets mapped from the enterprise policy.
   auto* prefs = profile->GetPrefs();
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append("bad-https.com");
   prefs->SetList(prefs::kHttpAllowlist, std::move(allowlist));
 
@@ -3419,8 +3521,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   OmniboxClient* omnibox_client = GetBrowser()
                                       ->window()
                                       ->GetLocationBar()
-                                      ->GetOmniboxView()
-                                      ->controller()
+                                      ->GetOmniboxController()
                                       ->client();
 
   // Simulate the full URL was typed with an http scheme.
@@ -3454,8 +3555,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   OmniboxClient* omnibox_client = GetBrowser()
                                       ->window()
                                       ->GetLocationBar()
-                                      ->GetOmniboxView()
-                                      ->controller()
+                                      ->GetOmniboxController()
                                       ->client();
 
   // Simulate the full URL was autocompleted with an http scheme.
@@ -3483,8 +3583,7 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   OmniboxClient* omnibox_client = GetBrowser()
                                       ->window()
                                       ->GetLocationBar()
-                                      ->GetOmniboxView()
-                                      ->controller()
+                                      ->GetOmniboxController()
                                       ->client();
 
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
@@ -3492,7 +3591,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
 
   // Site should not yet be in the allowlist.
   EXPECT_FALSE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
 
   // Simulate the full URL was typed with an http scheme.
   content::TestNavigationObserver nav_observer(contents, 1);
@@ -3506,7 +3606,8 @@ IN_PROC_BROWSER_TEST_P(HttpsUpgradesBrowserTest,
   // URL should not have been upgraded, and site should now be in the allowlist.
   EXPECT_EQ(http_url, contents->GetLastCommittedURL());
   EXPECT_TRUE(state->IsHttpAllowedForHost(
-      http_url.host(), contents->GetPrimaryMainFrame()->GetStoragePartition()));
+      http_url.GetHost(),
+      contents->GetPrimaryMainFrame()->GetStoragePartition()));
 }
 
 // Url used to detect the presence of a captive portal.
@@ -4015,14 +4116,14 @@ IN_PROC_BROWSER_TEST_P(
 class HttpsUpgradesSecureOriginAllowlistBrowserTest
     : public InProcessBrowserTest {
  public:
-  HttpsUpgradesSecureOriginAllowlistBrowserTest() = default;
-  ~HttpsUpgradesSecureOriginAllowlistBrowserTest() override = default;
-
-  void SetUp() override {
-    feature_list_.InitAndEnableFeature(
-        features::kHttpsFirstBalancedModeAutoEnable);
-    InProcessBrowserTest::SetUp();
+  HttpsUpgradesSecureOriginAllowlistBrowserTest() {
+    feature_list_.InitWithFeatures(
+        {features::kHttpsFirstBalancedModeAutoEnable},
+        // TODO(crbug.com/351990829): Update these tests to work with the new
+        // native dialog UI, and then re-enable this feature.
+        {security_interstitials::features::kHttpsFirstDialogUi});
   }
+  ~HttpsUpgradesSecureOriginAllowlistBrowserTest() override = default;
 
   void SetUpOnMainThread() override {
     host_resolver()->AddRule("*", "127.0.0.1");

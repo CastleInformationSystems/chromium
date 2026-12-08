@@ -16,10 +16,8 @@
 #include "ash/capture_mode/test_capture_mode_delegate.h"
 #include "ash/clipboard/test_support/test_clipboard_history_controller_delegate_impl.h"
 #include "ash/game_dashboard/test_game_dashboard_delegate.h"
-#include "ash/public/cpp/desk_profiles_delegate.h"
 #include "ash/public/cpp/tab_strip_delegate.h"
 #include "ash/public/cpp/test/test_coral_delegate.h"
-#include "ash/public/cpp/test/test_desk_profiles_delegate.h"
 #include "ash/public/cpp/test/test_nearby_share_delegate.h"
 #include "ash/public/cpp/test/test_saved_desk_delegate.h"
 #include "ash/public/cpp/test/test_tab_strip_delegate.h"
@@ -48,13 +46,18 @@ bool TestShellDelegate::CanShowWindowForUser(const aura::Window* window) const {
 }
 
 std::unique_ptr<CaptureModeDelegate>
-TestShellDelegate::CreateCaptureModeDelegate() const {
+TestShellDelegate::CreateCaptureModeDelegate(PrefService* local_state) const {
   return std::make_unique<TestCaptureModeDelegate>();
 }
 
 std::unique_ptr<ClipboardHistoryControllerDelegate>
 TestShellDelegate::CreateClipboardHistoryControllerDelegate() const {
   return std::make_unique<TestClipboardHistoryControllerDelegateImpl>();
+}
+
+std::unique_ptr<ClipboardImageModelFactory>
+TestShellDelegate::CreateClipboardImageModelFactory() const {
+  return nullptr;
 }
 
 std::unique_ptr<CoralDelegate> TestShellDelegate::CreateCoralDelegate() const {
@@ -142,24 +145,12 @@ void TestShellDelegate::SetTabScrubberEnabled(bool enabled) {
   tab_scrubber_enabled_ = enabled;
 }
 
-void TestShellDelegate::ShouldExitFullscreenBeforeLock(
-    ShouldExitFullscreenCallback callback) {
-  std::move(callback).Run(should_exit_fullscreen_before_lock_);
-}
-
 bool TestShellDelegate::ShouldWaitForTouchPressAck(gfx::NativeWindow window) {
   return should_wait_for_touch_ack_;
 }
 
 int TestShellDelegate::GetBrowserWebUITabStripHeight() {
   return 0;
-}
-
-DeskProfilesDelegate* TestShellDelegate::GetDeskProfilesDelegate() {
-  if (!test_desk_profiles_delegate_) {
-    test_desk_profiles_delegate_ = std::make_unique<TestDeskProfilesDelegate>();
-  }
-  return test_desk_profiles_delegate_.get();
 }
 
 void TestShellDelegate::OpenMultitaskingSettings() {
@@ -177,11 +168,6 @@ void TestShellDelegate::BindMultiDeviceSetup(
 
 void TestShellDelegate::SetCanGoBack(bool can_go_back) {
   can_go_back_ = can_go_back;
-}
-
-void TestShellDelegate::SetShouldExitFullscreenBeforeLock(
-    bool should_exit_fullscreen_before_lock) {
-  should_exit_fullscreen_before_lock_ = should_exit_fullscreen_before_lock;
 }
 
 void TestShellDelegate::SetShouldWaitForTouchAck(

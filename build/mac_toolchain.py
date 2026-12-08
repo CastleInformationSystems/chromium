@@ -33,24 +33,29 @@ def LoadPList(path):
     return plistlib.load(f)
 
 
-# This contains binaries from Xcode 16.1 16B40 along with the macOS 15.1 SDK
-# (24B75). To build these packages, see comments in build/xcode_binaries.yaml.
-# To update the version numbers, open Xcode's "About Xcode" for the first number
-# and run `xcrun --show-sdk-build-version` for the second. To update the _TAG,
-# use the output of the `cipd create` command mentioned in xcode_binaries.yaml.
-
+# This contains binaries from Xcode 26.3 (17C529) along with the macOS 26.2 SDK
+# (25C58, which is like macOS 26.2 25C56) and the Metal toolchain (17C519,
+# 32023). To build these packages, see comments in build/xcode_binaries.yaml.
+#
+# To update the version numbers, open Xcode's "About Xcode" or run `xcodebuild
+# -version` for the Xcode version, and run `xcrun --show-sdk-version` and `xcrun
+# --show-sdk-build-version` for the SDK version. To update the _TAG, use the
+# output of the `cipd create` command mentioned in xcode_binaries.yaml; it's the
+# part after the colon. Or check the CIPD site
+# (https://chrome-infra-packages.appspot.com/) at the path given in
+# MAC_BINARIES_LABEL.
 MAC_BINARIES_LABEL = 'infra_internal/ios/xcode/xcode_binaries/mac-amd64'
-MAC_BINARIES_TAG = '1hSIN_9-e1B39bYANUy2csRbOpOAXZnYLi2tGiYhkocC'
+MAC_BINARIES_TAG = 'iZolsJpMZqvC43MIWe0AwSsIXrFzu3G8Ob4GzdG61sMC'
 
 # The toolchain will not be downloaded if the minimum OS version is not met. 19
-# is the major version number for macOS 10.15. Xcode 15.0 only runs on macOS
-# 13.5 and newer, but some bots are still running older OS versions. macOS
-# 10.15.4, the OS minimum through Xcode 12.4, still seems to work.
+# is the Darwin major version number for macOS 10.15. Xcode 26.0 17A324 only
+# runs on macOS 15.6 and newer, but some bots are still running older OS
+# versions. macOS 10.15.4, the OS minimum through Xcode 12.4, still seems to
+# work.
 MAC_MINIMUM_OS_VERSION = [19, 4]
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 TOOLCHAIN_ROOT = os.path.join(BASE_DIR, 'mac_files')
-TOOLCHAIN_BUILD_DIR = os.path.join(TOOLCHAIN_ROOT, 'Xcode.app')
 
 # Always integrity-check the entire SDK. Mac SDK packages are complex and often
 # hit edge cases in cipd (eg https://crbug.com/1033987,

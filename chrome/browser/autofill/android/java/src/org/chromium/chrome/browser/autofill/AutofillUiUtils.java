@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.autofill;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.annotation.SuppressLint;
 import android.content.ComponentCallbacks;
 import android.content.Context;
@@ -21,6 +23,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Handler;
 import android.text.InputType;
 import android.text.Spannable;
@@ -39,11 +42,12 @@ import android.widget.ImageView;
 import android.widget.PopupWindow;
 import android.widget.TextView;
 
+import androidx.annotation.DimenRes;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.content.res.AppCompatResources;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.res.ResourcesCompat;
 
@@ -51,11 +55,15 @@ import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.Callback;
 import org.chromium.base.CommandLine;
 import org.chromium.base.ContextUtils;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.components.autofill.FieldType;
 import org.chromium.components.autofill.ImageSize;
+import org.chromium.components.autofill.ImageType;
 import org.chromium.components.autofill.payments.LegalMessageLine;
+import org.chromium.components.browser_ui.widget.RoundedIconGenerator;
 import org.chromium.ui.text.ChromeClickableSpan;
 import org.chromium.ui.text.SpanApplier;
 import org.chromium.url.GURL;
@@ -64,9 +72,9 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.Calendar;
 import java.util.List;
-import java.util.Optional;
 
 /** Helper methods that can be used across multiple Autofill UIs. */
+@NullMarked
 public class AutofillUiUtils {
     // URL for the "Payment methods" page on the Google Wallet website. To manage a specific FOP,
     // append its instrument id as a query parameter using '&id='.
@@ -113,24 +121,46 @@ public class AutofillUiUtils {
         int NONE = 7;
     }
 
-    /** Contains dimensional specs for credit card icons. */
-    public static class CardIconSpecs {
+    /** Contains dimensional specs for icons by the {@code AutofillImageFetcher}. */
+    public static class IconSpecs {
         private final Context mContext;
-        private final int mWidthId;
-        private final int mHeightId;
-        private final int mCornerRadiusId;
-        private final int mBorderWidthId;
+        private final @ImageType int mImageType;
+        private final @DimenRes int mWidthId;
+        private final @DimenRes int mHeightId;
+        private final @DimenRes int mCornerRadiusId;
+        private final @DimenRes int mBorderWidthId;
 
         /**
          * @param context to get the resources.
+         * @param imageType the type of the image supported by the {@link AutofillImageFetcher}.
+         * @param widthId Resource Id for the icon's width spec.
+         * @param heightId Resource Id for the icon's height spec.
+         */
+        private IconSpecs(
+                Context context,
+                @ImageType int imageType,
+                @DimenRes int widthId,
+                @DimenRes int heightId) {
+            this(context, imageType, widthId, heightId, 0, 0);
+        }
+
+        /**
+         * @param context to get the resources.
+         * @param imageType the type of the image supported by the {@link AutofillImageFetcher}.
          * @param widthId Resource Id for the icon's width spec.
          * @param heightId Resource Id for the icon's height spec.
          * @param cornerRadiusId Resource Id for the icon's corner radius spec.
          * @param borderWidthId Resource Id for the icon's border width spec.
          */
-        private CardIconSpecs(
-                Context context, int widthId, int heightId, int cornerRadiusId, int borderWidthId) {
+        private IconSpecs(
+                Context context,
+                @ImageType int imageType,
+                @DimenRes int widthId,
+                @DimenRes int heightId,
+                @DimenRes int cornerRadiusId,
+                @DimenRes int borderWidthId) {
             mContext = context;
+            mImageType = imageType;
             mWidthId = widthId;
             mHeightId = heightId;
             mCornerRadiusId = cornerRadiusId;
@@ -138,36 +168,91 @@ public class AutofillUiUtils {
         }
 
         /**
-         * Create the {@link CardIconSpecs} for the icon based on the size (small or large or
-         * square) of the icon to be rendered.
+         * Create the {@link IconSpecs} for the icon type and based on the icon size (small or large
+         * or square) of the icon to be rendered.
          *
          * @param context to get the resources.
-         * @param cardIconSize Enum that specifies the icon's size (small or large or square).
-         * @return {@link CardIconSpecs} instance containing the specs for the card icon.
+         * @param imageType Enum that specifies the type of the icon fetched by the {@code
+         *     AutofillImageFetcher}.
+         * @param imageSize Enum that specifies the icon's size (small or large or square).
+         * @return {@link IconSpecs} instance containing the specs for the icon.
          */
-        public static CardIconSpecs create(Context context, @ImageSize int cardIconSize) {
-            if (cardIconSize == ImageSize.LARGE) {
-                return new CardIconSpecs(
-                        context,
-                        R.dimen.large_card_icon_width,
-                        R.dimen.large_card_icon_height,
-                        R.dimen.large_card_icon_corner_radius,
-                        R.dimen.card_icon_border_width);
+        public static IconSpecs create(
+                Context context, @ImageType int imageType, @ImageSize int imageSize) {
+            switch (imageType) {
+                case ImageType.CREDIT_CARD_ART_IMAGE:
+                case ImageType.PIX_ACCOUNT_IMAGE:
+                    return createForCreditCardIcon(context, imageSize);
+                case ImageType.VALUABLE_IMAGE:
+                    return createForValuableIcon(context, imageSize);
             }
-            if (cardIconSize == ImageSize.SQUARE) {
-                return new CardIconSpecs(
-                        context,
-                        R.dimen.square_card_icon_side_length,
-                        R.dimen.square_card_icon_side_length,
-                        R.dimen.square_card_icon_corner_radius,
-                        R.dimen.card_icon_border_width_zero);
+            assert false : "Image type not handled: " + imageType;
+            return assumeNonNull(null);
+        }
+
+        private static IconSpecs createForCreditCardIcon(
+                Context context, @ImageSize int imageSize) {
+            switch (imageSize) {
+                case ImageSize.LARGE:
+                    return new IconSpecs(
+                            context,
+                            ImageType.CREDIT_CARD_ART_IMAGE,
+                            R.dimen.large_card_icon_width,
+                            R.dimen.large_card_icon_height,
+                            R.dimen.large_card_icon_corner_radius,
+                            R.dimen.card_icon_border_width);
+                case ImageSize.SQUARE:
+                    return new IconSpecs(
+                            context,
+                            ImageType.CREDIT_CARD_ART_IMAGE,
+                            R.dimen.square_card_icon_side_length,
+                            R.dimen.square_card_icon_side_length,
+                            R.dimen.square_card_icon_corner_radius,
+                            R.dimen.card_icon_border_width_zero);
+                case ImageSize.SMALL:
+                    return new IconSpecs(
+                            context,
+                            ImageType.CREDIT_CARD_ART_IMAGE,
+                            R.dimen.small_card_icon_width,
+                            R.dimen.small_card_icon_height,
+                            R.dimen.small_card_icon_corner_radius,
+                            R.dimen.card_icon_border_width);
             }
-            return new CardIconSpecs(
-                    context,
-                    R.dimen.small_card_icon_width,
-                    R.dimen.small_card_icon_height,
-                    R.dimen.small_card_icon_corner_radius,
-                    R.dimen.card_icon_border_width);
+            assert false : "Image size not handled: " + imageSize;
+            return assumeNonNull(null);
+        }
+
+        private static IconSpecs createForValuableIcon(Context context, @ImageSize int imageSize) {
+            switch (imageSize) {
+                case ImageSize.LARGE:
+                    return new IconSpecs(
+                            context,
+                            ImageType.VALUABLE_IMAGE,
+                            R.dimen.large_valuable_icon_size,
+                            R.dimen.large_valuable_icon_size);
+                case ImageSize.SMALL:
+                    return new IconSpecs(
+                            context,
+                            ImageType.VALUABLE_IMAGE,
+                            R.dimen.small_valuable_icon_size,
+                            R.dimen.small_valuable_icon_size);
+            }
+            assert false : "Image size not handled: " + imageSize;
+            return assumeNonNull(null);
+        }
+
+        public GURL getResolvedIconUrl(GURL iconUrl) {
+            switch (mImageType) {
+                case ImageType.CREDIT_CARD_ART_IMAGE:
+                case ImageType.PIX_ACCOUNT_IMAGE:
+                    return getFifeIconUrlWithParams(
+                            iconUrl, getWidth(), getHeight(), /* circleCrop= */ false, /* requestPng= */ false);
+                case ImageType.VALUABLE_IMAGE:
+                    return getFifeIconUrlWithParams(
+                            iconUrl, getWidth(), getHeight(), /* circleCrop= */ true, /* requestPng= */ true);
+            }
+            assert false : "Image type not handled: " + mImageType;
+            return assumeNonNull(null);
         }
 
         public @Px int getWidth() {
@@ -179,11 +264,15 @@ public class AutofillUiUtils {
         }
 
         public @Px int getCornerRadius() {
-            return mContext.getResources().getDimensionPixelSize(mCornerRadiusId);
+            return mCornerRadiusId == 0
+                    ? 0
+                    : mContext.getResources().getDimensionPixelSize(mCornerRadiusId);
         }
 
         public @Px int getBorderWidth() {
-            return mContext.getResources().getDimensionPixelSize(mBorderWidthId);
+            return mBorderWidthId == 0
+                    ? 0
+                    : mContext.getResources().getDimensionPixelSize(mBorderWidthId);
         }
     }
 
@@ -192,7 +281,7 @@ public class AutofillUiUtils {
      *
      * @param context Context required to get resources.
      * @param popup {@PopupWindow} that shows tooltip UI.
-     * @param text  Text to be shown in tool tip UI.
+     * @param text Text to be shown in tool tip UI.
      * @param offsetProvider Interface to provide the X and Y offsets.
      * @param anchorView Anchor view under which tooltip popup has to be shown
      * @param dismissAction Tooltip dismissive action.
@@ -205,6 +294,7 @@ public class AutofillUiUtils {
             View anchorView,
             final Runnable dismissAction) {
         TextView textView = new TextView(context);
+        textView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         textView.setText(text);
         textView.setTextAppearance(R.style.TextAppearance_TextMedium_Primary_Baseline_Light);
         Resources resources = context.getResources();
@@ -253,7 +343,6 @@ public class AutofillUiUtils {
                 anchorView,
                 offsetProvider.getXOffset(textView),
                 offsetProvider.getYOffset(textView));
-        textView.announceForAccessibility(textView.getText());
     }
 
     /**
@@ -405,13 +494,11 @@ public class AutofillUiUtils {
     public static void showErrorMessage(String message, TextView errorMessageTextView) {
         assert message != null;
 
+        errorMessageTextView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
         // Set the message to display;
         errorMessageTextView.setText(message);
         errorMessageTextView.setVisibility(View.VISIBLE);
-
-        // A null message is passed in during card verification, which also makes an announcement.
-        // Announcing twice in a row may cancel the first announcement.
-        errorMessageTextView.announceForAccessibility(message);
     }
 
     /**
@@ -427,7 +514,7 @@ public class AutofillUiUtils {
      * Applies the error filter to the invalid fields based on the errorType.
      *
      * @param errorType The ErrorType value representing the type of error found for the unmask
-     *                  fields.
+     *     fields.
      * @param context Context required to get resources,
      * @param monthInput EditText for the month field.
      * @param yearInput EditText for the year field.
@@ -438,7 +525,7 @@ public class AutofillUiUtils {
             Context context,
             EditText monthInput,
             EditText yearInput,
-            EditText cvcInput) {
+            @Nullable EditText cvcInput) {
         ColorFilter filter =
                 new PorterDuffColorFilter(
                         context.getColor(R.color.input_underline_error_color),
@@ -466,10 +553,11 @@ public class AutofillUiUtils {
 
     /**
      * Sets the stroke color for the given input.
+     *
      * @param input The input to modify.
      * @param filter The color filter to apply to the background.
      */
-    public static void updateColorForInput(EditText input, ColorFilter filter) {
+    public static void updateColorForInput(EditText input, @Nullable ColorFilter filter) {
         input.getBackground().mutate().setColorFilter(filter);
     }
 
@@ -478,27 +566,28 @@ public class AutofillUiUtils {
      *
      * @param context The context used for fetching the required resources.
      * @param titleTextView The TextView containing the title that the title and the logo should be
-     *         set on.
+     *     set on.
      * @param title The title string for the TextView.
      * @param logoResourceId The resource id for the icon to inlined within the title string.
      */
     public static void inlineTitleStringWithLogo(
             Context context, TextView titleTextView, String title, int logoResourceId) {
-        Drawable mInlineTitleIcon =
+        Drawable inlineTitleIcon =
                 ResourcesCompat.getDrawable(
                         context.getResources(), logoResourceId, context.getTheme());
+        assumeNonNull(inlineTitleIcon);
         // The first character will be replaced by the logo, and the consecutive spaces after
         // are used as padding.
         SpannableString titleWithLogo = new SpannableString("   " + title);
         // How much the original logo should scale up in size to match height of text.
-        float scaleFactor = titleTextView.getTextSize() / mInlineTitleIcon.getIntrinsicHeight();
-        mInlineTitleIcon.setBounds(
+        float scaleFactor = titleTextView.getTextSize() / inlineTitleIcon.getIntrinsicHeight();
+        inlineTitleIcon.setBounds(
                 /* left= */ 0,
                 /* top= */ 0,
-                /* right */ (int) (scaleFactor * mInlineTitleIcon.getIntrinsicWidth()),
-                /* bottom */ (int) (scaleFactor * mInlineTitleIcon.getIntrinsicHeight()));
+                /* right */ (int) (scaleFactor * inlineTitleIcon.getIntrinsicWidth()),
+                /* bottom */ (int) (scaleFactor * inlineTitleIcon.getIntrinsicHeight()));
         titleWithLogo.setSpan(
-                new ImageSpan(mInlineTitleIcon, ImageSpan.ALIGN_CENTER),
+                new ImageSpan(inlineTitleIcon, ImageSpan.ALIGN_CENTER),
                 /* start= */ 0,
                 /* end= */ 1,
                 /* flags= */ Spannable.SPAN_INCLUSIVE_EXCLUSIVE);
@@ -574,18 +663,27 @@ public class AutofillUiUtils {
     }
 
     /**
-     * Adds dimension params to card art URL for credit cards.
-     * @param customIconUrl A FIFE URL to fetch the card art icon.
+     * Adds dimension params to a FIFE image URL.
+     *
+     * @param customIconUrl A FIFE URL to fetch the image.
      * @param width in pixels.
      * @param height in pixels.
-     * @return {@link GURL} formatted with the icon dimensions to fetch the card art icon.
+     * @param circleCrop whether to the circle crop parameter to the URL ('-cc').
+     * @return {@link GURL} formatted with the icon dimensions to fetch the image.
      */
-    public static GURL getCreditCardIconUrlWithParams(
-            GURL customIconUrl, @Px int width, @Px int height) {
+    @VisibleForTesting
+    static GURL getFifeIconUrlWithParams(
+            GURL customIconUrl, @Px int width, @Px int height, boolean circleCrop, boolean requestPng) {
         // Params can be added to a FIFE URL by appending them at the end like URL[=params]. "w"
         // option is used to set the width in pixels, and "h" is used to set the height in pixels.
         StringBuilder url = new StringBuilder(customIconUrl.getSpec());
         url.append("=w").append(width).append("-h").append(height);
+        if (circleCrop) {
+            url.append("-cc");
+        }
+        if (requestPng) {
+            url.append("-rp");
+        }
 
         return new GURL(url.toString());
     }
@@ -618,12 +716,12 @@ public class AutofillUiUtils {
 
     /**
      * If {@code showCustomIcon} is true, and the {@code cardArtUrl} is valid, it fetches the bitmap
-     * of the required size from PersonalDataManager. If not, the default icon {@code defaultIconId}
-     * is fetched from the resources. If the bitmap is not available in cache, then it is fetched
-     * from the server and stored in cache for the next time.
+     * of the required size from {@code imageFetcher}. If not, the default icon {@code
+     * defaultIconId} is fetched from the resources. If the bitmap is not available in cache, then
+     * it is fetched from the server and stored in cache for the next time.
      *
      * @param context Context required to get resources.
-     * @param personalDataManager The PDM associated with the card.
+     * @param imageFetcher The {@link AutofillImageFetcher} associated with the profile.
      * @param cardArtUrl The URL to fetch the icon.
      * @param defaultIconId Resource Id for the default (network) icon if the card art could not be
      *     retrieved.
@@ -634,7 +732,7 @@ public class AutofillUiUtils {
      */
     public static @Nullable Drawable getCardIcon(
             Context context,
-            PersonalDataManager personalDataManager,
+            AutofillImageFetcher imageFetcher,
             @Nullable GURL cardArtUrl,
             int defaultIconId,
             @ImageSize int cardIconSize,
@@ -649,36 +747,86 @@ public class AutofillUiUtils {
             return AppCompatResources.getDrawable(context, R.drawable.capitalone_metadata_card);
         }
 
-        Optional<Bitmap> customIconBitmap =
-                personalDataManager.getCustomImageForAutofillSuggestionIfAvailable(
-                        cardArtUrl, CardIconSpecs.create(context, cardIconSize));
-        if (!customIconBitmap.isPresent()) {
+        Bitmap customIconBitmap =
+                imageFetcher.getImageIfAvailable(
+                        cardArtUrl,
+                        IconSpecs.create(context, ImageType.CREDIT_CARD_ART_IMAGE, cardIconSize));
+        if (customIconBitmap == null) {
             return defaultIcon;
         }
 
-        return new BitmapDrawable(context.getResources(), customIconBitmap.get());
+        return new BitmapDrawable(context.getResources(), customIconBitmap);
+    }
+
+    /**
+     * If a valid icon is available for the {@code loyaltyCard}, returns it. Otherwise, generates an
+     * icon using the {@code loyaltyCard} merchant name.
+     *
+     * @param context Context required to get resources.
+     * @param imageFetcher The {@link AutofillImageFetcher} associated with the profile.
+     * @param loyaltyCard The loyalty card to retrieve/generate the icon for.
+     * @param imageSize Enum that specifies the icon's size (small or large).
+     * @param merchantName The loyalty card merchat name which is used to generate a default icon if
+     *     the loyalty card logo is not available.
+     * @return {@link Drawable} that can be set as the card icon.
+     */
+    public static Drawable getValuableIcon(
+            Context context,
+            AutofillImageFetcher imageFetcher,
+            GURL imageUrl,
+            @ImageSize int imageSize,
+            String merchantName) {
+        IconSpecs specs = IconSpecs.create(context, ImageType.VALUABLE_IMAGE, imageSize);
+        Bitmap customIconBitmap = imageFetcher.getImageIfAvailable(imageUrl, specs);
+
+        if (customIconBitmap == null) {
+            RoundedIconGenerator generator =
+                    new RoundedIconGenerator(
+                            specs.getWidth(),
+                            specs.getHeight(),
+                            specs.getWidth() / 2,
+                            context.getColor(R.color.default_favicon_background_color),
+                            context.getResources()
+                                    .getDimensionPixelSize(R.dimen.circular_monogram_text_size));
+            Bitmap icon = generator.generateIconForText(merchantName);
+            return new BitmapDrawable(context.getResources(), icon);
+        }
+        return new BitmapDrawable(context.getResources(), customIconBitmap);
+    }
+
+    /**
+     * Open the url in a new custom tab.
+     *
+     * @param context Context required to get resources.
+     * @param url The URL link to be opened in the new tab.
+     */
+    public static void openLink(Context context, String url) {
+        new CustomTabsIntent.Builder()
+                .setShowTitle(true)
+                .build()
+                .launchUrl(context, Uri.parse(url));
     }
 
     /**
      * Resize the bitmap to the required specs, round corners, and add grey border.
      *
      * @param bitmap to be updated.
-     * @param cardIconSpecs {@link CardIconSpecs} instance containing the specs for the card icon.
+     * @param iconSpecs {@link IconSpecs} instance containing the specs for the card icon.
      * @param addRoundedCornersAndGreyBorder If true, the bitmap corners are rounded, and a grey
      *     border is added. If false, no enhancements are applied to the bitmap.
      * @return Resized {@link Bitmap} with rounded corners and grey border.
      */
     public static Bitmap resizeAndAddRoundedCornersAndGreyBorder(
-            Bitmap bitmap, CardIconSpecs cardIconSpecs, boolean addRoundedCornersAndGreyBorder) {
+            Bitmap bitmap, IconSpecs iconSpecs, boolean addRoundedCornersAndGreyBorder) {
         // The server maintains the card art image's aspect ratio, so the fetched image might not be
         // the exact required size. Scale the icon to the desired dimension.
-        if (bitmap.getWidth() != cardIconSpecs.getWidth()
-                || bitmap.getHeight() != cardIconSpecs.getHeight()) {
+        if (bitmap.getWidth() != iconSpecs.getWidth()
+                || bitmap.getHeight() != iconSpecs.getHeight()) {
             bitmap =
                     Bitmap.createScaledBitmap(
                             bitmap,
-                            cardIconSpecs.getWidth(),
-                            cardIconSpecs.getHeight(),
+                            iconSpecs.getWidth(),
+                            iconSpecs.getHeight(),
                             /* filter= */ true);
         }
 
@@ -691,7 +839,7 @@ public class AutofillUiUtils {
         // Square logos have their corners rounded off, and then placed in a rectangular white
         // background of size `ImageSize.LARGE`. The rectangular composite asset further has its
         // corners rounded, and outlined with a grey border similar to other rectangular assets.
-        if (cardIconSpecs.getWidth() == cardIconSpecs.getHeight()) {
+        if (iconSpecs.getWidth() == iconSpecs.getHeight()) {
             Bitmap squareBitmap =
                     Bitmap.createBitmap(
                             bitmap.getWidth(), bitmap.getHeight(), Bitmap.Config.ARGB_8888);
@@ -701,13 +849,14 @@ public class AutofillUiUtils {
             RectF squareRectF = new RectF(0, 0, bitmap.getWidth(), bitmap.getHeight());
             squareCanvas.drawRoundRect(
                     squareRectF,
-                    cardIconSpecs.getCornerRadius(),
-                    cardIconSpecs.getCornerRadius(),
+                    iconSpecs.getCornerRadius(),
+                    iconSpecs.getCornerRadius(),
                     squarePaint);
             squarePaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
             squareCanvas.drawBitmap(bitmap, 0, 0, squarePaint);
 
-            CardIconSpecs backgroundSpecs = CardIconSpecs.create(context, ImageSize.LARGE);
+            IconSpecs backgroundSpecs =
+                    IconSpecs.create(context, ImageType.CREDIT_CARD_ART_IMAGE, ImageSize.LARGE);
             Bitmap backgroundBitmap =
                     Bitmap.createBitmap(
                             backgroundSpecs.getWidth(),
@@ -725,11 +874,11 @@ public class AutofillUiUtils {
 
             // It can now be treated as a rectangular image asset, and enhancements can be applied.
             bitmap = backgroundBitmap;
-            cardIconSpecs = backgroundSpecs;
+            iconSpecs = backgroundSpecs;
         }
 
         // Round the corners.
-        float cornerRadius = cardIconSpecs.getCornerRadius();
+        float cornerRadius = iconSpecs.getCornerRadius();
         Bitmap bitmapWithEnhancements =
                 Bitmap.createBitmap(bitmap.getWidth(), bitmap.getHeight(), Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmapWithEnhancements);
@@ -745,7 +894,7 @@ public class AutofillUiUtils {
         int greyColor = ContextCompat.getColor(context, R.color.baseline_neutral_variant_90);
         paint.setColor(greyColor);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(cardIconSpecs.getBorderWidth());
+        paint.setStrokeWidth(iconSpecs.getBorderWidth());
         canvas.drawRoundRect(rectF, cornerRadius, cornerRadius, paint);
 
         return bitmapWithEnhancements;
@@ -755,7 +904,7 @@ public class AutofillUiUtils {
      * Adds credit card details in the card details section.
      *
      * @param context to get the resources.
-     * @param personalDataManager The PDM associated with the card.
+     * @param imageFetcher The {@link AutofillImageFetcher} associated with the profile.
      * @param parentView View that contains the card details section.
      * @param cardName Card's nickname/product name/network name.
      * @param cardNumber Card's obfuscated last 4 digits.
@@ -773,7 +922,7 @@ public class AutofillUiUtils {
      */
     public static void addCardDetails(
             Context context,
-            PersonalDataManager personalDataManager,
+            AutofillImageFetcher imageFetcher,
             View parentView,
             String cardName,
             String cardNumber,
@@ -789,7 +938,7 @@ public class AutofillUiUtils {
         cardIconView.setImageDrawable(
                 getCardIcon(
                         context,
-                        personalDataManager,
+                        imageFetcher,
                         cardArtUrl,
                         defaultIconId,
                         cardIconSize,
@@ -814,6 +963,7 @@ public class AutofillUiUtils {
 
     public static int getInputTypeForField(@FieldType int type) {
         switch (type) {
+            // TODO: crbug.com/476755159 - Add Autofill AI field types.
             case FieldType.NAME_FULL:
                 return InputType.TYPE_CLASS_TEXT
                         | InputType.TYPE_TEXT_FLAG_CAP_WORDS

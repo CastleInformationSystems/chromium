@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "net/http/http_stream_parser.h"
 
 #include <algorithm>
@@ -14,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/byte_count.h"
 #include "base/check.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
@@ -28,6 +24,7 @@
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_tokenizer.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/values.h"
 #include "net/base/features.h"
@@ -66,10 +63,10 @@ std::string GetResponseHeaderLines(const HttpResponseHeaders& headers) {
   return cr_separated_headers;
 }
 
-base::Value::Dict NetLogSendRequestBodyParams(uint64_t length,
-                                              bool is_chunked,
-                                              bool did_merge) {
-  base::Value::Dict dict;
+base::DictValue NetLogSendRequestBodyParams(uint64_t length,
+                                            bool is_chunked,
+                                            bool did_merge) {
+  base::DictValue dict;
   dict.Set("length", static_cast<int>(length));
   dict.Set("is_chunked", is_chunked);
   dict.Set("did_merge", did_merge);
@@ -267,18 +264,17 @@ int HttpStreamParser::SendRequest(
     request_headers_ = base::MakeRefCounted<DrainableIOBuffer>(
         merged_request_headers_and_body, merged_size);
 
-    memcpy(request_headers_->data(), request.data(), request_headers_length_);
-    request_headers_->DidConsume(request_headers_length_);
+    request_headers_->span().copy_prefix_from(base::as_byte_span(request));
+    // Size of IOBuffers always fits within an int, so if `request` can't fit
+    // within an int, the above copy_prefix_from() would have triggered a CHECK.
+    request_headers_->DidConsume(static_cast<int>(request.size()));
 
-    uint64_t todo = upload_data_stream_->size();
-    while (todo) {
-      int consumed = upload_data_stream_->Read(request_headers_.get(),
-                                               static_cast<int>(todo),
-                                               CompletionOnceCallback());
+    while (int remaining = request_headers_->BytesRemaining() > 0) {
+      int consumed = upload_data_stream_->Read(
+          request_headers_.get(), remaining, CompletionOnceCallback());
       // Read() must succeed synchronously if not chunked and in memory.
-      DCHECK_GT(consumed, 0);
+      CHECK_GT(consumed, 0);
       request_headers_->DidConsume(consumed);
-      todo -= consumed;
     }
     DCHECK(upload_data_stream_->IsEOF());
     // Reset the offset, so the buffer can be read from the beginning.
@@ -458,7 +454,7 @@ int HttpStreamParser::DoSendHeaders() {
 int HttpStreamParser::DoSendHeadersComplete(int result) {
   if (result < 0) {
     // In the unlikely case that the headers and body were merged, all the
-    // the headers were sent, but not all of the body way, and |result| is
+    // the headers were sent, but not all of the body was, and |result| is
     // an error that this should try reading after, stash the error for now and
     // act like the request was successfully sent.
     io_state_ = STATE_SEND_REQUEST_COMPLETE;
@@ -470,7 +466,8 @@ int HttpStreamParser::DoSendHeadersComplete(int result) {
     return result;
   }
 
-  sent_bytes_ += result;
+  DCHECK_GE(result, 0);
+  sent_bytes_ += base::ByteSize(base::as_unsigned(result));
   request_headers_->DidConsume(result);
   if (request_headers_->BytesRemaining() > 0) {
     io_state_ = STATE_SEND_HEADERS;
@@ -527,7 +524,8 @@ int HttpStreamParser::DoSendBodyComplete(int result) {
     return result;
   }
 
-  sent_bytes_ += result;
+  DCHECK_GE(result, 0);
+  sent_bytes_ += base::ByteSize(base::as_unsigned(result));
   request_body_send_buf_->DidConsume(result);
 
   io_state_ = STATE_SEND_BODY;
@@ -549,7 +547,8 @@ int HttpStreamParser::DoSendRequestReadBodyComplete(int result) {
       sent_last_chunk_ = true;
     }
     // Encode the buffer as 1 chunk.
-    const std::string_view payload(request_body_read_buf_->data(), result);
+    const std::string_view payload =
+        base::as_string_view(request_body_read_buf_->first(result));
     request_body_send_buf_->Clear();
     result = EncodeChunk(payload, request_body_send_buf_->span());
   }
@@ -772,13 +771,14 @@ int HttpStreamParser::DoReadBodyComplete(int result) {
       result = ERR_CONTENT_LENGTH_MISMATCH;
   }
 
-  if (result > 0)
-    received_bytes_ += result;
+  if (result > 0) {
+    received_bytes_ += base::ByteSize(base::as_unsigned(result));
+  }
 
   // Filter incoming data if appropriate.  FilterBuf may return an error.
   if (result > 0 && chunked_decoder_.get()) {
     result = chunked_decoder_->FilterBuf(
-        user_read_buf_->span().first(static_cast<size_t>(result)));
+        user_read_buf_->first(static_cast<size_t>(result)));
     if (result == 0 && !chunked_decoder_->reached_eof()) {
       // Don't signal completion of the Read call yet or else it'll look like
       // we received end-of-file.  Wait for more data.
@@ -822,10 +822,10 @@ int HttpStreamParser::DoReadBodyComplete(int result) {
     }
 
     if (save_amount) {
-      received_bytes_ -= save_amount;
+      size_t save_size = base::checked_cast<size_t>(save_amount);
+      received_bytes_ -= base::ByteSize(save_size);
       read_buf_->everything().copy_prefix_from(user_read_buf_->span().subspan(
-          base::checked_cast<size_t>(result),
-          base::checked_cast<size_t>(save_amount)));
+          base::checked_cast<size_t>(result), save_size));
     }
     read_buf_->set_offset(save_amount);
     if (additional_save_amount) {
@@ -1050,7 +1050,7 @@ int HttpStreamParser::ParseResponseHeaders(size_t end_offset) {
   DCHECK_EQ(0u, read_buf_unused_offset_);
 
   if (response_header_start_offset_ != std::string::npos) {
-    received_bytes_ += end_offset;
+    received_bytes_ += base::ByteSize(end_offset);
     headers = HttpResponseHeaders::TryToCreate(
         base::as_string_view(read_buf_->everything().first(end_offset)));
     if (!headers)
@@ -1066,7 +1066,7 @@ int HttpStreamParser::ParseResponseHeaders(size_t end_offset) {
       return ERR_INVALID_HTTP_RESPONSE;
     }
 
-    std::string_view scheme = url_.scheme_piece();
+    std::string_view scheme = url_.scheme();
     if (url::DefaultPortForScheme(scheme) != url_.EffectiveIntPort()) {
       // If the port is not the default for the scheme, assume it's not a real
       // HTTP/0.9 response, and fail the request.
@@ -1112,7 +1112,9 @@ int HttpStreamParser::ParseResponseHeaders(size_t end_offset) {
     response_->connection_info = HttpConnectionInfo::kHTTP1_1;
   }
   DVLOG(1) << __func__ << "() content_length = \""
-           << response_->headers->GetContentLength() << "\n\""
+           << response_->headers->GetContentLength().value_or(
+                  base::ByteCount(-1))
+           << "\n\""
            << " headers = \"" << GetResponseHeaderLines(*response_->headers)
            << "\"";
   return OK;
@@ -1162,7 +1164,9 @@ void HttpStreamParser::CalculateResponseBodySize() {
     if (response_->headers->IsChunkEncoded()) {
       chunked_decoder_ = std::make_unique<HttpChunkedDecoder>();
     } else {
-      response_body_length_ = response_->headers->GetContentLength();
+      std::optional<base::ByteCount> content_length =
+          response_->headers->GetContentLength();
+      response_body_length_ = content_length ? content_length->InBytes() : -1;
       // If response_body_length_ is still -1, then we have to wait
       // for the server to close the connection.
     }

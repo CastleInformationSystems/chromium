@@ -9,7 +9,6 @@ import 'chrome://personalization/strings.m.js';
 import type {CurrentAttribution, CurrentWallpaper, GooglePhotosPhoto} from 'chrome://personalization/js/personalization_app.js';
 import {DailyRefreshType, GooglePhotosSharedAlbumDialogElement, Paths, WallpaperLayout, WallpaperSelectedElement, WallpaperType} from 'chrome://personalization/js/personalization_app.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {stringToMojoString16} from 'chrome://resources/js/mojo_type_util.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertNotEquals, assertNull, assertStringContains, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks, waitAfterNextRender} from 'chrome://webui-test/polymer_test_util.js';
 
@@ -20,14 +19,16 @@ import type {TestWallpaperProvider} from './test_wallpaper_interface_provider.js
 const descriptionOptionsId = 'descriptionOptions';
 const descriptionDialogId = 'descriptionDialog';
 const dailyRefreshButtonId = 'dailyRefresh';
+const learnMoreContainerId = 'descriptionDialogLearnMore';
+const actionUrl = 'https://example.com/';
 const photos: GooglePhotosPhoto[] = [
   // First row.
   {
     id: '1',
     dedupKey: '1',
     name: '1',
-    date: stringToMojoString16('First row'),
-    url: {url: createSvgDataUrl('1')},
+    date: 'First row',
+    url: createSvgDataUrl('1'),
     location: '1',
   },
   // Second row.
@@ -35,16 +36,16 @@ const photos: GooglePhotosPhoto[] = [
     id: '2',
     dedupKey: '2',
     name: '2',
-    date: stringToMojoString16('Second row'),
-    url: {url: createSvgDataUrl('2')},
+    date: 'Second row',
+    url: createSvgDataUrl('2'),
     location: '2',
   },
   {
     id: '3',
     dedupKey: '3',
     name: '3',
-    date: stringToMojoString16('Second row'),
-    url: {url: createSvgDataUrl('3')},
+    date: 'Second row',
+    url: createSvgDataUrl('3'),
     location: '3',
   },
   // Third row.
@@ -52,8 +53,8 @@ const photos: GooglePhotosPhoto[] = [
     id: '4',
     dedupKey: '4',
     name: '4',
-    date: stringToMojoString16('Third row'),
-    url: {url: createSvgDataUrl('4')},
+    date: 'Third row',
+    url: createSvgDataUrl('4'),
     location: '4',
   },
 ];
@@ -181,6 +182,7 @@ suite('WallpaperSelectedElementTest', function() {
         personalizationStore.data.wallpaper.currentSelected = {
           descriptionContent: '',
           descriptionTitle: '',
+          actionUrl: null,
           key: '/sea_pen/111.jpg',
           layout: WallpaperLayout.kCenterCropped,
           type: WallpaperType.kSeaPen,
@@ -263,7 +265,7 @@ suite('WallpaperSelectedElementTest', function() {
         wallpaperSelectedElement.shadowRoot!.getElementById('imageTitle');
     assertEquals(
         wallpaperSelectedElement.i18n('unknownImageAttribution'),
-        title!.textContent!.trim());
+        title!.textContent.trim());
   });
 
   test('updates image when store is updated', async () => {
@@ -486,6 +488,7 @@ suite('WallpaperSelectedElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: 'key',
       layout: WallpaperLayout.kStretch,
       type: WallpaperType.kOnceGooglePhotos,
@@ -523,6 +526,7 @@ suite('WallpaperSelectedElementTest', function() {
     const currentSelected: CurrentWallpaper = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: 'key',
       layout: WallpaperLayout.kStretch,
       type: WallpaperType.kDefault,
@@ -548,6 +552,7 @@ suite('WallpaperSelectedElementTest', function() {
         const currentSelected: CurrentWallpaper = {
           descriptionContent: '',
           descriptionTitle: '',
+          actionUrl: null,
           key: 'key',
           layout: WallpaperLayout.kStretch,
           type: WallpaperType.kDefault,
@@ -586,6 +591,7 @@ suite('WallpaperSelectedElementTest', function() {
         personalizationStore.data.wallpaper.currentSelected = {
           descriptionContent: '',
           descriptionTitle: '',
+          actionUrl: null,
           key: 'key',
           layout: WallpaperLayout.kStretch,
           type: WallpaperType.kDefault,
@@ -628,6 +634,7 @@ suite('WallpaperSelectedElementTest', function() {
         personalizationStore.data.wallpaper.currentSelected = {
           descriptionContent: '',
           descriptionTitle: '',
+          actionUrl: null,
           key: 'key',
           layout: WallpaperLayout.kStretch,
           type: WallpaperType.kDefault,
@@ -667,6 +674,7 @@ suite('WallpaperSelectedElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: 'key',
       layout: WallpaperLayout.kStretch,
       type: WallpaperType.kDefault,
@@ -709,6 +717,7 @@ suite('WallpaperSelectedElementTest', function() {
         personalizationStore.data.wallpaper.currentSelected = {
           descriptionContent: '',
           descriptionTitle: '',
+          actionUrl: null,
           key: 'key',
           layout: WallpaperLayout.kStretch,
           type: WallpaperType.kDefault,
@@ -743,6 +752,7 @@ suite('WallpaperSelectedElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: 'key',
       layout: WallpaperLayout.kStretch,
       type: WallpaperType.kDefault,
@@ -781,6 +791,7 @@ suite('WallpaperSelectedElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: 'key',
       layout: WallpaperLayout.kStretch,
       type: WallpaperType.kDefault,
@@ -821,6 +832,7 @@ suite('WallpaperSelectedElementTest', function() {
         personalizationStore.data.wallpaper.currentSelected = {
           descriptionContent: '',
           descriptionTitle: '',
+          actionUrl: null,
           key: 'key',
           layout: WallpaperLayout.kStretch,
           type: WallpaperType.kDefault,
@@ -861,6 +873,7 @@ suite('WallpaperSelectedElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: 'content text',
       descriptionTitle: 'title text',
+      actionUrl: null,
       key: 'key',
       layout: WallpaperLayout.kStretch,
       type: WallpaperType.kDefault,
@@ -891,11 +904,13 @@ suite('WallpaperSelectedElementTest', function() {
 
     assertEquals(
         'title text',
-        dialog.querySelector<HTMLHeadingElement>(`h3[slot='title']`)!.innerText,
+        dialog.querySelector<HTMLHeadingElement>(
+                  `h3[slot='title']`)!.innerText.trim(),
         'title text matches');
     assertEquals(
         'content text',
-        dialog.querySelector<HTMLParagraphElement>(`p[slot='body']`)!.innerText,
+        dialog.querySelector<HTMLParagraphElement>(
+                  `p[slot='body']`)!.innerText.trim(),
         'content text matches');
 
     wallpaperSelectedElement.shadowRoot!.getElementById(
@@ -906,5 +921,95 @@ suite('WallpaperSelectedElementTest', function() {
         wallpaperSelectedElement.shadowRoot!.getElementById(
             descriptionDialogId),
         'no description dialog after close button clicked');
+  });
+
+  test('learn more link present if actionUrl exists', async () => {
+    personalizationStore.data.wallpaper.currentSelected = {
+      descriptionContent: 'content text',
+      descriptionTitle: 'title text',
+      actionUrl: null,
+      key: 'key',
+      layout: WallpaperLayout.kStretch,
+      type: WallpaperType.kDefault,
+    };
+    personalizationStore.data.wallpaper.loading.selected.image = false;
+    personalizationStore.data.wallpaper.loading.selected.attribution = false;
+
+    wallpaperSelectedElement = initElement(
+        WallpaperSelectedElement,
+        {
+          path: Paths.COLLECTIONS,
+        },
+    );
+    await waitAfterNextRender(wallpaperSelectedElement);
+
+    wallpaperSelectedElement.shadowRoot!.getElementById(descriptionOptionsId)!
+        .querySelector('cr-button')!.click();
+    await waitAfterNextRender(wallpaperSelectedElement);
+
+    let learnMoreContainer =
+        wallpaperSelectedElement?.shadowRoot?.getElementById(
+            learnMoreContainerId);
+    assertFalse(
+        !!learnMoreContainer, 'learn more container should not exist yet');
+
+
+    personalizationStore.data.wallpaper.currentSelected = {
+      ...personalizationStore.data.wallpaper.currentSelected,
+      actionUrl,
+    };
+    personalizationStore.notifyObservers();
+    await waitAfterNextRender(wallpaperSelectedElement);
+
+    learnMoreContainer = wallpaperSelectedElement?.shadowRoot?.getElementById(
+        learnMoreContainerId);
+    assertTrue(!!learnMoreContainer, 'learn more container should exist');
+
+    assertEquals(
+        learnMoreContainer.querySelector('a')?.href, actionUrl,
+        'url is displayed');
+  });
+
+  test('learn more link sanitizes href', async () => {
+    personalizationStore.data.wallpaper.currentSelected = {
+      descriptionContent: 'content text',
+      descriptionTitle: 'title text',
+      actionUrl,
+      key: 'key',
+      layout: WallpaperLayout.kStretch,
+      type: WallpaperType.kDefault,
+    };
+    personalizationStore.data.wallpaper.loading.selected.image = false;
+    personalizationStore.data.wallpaper.loading.selected.attribution = false;
+
+    wallpaperSelectedElement = initElement(
+        WallpaperSelectedElement,
+        {
+          path: Paths.COLLECTIONS,
+        },
+    );
+    await waitAfterNextRender(wallpaperSelectedElement);
+
+    wallpaperSelectedElement.shadowRoot!.getElementById(descriptionOptionsId)!
+        .querySelector('cr-button')!.click();
+    await waitAfterNextRender(wallpaperSelectedElement);
+
+    assertTrue(
+        !!wallpaperSelectedElement?.shadowRoot?.getElementById(
+            learnMoreContainerId),
+        'learn more container exists with valid url');
+
+    personalizationStore.data.wallpaper.currentSelected = {
+      ...personalizationStore.data.wallpaper.currentSelected,
+      actionUrl: '<script>bad</script>',
+    };
+    personalizationStore.notifyObservers();
+    await waitAfterNextRender(wallpaperSelectedElement);
+
+    assertEquals(
+        null,
+        wallpaperSelectedElement?.shadowRoot?.getElementById(
+            learnMoreContainerId),
+        'learn more container is gone due to invalid link');
   });
 });

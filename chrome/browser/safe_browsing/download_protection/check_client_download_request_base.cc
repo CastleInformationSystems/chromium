@@ -5,7 +5,10 @@
 #include "chrome/browser/safe_browsing/download_protection/check_client_download_request_base.h"
 
 #include <algorithm>
+#include <optional>
+#include <string>
 
+#include "base/barrier_callback.h"
 #include "base/cancelable_callback.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
@@ -18,10 +21,10 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_service.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
+#include "chrome/browser/safe_browsing/download_protection/download_request_maker.h"
 #include "components/prefs/pref_service.h"
-#include "components/safe_browsing/content/browser/web_ui/safe_browsing_ui.h"
+#include "components/safe_browsing/content/browser/web_ui/web_ui_content_info_singleton.h"
 #include "components/safe_browsing/content/common/file_type_policies.h"
-#include "components/safe_browsing/core/browser/sync/sync_utils.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/safe_browsing/core/common/utils.h"
@@ -38,6 +41,8 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "components/safe_browsing/core/browser/sync/safe_browsing_primary_account_token_fetcher.h"
+#include "components/safe_browsing/core/browser/sync/sync_utils.h"
 #endif
 
 namespace safe_browsing {
@@ -170,12 +175,14 @@ bool CheckClientDownloadRequestBase::ShouldSampleUnsupportedFile(
 // archive matches the blocklist flag, return true.
 bool CheckClientDownloadRequestBase::IsDownloadManuallyBlocklisted(
     const ClientDownloadRequest& request) {
-  if (service_->IsHashManuallyBlocklisted(request.digests().sha256()))
+  if (service_->IsHashManuallyBlocklisted(request.digests().sha256())) {
     return true;
+  }
 
-  for (auto bin_itr : request.archived_binary()) {
-    if (service_->IsHashManuallyBlocklisted(bin_itr.digests().sha256()))
+  for (const auto& bin_itr : request.archived_binary()) {
+    if (service_->IsHashManuallyBlocklisted(bin_itr.digests().sha256())) {
       return true;
+    }
   }
   return false;
 }
@@ -200,40 +207,43 @@ void CheckClientDownloadRequestBase::OnUrlAllowlistCheckDone(
   }
 
   DownloadCheckResultReason reason = REASON_MAX;
-  if (!IsSupportedDownload(&reason)) {
-    switch (reason) {
-      case REASON_EMPTY_URL_CHAIN:
-      case REASON_INVALID_URL:
-      case REASON_LOCAL_FILE:
-      case REASON_REMOTE_FILE:
-        FinishRequest(DownloadCheckResult::UNKNOWN, reason);
-        return;
-      case REASON_UNSUPPORTED_URL_SCHEME:
-        FinishRequest(DownloadCheckResult::UNKNOWN, reason);
-        return;
-      case REASON_NOT_BINARY_FILE:
-        if (ShouldSampleUnsupportedFile(target_file_path_)) {
-          // Send a "light ping" and don't use the verdict.
-          sampled_unsupported_file_ = true;
-          break;
-        }
-        RecordFileExtensionType(kDownloadExtensionUmaName, target_file_path_);
-        FinishRequest(DownloadCheckResult::UNKNOWN, reason);
-        return;
+  MayCheckDownloadResult may_check_download_result =
+      IsSupportedDownload(&reason);
 
-      default:
-        // We only expect the reasons explicitly handled above.
-        NOTREACHED();
+  if (may_check_download_result ==
+      MayCheckDownloadResult::kMayNotCheckDownload) {
+    CHECK(reason == REASON_EMPTY_URL_CHAIN || reason == REASON_INVALID_URL ||
+          reason == REASON_LOCAL_FILE || reason == REASON_REMOTE_FILE ||
+          reason == REASON_UNSUPPORTED_URL_SCHEME ||
+          reason == REASON_DOWNLOAD_DESTROYED);
+    FinishRequest(DownloadCheckResult::UNKNOWN, reason);
+    return;
+  }
+
+  RecordFileExtensionType(kDownloadExtensionUmaName, target_file_path_);
+
+  if (may_check_download_result ==
+      MayCheckDownloadResult::kMaySendSampledPingOnly) {
+    CHECK(reason == REASON_NOT_BINARY_FILE);
+    // Send a "light ping" and don't use the verdict.
+    sampled_unsupported_file_ = ShouldSampleUnsupportedFile(target_file_path_);
+    if (!sampled_unsupported_file_) {
+      FinishRequest(DownloadCheckResult::UNKNOWN, reason);
+      return;
     }
   }
-  RecordFileExtensionType(kDownloadExtensionUmaName, target_file_path_);
+
+  CHECK(may_check_download_result ==
+            MayCheckDownloadResult::kMayCheckDownload ||
+        sampled_unsupported_file_);
   download_request_maker_->Start(base::BindOnce(
       &CheckClientDownloadRequestBase::OnRequestBuilt, GetWeakPtr()));
 }
 
 void CheckClientDownloadRequestBase::SanitizeRequest() {
-  if (!sampled_unsupported_file_)
+  if (!sampled_unsupported_file_) {
     return;
+  }
 
   client_download_request_->set_download_type(
       ClientDownloadRequest::SAMPLED_UNSUPPORTED_FILE);
@@ -310,6 +320,7 @@ void CheckClientDownloadRequestBase::GetAdditionalPromptResult(
 }
 
 void CheckClientDownloadRequestBase::OnRequestBuilt(
+    DownloadRequestMaker::RequestCreationDetails details,
     std::unique_ptr<ClientDownloadRequest> request) {
   if (ShouldPromptForIncorrectPassword()) {
     LogLocalDecryptionEvent(safe_browsing::DeepScanEvent::kIncorrectPassword);
@@ -325,6 +336,7 @@ void CheckClientDownloadRequestBase::OnRequestBuilt(
   }
 
   client_download_request_ = std::move(request);
+  request_creation_details_ = details;
   SanitizeRequest();
 
   // If it's an archive with no archives or executables, finish early.
@@ -353,6 +365,7 @@ void CheckClientDownloadRequestBase::OnRequestBuilt(
   }
 
 #if !BUILDFLAG(IS_ANDROID)
+  // TODO(chlily): Factor this out into delegate's modifications.
   if (is_enhanced_protection_ && token_fetcher_) {
     token_fetcher_->Start(base::BindOnce(
         &CheckClientDownloadRequestBase::OnGotAccessToken, GetWeakPtr()));
@@ -360,6 +373,37 @@ void CheckClientDownloadRequestBase::OnRequestBuilt(
   }
 #endif
 
+  StartModificationsFromDelegate();
+}
+
+void CheckClientDownloadRequestBase::StartModificationsFromDelegate() {
+  std::vector<PendingClientDownloadRequestModification> pending_modifications =
+      service_->delegate()->ProduceClientDownloadRequestModifications(
+          item(), Profile::FromBrowserContext(GetBrowserContext()));
+
+  const auto collect_modifications_repeating =
+      base::BarrierCallback<ClientDownloadRequestModification>(
+          pending_modifications.size(),
+          base::BindOnce(
+              &CheckClientDownloadRequestBase::ApplyModificationsAndSendRequest,
+              GetWeakPtr()));
+
+  // Kick off all the modifications.
+  for (auto& pending_modification : pending_modifications) {
+    // Make a separate copy of the BarrierCallback for each pending
+    // modification. They must each call their own copy of
+    // `collect_modifications_repeating` exactly once.
+    CollectModificationCallback collect_modification =
+        collect_modifications_repeating;
+    std::move(pending_modification).Run(std::move(collect_modification));
+  }
+}
+
+void CheckClientDownloadRequestBase::ApplyModificationsAndSendRequest(
+    std::vector<ClientDownloadRequestModification> modifications) {
+  for (auto& modification : modifications) {
+    std::move(modification).Run(client_download_request_.get());
+  }
   SendRequest();
 }
 
@@ -380,7 +424,8 @@ void CheckClientDownloadRequestBase::StartTimeout() {
 void CheckClientDownloadRequestBase::OnGotAccessToken(
     const std::string& access_token) {
   access_token_ = access_token;
-  SendRequest();
+
+  StartModificationsFromDelegate();
 }
 #endif
 
@@ -395,6 +440,7 @@ void CheckClientDownloadRequestBase::SendRequest() {
   client_download_request_->set_skipped_certificate_allowlist(
       skipped_certificate_allowlist_);
 
+  CHECK(service_);
   if (!client_download_request_->SerializeToString(
           &client_download_request_data_)) {
     FinishRequest(DownloadCheckResult::UNKNOWN, REASON_INVALID_REQUEST_PROTO);
@@ -410,8 +456,6 @@ void CheckClientDownloadRequestBase::SendRequest() {
     FinishRequest(DownloadCheckResult::DANGEROUS, REASON_MANUAL_BLOCKLIST);
     return;
   }
-
-  CHECK(service_);
 
   NotifySendRequest(client_download_request_.get());
 
@@ -461,12 +505,10 @@ void CheckClientDownloadRequestBase::SendRequest() {
       net::SiteForCookies::FromUrl(resource_request->url);
 
 #if !BUILDFLAG(IS_ANDROID)
+  // TODO(chlily): Factor this out into
+  // DownloadProtectionDelegate::FinalizeResourceRequest.
   if (!access_token_.empty()) {
-    LogAuthenticatedCookieResets(
-        *resource_request,
-        SafeBrowsingAuthenticatedEndpoint::kDownloadProtection);
-    SetAccessTokenAndClearCookieInResourceRequest(resource_request.get(),
-                                                  access_token_);
+    SetAccessToken(resource_request.get(), access_token_);
   }
 #endif
 
@@ -477,66 +519,62 @@ void CheckClientDownloadRequestBase::SendRequest() {
     return;
   }
 
+  service_->delegate()->FinalizeResourceRequest(*resource_request);
+
   loader_ = network::SimpleURLLoader::Create(
       std::move(resource_request),
       service_->delegate()->CompleteClientDownloadRequestTrafficAnnotation(
           partial_traffic_annotation));
-  loader_->AttachStringForUpload(client_download_request_data_,
-                                 "application/octet-stream");
+  loader_->AttachStringForUpload(client_download_request_data_);
   loader_->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
       service_->GetURLLoaderFactory(GetBrowserContext()).get(),
       base::BindOnce(&CheckClientDownloadRequestBase::OnURLLoaderComplete,
                      GetWeakPtr()));
   request_start_time_ = base::TimeTicks::Now();
 
-#if !BUILDFLAG(IS_ANDROID)
-  // Add the access token to the proto for display on chrome://safe-browsing
-  client_download_request_->set_access_token(access_token_);
-#endif
-
   // The following is to log this ClientDownloadRequest on any open
   // chrome://safe-browsing pages. If no such page is open, the request is
   // dropped and the |client_download_request_| object deleted.
   content::GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE,
-      base::BindOnce(&WebUIInfoSingleton::AddToClientDownloadRequestsSent,
-                     base::Unretained(WebUIInfoSingleton::GetInstance()),
-                     std::move(client_download_request_)));
+      base::BindOnce(
+          &WebUIContentInfoSingleton::AddToClientDownloadRequestsSent,
+          base::Unretained(WebUIContentInfoSingleton::GetInstance()),
+          std::move(client_download_request_)));
 }
 
 void CheckClientDownloadRequestBase::OnURLLoaderComplete(
-    std::unique_ptr<std::string> response_body) {
+    std::optional<std::string> response_body) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   bool success = loader_->NetError() == net::OK;
   int response_code = 0;
-  if (loader_->ResponseInfo() && loader_->ResponseInfo()->headers)
+  if (loader_->ResponseInfo() && loader_->ResponseInfo()->headers) {
     response_code = loader_->ResponseInfo()->headers->response_code();
+  }
   DVLOG(2) << "Received a response for URL: " << source_url_
            << ": success=" << success << " response_code=" << response_code;
   RecordHttpResponseOrErrorCode("SBClientDownload.DownloadRequestNetworkResult",
                                 loader_->NetError(), response_code);
-  // TODO: crbug.com/383994656 - Remove these metrics once
-  // SBClientDownload.DownloadRequestNetworkResult available on Stable. Alert
-  // monitoring should also be modified.
-  if (success) {
-    base::UmaHistogramSparse("SBClientDownload.DownloadRequestResponseCode",
-                             response_code);
-  }
-  base::UmaHistogramSparse("SBClientDownload.DownloadRequestNetError",
-                           -loader_->NetError());
 
   DownloadCheckResultReason reason = REASON_SERVER_PING_FAILED;
   DownloadCheckResult result = DownloadCheckResult::UNKNOWN;
   std::string token;
   if (success && net::HTTP_OK == response_code) {
     ClientDownloadResponse response;
-    if (!response.ParseFromString(*response_body.get())) {
+    if (!response.ParseFromString(*response_body)) {
       reason = REASON_INVALID_RESPONSE_PROTO;
       result = DownloadCheckResult::UNKNOWN;
     } else if (sampled_unsupported_file_) {
       // Ignore the verdict because we were just reporting a sampled file.
       reason = REASON_SAMPLED_UNSUPPORTED_FILE;
       result = DownloadCheckResult::UNKNOWN;
+#if BUILDFLAG(IS_ANDROID)
+    } else if (kMaliciousApkDownloadCheckTelemetryOnly.Get()) {
+      // If Android download protection is in telemetry-only mode, ignore the
+      // verdict.
+      reason = REASON_IGNORED_VERDICT;
+      result = DownloadCheckResult::UNKNOWN;
+#endif
     } else {
       switch (response.verdict()) {
         case ClientDownloadResponse::SAFE:
@@ -583,8 +621,8 @@ void CheckClientDownloadRequestBase::OnURLLoaderComplete(
     content::GetUIThreadTaskRunner({})->PostTask(
         FROM_HERE,
         base::BindOnce(
-            &WebUIInfoSingleton::AddToClientDownloadResponsesReceived,
-            base::Unretained(WebUIInfoSingleton::GetInstance()),
+            &WebUIContentInfoSingleton::AddToClientDownloadResponsesReceived,
+            base::Unretained(WebUIContentInfoSingleton::GetInstance()),
             std::make_unique<ClientDownloadResponse>(response)));
 
     GetAdditionalPromptResult(response, &result, &reason, &token);
@@ -593,7 +631,7 @@ void CheckClientDownloadRequestBase::OnURLLoaderComplete(
       SetDownloadProtectionData(
           token, response.verdict(),
 #if !BUILDFLAG(IS_ANDROID)
-          WebUIInfoSingleton::GetInstance()
+          WebUIContentInfoSingleton::GetInstance()
               ->tailored_verdict_override()
               .override_value.value_or(response.tailored_verdict())
 #else
@@ -606,23 +644,18 @@ void CheckClientDownloadRequestBase::OnURLLoaderComplete(
     bool upload_requested = response.upload();
     MaybeBeginFeedbackForDownload(result, upload_requested,
                                   client_download_request_data_,
-                                  *response_body.get());
+                                  *response_body);
 #endif
   }
 
   // We don't need the loader anymore.
   loader_.reset();
 
-  DownloadFileType::InspectionType inspection_type =
-      FileTypePolicies::GetInstance()
-          ->PolicyForFile(target_file_path_, GURL{}, nullptr)
-          .inspection_type();
   std::string histogram_name = "SBClientDownload.DownloadRequestDuration";
   base::TimeDelta duration = base::TimeTicks::Now() - start_time_;
   base::UmaHistogramTimes("SBClientDownload.DownloadRequestDuration", duration);
 
-  std::string metrics_suffix = "";
-  switch (inspection_type) {
+  switch (request_creation_details_.inspection_type) {
     case DownloadFileType::NONE:
       base::StrAppend(&histogram_name, {".None"});
       break;

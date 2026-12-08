@@ -7,11 +7,12 @@
 
 #include <list>
 #include <memory>
+#include <optional>
 #include <set>
-#include <unordered_set>
 
 #include "base/feature_list.h"
 #include "base/gtest_prod_util.h"
+#include "base/memory/memory_pressure_listener.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
@@ -43,6 +44,7 @@ namespace content {
 
 class RenderFrameHostImpl;
 class SiteInstance;
+class NavigationControllerImpl;
 
 // This feature is used to limit the scope of back-forward cache experiment
 // without enabling it. To control the URLs list by using this feature by
@@ -68,6 +70,13 @@ CONTENT_EXPORT extern const base::FeatureParam<int>
     kBackForwardCacheSizeCacheSize;
 CONTENT_EXPORT extern const base::FeatureParam<int>
     kBackForwardCacheSizeForegroundCacheSize;
+
+// When a prioritized BFCache entry needs to be evicted, it will be kept
+// in the cache instead. Only the latest prioritized entry outside the limit
+// will be handled in this way.
+BASE_FEATURE(kBackForwardCachePrioritizedEntry,
+             "BackForwardCachePrioritizedEntry",
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Controls the interaction between back/forward cache and
 // unload. When enabled, pages with unload handlers may enter the
@@ -135,7 +144,8 @@ struct CONTENT_EXPORT BackForwardCacheCanStoreDocumentResultWithTree {
 class CONTENT_EXPORT BackForwardCacheImpl
     : public BackForwardCache,
       public RenderProcessHostInternalObserver,
-      public StoredPage::Delegate {
+      public StoredPage::Delegate,
+      public base::MemoryPressureListener {
   friend class BackForwardCacheCanStoreTreeResult;
   friend class BackForwardCacheMetrics;
 
@@ -207,9 +217,6 @@ class CONTENT_EXPORT BackForwardCacheImpl
 
   ~BackForwardCacheImpl() override;
 
-  // Returns whether MediaSession's service is allowed for the BackForwardCache.
-  static bool IsMediaSessionServiceAllowed();
-
   // Returns where back/forward cache is allowed for pages with unload handlers.
   static bool IsUnloadAllowed();
 
@@ -234,8 +241,11 @@ class CONTENT_EXPORT BackForwardCacheImpl
   // browser has not received an IPC ACK from the renderer. See also the
   // comments for |RequestedFeatures|. If you always want to include non-sticky
   // features, use GetCompleteBackForwardCacheEligibilityForReporting() instead.
+  // |is_becoming_forward_entry| is true for back navigations, which might
+  // prevent caching if the embedder disallows forward entries.
   BackForwardCacheCanStoreDocumentResultWithTree
-  GetCurrentBackForwardCacheEligibility(RenderFrameHostImpl* render_frame_host);
+  GetCurrentBackForwardCacheEligibility(RenderFrameHostImpl* render_frame_host,
+                                        bool is_becoming_forward_entry);
 
   // Whether a RenderFrameHost could be stored into the BackForwardCache at some
   // point in the future. Different than GetCurrentBackForwardCacheEligibility()
@@ -259,7 +269,8 @@ class CONTENT_EXPORT BackForwardCacheImpl
   // cache, and this result will include them anyway.
   BackForwardCacheCanStoreDocumentResultWithTree
   GetCompleteBackForwardCacheEligibilityForReporting(
-      RenderFrameHostImpl* render_frame_host);
+      RenderFrameHostImpl* render_frame_host,
+      bool is_becoming_forward_entry);
 
   // Moves the specified BackForwardCache entry into the BackForwardCache. It
   // can be reused in a future history navigation by using RestoreEntry(). When
@@ -342,11 +353,11 @@ class CONTENT_EXPORT BackForwardCacheImpl
   // via experiment.
   // The return value may vary depending on if the main frame of the cached page
   // has "Cache-Control: no-store" header.
-  static base::TimeDelta GetTimeToLiveInBackForwardCache(
+  base::TimeDelta GetTimeToLiveInBackForwardCache(
       CacheControlNoStoreContext ccns_context);
 
   // Gets the maximum number of entries the BackForwardCache can hold per tab.
-  static size_t GetCacheSize();
+  size_t GetCacheSize();
 
   // The back-forward cache is experimented on a limited set of URLs. This
   // method returns true if the |url| matches one of those. URL not matching
@@ -389,10 +400,43 @@ class CONTENT_EXPORT BackForwardCacheImpl
   std::list<Entry*> GetEntriesForRenderViewHostImpl(
       const RenderViewHostImpl* rvhi) const;
 
+  // Returns true if the |entry| is forward of the |current_nav_entry_index| in
+  // the session history.
+  bool IsForwardEntry(const std::unique_ptr<Entry>& entry,
+                      NavigationControllerImpl& controller,
+                      int current_nav_entry_index);
+
+  // Called when a history back navigation commits. Records the number of
+  // BackForwardCache entries that are forward of the new committed entry.
+  void RecordForwardEntriesCount(int current_nav_entry_index);
+
+  // LINT.IfChange(BackForwardCacheEntryMatchResult)
+  enum class BackForwardCacheEntryMatchResult {
+    kNoEntries = 0,
+    kNoMatch = 1,
+    kMatchNoIndex = 2,
+    kMatchIndex = 3,
+    kMaxValue = kMatchIndex,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/navigation/enums.xml:BackForwardCacheEntryMatchResult)
+
+  // Called when a navigation commits that is not served from BackForwardCache.
+  // Records whether the |new_url| matches any existing BackForwardCache entry,
+  // and checks for an exact match at |target_nav_entry_index|.
+  void RecordEntryMatch(const GURL& new_url, int target_nav_entry_index);
+
+  bool IsCachingForwardEntriesAllowed() const;
+
   // BackForwardCache overrides:
   void Flush() override;
   void Flush(NotRestoredReason reason) override;
-  void Prune(size_t limit) override;
+  size_t Prune(size_t limit, NotRestoredReason reason) override;
+  void SetEmbedderSuppliedCacheSize(
+      size_t embedder_supplied_cache_size) override;
+  void SetEmbedderSuppliedTimeToLive(
+      base::TimeDelta embedder_supplied_time_to_live) override;
+  void SetEmbedderSuppliedCacheForwardEntriesAllowed(
+      bool embedder_supplied_cache_forward_entries_allowed) override;
   void DisableForTesting(DisableForTestingReason reason) override;
 
   // Evict all entries from the BackForwardCache that match the removal filter.
@@ -409,7 +453,7 @@ class CONTENT_EXPORT BackForwardCacheImpl
 
   // Returns true if we are managing the cache size using foreground and
   // background limits (if finch parameter "foreground_cache_size" > 0).
-  static bool UsingForegroundBackgroundCacheSizeLimit();
+  bool UsingForegroundBackgroundCacheSizeLimit();
 
   // Returns true if one of the BFCache entries has a matching
   // RFH/RFPH/RVH with the same SIG ID/RVH ID.
@@ -426,6 +470,10 @@ class CONTENT_EXPORT BackForwardCacheImpl
 
   // StoredPage::Delegate overrides:
   void RenderViewHostNoLongerStored(RenderViewHostImpl* rvh) override;
+
+  // base::MemoryPressureListener:
+  void OnMemoryPressure(
+      base::MemoryPressureLevel memory_pressure_level) override;
 
   // Construct a tree of NotRestoredReasons for |rfh| without checking the
   // eligibility of all the documents in the frame tree. This should be only
@@ -455,6 +503,10 @@ class CONTENT_EXPORT BackForwardCacheImpl
       const std::optional<url::Origin>& initiator_origin,
       bool require_no_subframes) const;
 
+  // Removes all BackForwardCache entries that have a navigation index greater
+  // than |target_entry_index|.
+  void PruneForwardEntries(int target_entry_index);
+
  private:
   // Destroys all evicted frames in the BackForwardCache.
   void DestroyEvictedFrames();
@@ -463,7 +515,8 @@ class CONTENT_EXPORT BackForwardCacheImpl
   // browser settings, the main document's URL & HTTP status, etc.
   void PopulateReasonsForMainDocument(
       BackForwardCacheCanStoreDocumentResult& result,
-      RenderFrameHostImpl* render_frame_host);
+      RenderFrameHostImpl* render_frame_host,
+      bool is_becoming_forward_entry);
 
   // This enum indicates what features to include when recording
   // NotRestoredReasons.
@@ -484,10 +537,13 @@ class CONTENT_EXPORT BackForwardCacheImpl
   // through its return value.
   // |requested_features| controls whether we include non-sticky reasons in the
   // result.
+  // |is_becoming_forward_entry| indicates whether the |rfh| is becoming a
+  // forward entry.
   BackForwardCacheCanStoreDocumentResultWithTree PopulateReasonsForPage(
       RenderFrameHostImpl* rfh,
       BackForwardCacheCanStoreDocumentResult& flattened_result,
-      RequestedFeatures requested_features);
+      RequestedFeatures requested_features,
+      bool is_becoming_forward_entry);
 
   // Updates the result to include CacheControlNoStore reasons if the flag is
   // on.
@@ -505,13 +561,25 @@ class CONTENT_EXPORT BackForwardCacheImpl
   // with no foregrounded processes. We can be less strict on memory usage of
   // background processes because Android will kill the process if memory
   // becomes scarce.
-  static size_t GetForegroundedEntriesCacheSize();
+  size_t GetForegroundedEntriesCacheSize();
+
+  // Returns the associated NavigationControllerImpl. We can just retrieve it
+  // from the first entry since they all share the same NavigationController.
+  NavigationControllerImpl& GetNavigationController();
 
   // Enforces a limit on the number of entries. Which entries are counted
-  // towards the limit depends on the values of |foregrounded_only|. If it's
-  // true it only considers entries that are associated with a foregrounded
-  // process. Otherwise all entries are considered.
-  size_t EnforceCacheSizeLimitInternal(size_t limit, bool foregrounded_only);
+  // towards the limit depends on the values of `reason`.
+  // If it's `kForegroundCacheLimit`, it only considers entries that are
+  // associated with a foregrounded process. Otherwise all entries are
+  // considered.
+  // If it's
+  // `kCacheLimitPrunedOnModerateMemoryPressure` or
+  // `kCacheLimitPrunedOnCriticalMemoryPressure`, it means the enforcement is
+  // triggered by the `Prune()` method.
+  // This method returns the number of entries in the BFCache.
+  size_t EnforceCacheSizeLimitInternal(
+      size_t limit,
+      BackForwardCacheMetrics::NotRestoredReason reason);
 
   // Updates |process_to_entry_map_| with processes from |entry|. These must
   // be called after adding or removing an entry in |entries_|.
@@ -531,6 +599,11 @@ class CONTENT_EXPORT BackForwardCacheImpl
   // - Ordered from the most recently used to the last recently used.
   // - Once the list is full, the least recently used document is evicted.
   std::list<std::unique_ptr<Entry>> entries_;
+  // The iterator pointing at the entry that was supposed to be evicted, but
+  // since it's a prioritized entry, it will be specially kept in the entry
+  // list.
+  std::list<std::unique_ptr<Entry>>::iterator prioritized_entry_ =
+      entries_.end();
 
   // Keeps track of the observed RenderProcessHosts. This is populated
   // from and kept in sync with |entries_|. The RenderProcessHosts are collected
@@ -658,6 +731,13 @@ class CONTENT_EXPORT BackForwardCacheImpl
     // (instead of the reasons for the whole tree).
     std::optional<EvictionInfo> eviction_info_;
   };
+
+  std::optional<size_t> embedder_supplied_cache_size_;
+  std::optional<base::TimeDelta> embedder_supplied_time_to_live_;
+  std::optional<bool> embedder_supplied_cache_forward_entries_allowed_;
+
+  std::optional<base::MemoryPressureListenerRegistration>
+      memory_pressure_listener_registration_;
 
   base::WeakPtrFactory<BackForwardCacheImpl> weak_factory_;
 

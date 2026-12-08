@@ -17,10 +17,11 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/containers/adapters.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
+#include "base/containers/map_util.h"
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/i18n/case_conversion.h"
@@ -37,10 +38,13 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
+#include "base/types/pass_key.h"
 #include "build/build_config.h"
+#include "components/autofill/core/browser/autofill_ai_form_rationalization.h"
 #include "components/autofill/core/browser/autofill_field.h"
+#include "components/autofill/core/browser/autofill_format_string.h"
+#include "components/autofill/core/browser/autofill_server_prediction.h"
 #include "components/autofill/core/browser/autofill_type.h"
-#include "components/autofill/core/browser/crowdsourcing/randomized_encoder.h"
 #include "components/autofill/core/browser/crowdsourcing/server_prediction_overrides.h"
 #include "components/autofill/core/browser/data_quality/autofill_data_util.h"
 #include "components/autofill/core/browser/data_quality/validation.h"
@@ -49,6 +53,7 @@
 #include "components/autofill/core/browser/form_parsing/autofill_parsing_utils.h"
 #include "components/autofill/core/browser/form_parsing/buildflags.h"
 #include "components/autofill/core/browser/form_parsing/form_field_parser.h"
+#include "components/autofill/core/browser/form_processing/autofill_ai/determine_attribute_types.h"
 #include "components/autofill/core/browser/form_processing/label_processing_util.h"
 #include "components/autofill/core/browser/form_processing/name_processing_util.h"
 #include "components/autofill/core/browser/form_structure_rationalizer.h"
@@ -61,6 +66,7 @@
 #include "components/autofill/core/browser/metrics/prediction_quality_metrics.h"
 #include "components/autofill/core/common/autocomplete_parsing_util.h"
 #include "components/autofill/core/common/autofill_constants.h"
+#include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_internals/log_message.h"
 #include "components/autofill/core/common/autofill_internals/logging_scope.h"
@@ -77,9 +83,9 @@
 #include "components/autofill/core/common/logging/log_buffer.h"
 #include "components/autofill/core/common/signatures.h"
 #include "components/autofill/core/common/unique_ids.h"
-#include "components/autofill_ai/core/browser/autofill_ai_features.h"
 #include "components/security_state/core/security_state.h"
 #include "components/version_info/version_info.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "url/origin.h"
 
 namespace autofill {
@@ -88,86 +94,73 @@ using mojom::SubmissionIndicatorEvent;
 
 namespace {
 
-// Returns true if the scheme given by |url| is one for which autofill is
-// allowed to activate. By default this only returns true for HTTP and HTTPS.
-bool HasAllowedScheme(const GURL& url) {
-  return url.SchemeIsHTTPOrHTTPS();
-}
-
-std::string ServerTypesToString(const AutofillField* field) {
-  const std::vector<
-      AutofillQueryResponse::FormSuggestion::FieldSuggestion::FieldPrediction>&
-      server_types = field->server_predictions();
+std::string ServerTypesToString(const AutofillField& field) {
+  std::vector<std::string_view> server_types =
+      base::ToVector(field.server_predictions(), [](const auto& prediction) {
+        return FieldTypeToStringView(
+            ToSafeFieldType(prediction.type(), NO_SERVER_DATA));
+      });
 
   if (server_types.empty()) {
     return "pending";
   }
 
-  std::ostringstream buffer;
-  for (const auto& field_prediction : server_types) {
-    if (buffer.tellp() > 0) {  // Add comma if buffer is not empty.
-      buffer << ", ";
-    }
-    FieldType server_type =
-        ToSafeFieldType(field_prediction.type(), NO_SERVER_DATA);
-    buffer << FieldTypeToStringView(server_type);
-  }
-  return "[" + buffer.str() + "]";
+  return base::StrCat({"[", base::JoinString(server_types, ", "), "]"});
 }
 
-HeuristicSource GetAvailableRegexHeuristicSource() {
-#if BUILDFLAG(USE_INTERNAL_AUTOFILL_PATTERNS)
-  return GetActiveRegexFeatures().empty()
-             ? HeuristicSource::kDefaultRegexes
-             : HeuristicSource::kExperimentalRegexes;
-#else
-  return HeuristicSource::kLegacyRegexes;
-#endif
+std::string AttributeTypesToString(base::span<const AttributeType> types) {
+  auto attribute_type_to_string = [](AttributeType t) {
+    return base::StrCat(
+        {t.entity_type().name_as_string(), ": ", t.name_as_string()});
+  };
+  return base::StrCat(
+      {"[",
+       base::JoinString(base::ToVector(types, attribute_type_to_string), ", "),
+       "]"});
+}
+
+std::string_view ToYesOrNo(bool value) {
+  return value ? "Yes" : "No";
+}
+
+// Searches in `field_map` for a field matching `field_data` either by
+// `FieldGlobalId` or uniquely by `FieldSignature`. Returns the found field and
+// erases it from `field_map` if found, and `nullptr` otherwise.
+std::unique_ptr<AutofillField> ExtractMatchingFieldToUpdate(
+    const FormFieldData& field_data,
+    std::map<FieldGlobalId, std::unique_ptr<AutofillField>>& field_map) {
+  auto find_unique_signature_match = [&](FieldSignature signature) {
+    auto pred = [&](const auto& p) {
+      return p.second->GetFieldSignature() == signature;
+    };
+    auto it = std::ranges::find_if(field_map, pred);
+    return it != field_map.end() &&
+                   std::ranges::find_if(std::next(it), field_map.end(), pred) ==
+                       field_map.end()
+               ? it
+               : field_map.end();
+  };
+
+  auto it = field_map.find(field_data.global_id());
+  if (it == field_map.end()) {
+    it = find_unique_signature_match(
+        CalculateFieldSignatureForField(field_data));
+  }
+  if (it == field_map.end()) {
+    return nullptr;
+  }
+  std::unique_ptr<AutofillField> field = std::move(it->second);
+  field_map.erase(it);
+  return field;
 }
 
 }  // namespace
 
 FormStructure::FormStructure(const FormData& form)
-    : id_attribute_(form.id_attribute()),
-      name_attribute_(form.name_attribute()),
-      form_name_(form.name()),
-      button_titles_(form.button_titles()),
-      source_url_(form.url()),
-      full_source_url_(form.full_url()),
-      target_url_(form.action()),
-      main_frame_origin_(form.main_frame_origin()),
-      all_fields_are_passwords_(!form.fields().empty()),
-      form_parsed_timestamp_(base::TimeTicks::Now()),
+    : form_parsed_timestamp_(base::TimeTicks::Now()),
       host_frame_(form.host_frame()),
-      version_(form.version()),
-      renderer_id_(form.renderer_id()),
-      child_frames_(form.child_frames()) {
-  // Copy the form fields.
-  for (const FormFieldData& field : form.fields()) {
-    if (!IsCheckable(field.check_status())) {
-      ++active_field_count_;
-    }
-
-    if (field.form_control_type() == FormControlType::kInputPassword) {
-      has_password_field_ = true;
-    } else {
-      all_fields_are_passwords_ = false;
-    }
-
-    fields_.push_back(std::make_unique<AutofillField>(field));
-  }
-
-  form_signature_ = CalculateFormSignature(form);
-  alternative_form_signature_ = CalculateAlternativeFormSignature(form);
-  // Do further processing on the fields, as needed.
-  // Computes the `parseable_name_` of the fields by removing common affixes
-  // from their names.
-  ExtractParseableFieldNames();
-  // Computes the `parseable_label_` of the fields by splitting labels among
-  // consecutive fields by common separators.
-  ExtractParseableFieldLabels();
-  SetFieldTypesFromAutocompleteAttribute();
-  DetermineFieldRanks();
+      renderer_id_(form.renderer_id()) {
+  UpdateFormData(form);
 }
 
 FormStructure::FormStructure(
@@ -201,121 +194,131 @@ void FormStructure::DetermineFieldRanks() {
   }
 }
 
-void FormStructure::DetermineHeuristicTypes(
+void FormStructure::RationalizeAndAssignSections(
     const GeoIpCountryCode& client_country,
+    const LanguageCode& current_page_language,
     LogManager* log_manager) {
-  SCOPED_UMA_HISTOGRAM_TIMER("Autofill.Timing.DetermineHeuristicTypes");
-
-  client_country_ = client_country;
-
-  const LanguageCode& page_language =
-      base::FeatureList::IsEnabled(features::kAutofillPageLanguageDetection)
-          ? current_page_language_
-          : LanguageCode();
-  // The `PatternFile` parameter is overwritten again immediately before
-  // parsing and doesn't matter here.
-  ParsingContext context(client_country_, page_language,
-#if BUILDFLAG(USE_INTERNAL_AUTOFILL_PATTERNS)
-                         PatternFile::kDefault,
-#else
-                         PatternFile::kLegacy,
-#endif
-                         GetActiveRegexFeatures(), log_manager);
-
-  // The active heuristic source might not be a pattern source.
-  std::optional<FieldCandidatesMap> active_predictions;
-  HeuristicSource active_heuristic_source = GetActiveHeuristicSource();
-  if (std::optional<PatternFile> pattern_file =
-          HeuristicSourceToPatternFile(active_heuristic_source)) {
-    context.pattern_file = *pattern_file;
-    active_predictions = ParseFieldTypesWithPatterns(context);
-    AssignBestFieldTypes(*active_predictions, active_heuristic_source);
-  }
-  DetermineNonActiveHeuristicTypes(std::move(active_predictions), context);
-
-  UpdateAutofillCount();
+  // We call AssignSections() before *and* after rationalization because
+  // - rationalization depends on sections and
+  // - sectioning depends on field types, which rationalization may change.
   AssignSections(fields_);
-  RationalizeFormStructure(log_manager);
-  RationalizePhoneNumberFieldsForFilling();
+  FormStructureRationalizer rationalizer(fields_);
+  // Rationalize the form's autocomplete attributes, repeated fields and field
+  // type predictions.
+  rationalizer.RationalizeContentEditables(log_manager);
+  rationalizer.RationalizeAutocompleteAttributes(log_manager);
+  rationalizer.RationalizeFieldTypePredictions(
+      main_frame_origin(), client_country, current_page_language, log_manager);
+  // Rationalize phone number fields so that, in every section, only the first
+  // complete phone number is filled automatically. This is useful for when a
+  // form contains a first phone number and second phone number, which usually
+  // should be distinct.
+  rationalizer.RationalizePhoneNumbersForFilling();
+  AssignSections(fields_);
 
   // Log the field type predicted by rationalization.
   // The sections are mapped to consecutive natural numbers starting at 1.
   std::map<Section, size_t> section_id_map;
   for (const auto& field : fields_) {
-    if (!base::Contains(section_id_map, field->section())) {
+    if (!section_id_map.contains(field->section())) {
       size_t next_section_id = section_id_map.size() + 1;
       section_id_map[field->section()] = next_section_id;
     }
-    field->AppendLogEventIfNotRepeated(RationalizationFieldLogEvent{
-        .field_type = field->Type().GetStorableType(),
-        .section_id = section_id_map[field->section()],
-        .type_changed = field->Type().GetStorableType() !=
-                        field->ComputedType().GetStorableType(),
-    });
-  }
-
-  LogDetermineHeuristicTypesMetrics();
-}
-
-void FormStructure::DetermineNonActiveHeuristicTypes(
-    std::optional<FieldCandidatesMap> active_predictions,
-    ParsingContext& context) {
-#if BUILDFLAG(USE_INTERNAL_AUTOFILL_PATTERNS)
-  if (GetActiveHeuristicSource() == HeuristicSource::kDefaultRegexes) {
-    return;
-  }
-  // When a non-default source is active, shadow predictions between this
-  // non-default source and default are emitted. Compute default predictions.
-  context.pattern_file = PatternFile::kDefault;
-  context.active_features.clear();
-  AssignBestFieldTypes(ParseFieldTypesWithPatterns(context),
-                       HeuristicSource::kDefaultRegexes);
-#endif
-}
-
-// static
-std::vector<FormDataPredictions> FormStructure::GetFieldTypePredictions(
-    base::span<const raw_ptr<FormStructure, VectorExperimental>>
-        form_structures) {
-  std::vector<FormDataPredictions> forms;
-  forms.reserve(form_structures.size());
-  for (const FormStructure* form_structure : form_structures) {
-    FormDataPredictions form;
-    form.data = form_structure->ToFormData();
-    form.signature = form_structure->FormSignatureAsStr();
-    form.alternative_signature = base::NumberToString(
-        form_structure->alternative_form_signature().value());
-
-    for (const auto& field : form_structure->fields_) {
-      FormFieldDataPredictions annotated_field;
-      annotated_field.host_form_signature =
-          base::NumberToString(field->host_form_signature().value());
-      annotated_field.signature = field->FieldSignatureAsStr();
-      annotated_field.heuristic_type =
-          FieldTypeToStringView(field->heuristic_type());
-      if (!field->server_predictions().empty()) {
-        annotated_field.server_type =
-            FieldTypeToStringView(field->server_type());
-      }
-      annotated_field.html_type = FieldTypeToStringView(field->html_type());
-      annotated_field.overall_type = std::string(field->Type().ToStringView());
-      annotated_field.parseable_name =
-          base::UTF16ToUTF8(field->parseable_name());
-      annotated_field.parseable_label =
-          base::UTF16ToUTF8(field->parseable_label());
-      annotated_field.section = field->section().ToString();
-      annotated_field.rank = field->rank();
-      annotated_field.rank_in_signature_group =
-          field->rank_in_signature_group();
-      annotated_field.rank_in_host_form = field->rank_in_host_form();
-      annotated_field.rank_in_host_form_signature_group =
-          field->rank_in_host_form_signature_group();
-      form.fields.push_back(annotated_field);
+    for (FieldType field_type : field->Type().GetTypes()) {
+      field->AppendLogEventIfNotRepeated(RationalizationFieldLogEvent{
+          .field_type = field_type,
+          .section_id = section_id_map[field->section()],
+          .type_changed = field->Type().GetTypes().contains(field_type) !=
+                          field->ComputedType().GetTypes().contains(field_type),
+      });
     }
-
-    forms.push_back(form);
   }
-  return forms;
+}
+
+FormDataPredictions FormStructure::GetFieldTypePredictions() const {
+  CHECK(base::FeatureList::IsEnabled(
+      features::debug::kAutofillShowTypePredictions));
+  FormDataPredictions form;
+  form.data = ToFormData();
+  form.signature = FormSignatureAsStr();
+  form.alternative_signature =
+      base::NumberToString(alternative_form_signature().value());
+  form.structural_form_signature =
+      base::NumberToString(structural_form_signature().value());
+
+  std::map<const AutofillField*, std::vector<AttributeType>>
+      field_to_attribute_types;
+  for (const auto& [section, entities_and_fields] :
+       RationalizeAndDetermineAttributeTypes(fields())) {
+    for (const auto& [entity, fields] : entities_and_fields) {
+      for (const AutofillFieldWithAttributeType& f : fields) {
+        field_to_attribute_types[&*f.field].push_back(f.type);
+      }
+    }
+  }
+
+  const base::flat_map<FieldGlobalId, std::u16string> parseable_names =
+      GetParseableNames(fields_);
+
+  const base::flat_map<FieldGlobalId, std::u16string> parseable_labels =
+      GetParseableLabels(fields_);
+
+  for (const auto& field : fields_) {
+    FormFieldDataPredictions annotated_field;
+    annotated_field.host_form_signature =
+        base::NumberToString(field->host_form_signature().value());
+    annotated_field.signature = field->FieldSignatureAsStr();
+    annotated_field.heuristic_type =
+        FieldTypeToStringView(field->heuristic_type());
+    annotated_field.pwm_ml_type = FieldTypeToStringView(field->heuristic_type(
+        HeuristicSource::kPasswordManagerMachineLearning));
+    if (!field->server_predictions().empty()) {
+      annotated_field.server_type = FieldTypeToStringView(field->server_type());
+    }
+    if (auto it = field_to_attribute_types.find(&*field);
+        it != field_to_attribute_types.end()) {
+      annotated_field.attribute_types = AttributeTypesToString(it->second);
+    }
+    if (base::optional_ref<const AutofillFormatString> format_string =
+            field->format_string()) {
+      annotated_field.format_string = base::UTF16ToUTF8(format_string->value);
+    }
+    annotated_field.html_type = FieldTypeToStringView(field->html_type());
+    annotated_field.overall_type = [&] {
+      AutofillType overall_type = field->Type();
+      if (FieldTypeSet field_types = overall_type.GetTypes();
+          field_types.size() > 1 &&
+          base::FeatureList::IsEnabled(
+              features::debug::
+                  kAutofillUnionTypesSingleTypeInAutofillInformation)) {
+        return FieldTypeToString(*field_types.begin());
+      }
+      return overall_type.ToString();
+    }();
+
+    annotated_field.parseable_name = base::UTF16ToUTF8([&]() {
+      if (auto it = parseable_names.find(field->global_id());
+          it != parseable_names.end()) {
+        return it->second;
+      }
+      return field->name();
+    }());
+    annotated_field.parseable_label = base::UTF16ToUTF8([&]() {
+      if (auto it = parseable_labels.find(field->global_id());
+          it != parseable_labels.end()) {
+        return it->second;
+      }
+      return field->label();
+    }());
+    annotated_field.section = field->section().ToString();
+    annotated_field.rank = field->rank();
+    annotated_field.rank_in_signature_group = field->rank_in_signature_group();
+    annotated_field.rank_in_host_form = field->rank_in_host_form();
+    annotated_field.rank_in_host_form_signature_group =
+        field->rank_in_host_form_signature_group();
+    form.fields.push_back(annotated_field);
+  }
+  return form;
 }
 
 // static
@@ -351,161 +354,126 @@ std::string FormStructure::FormSignatureAsStr() const {
   return base::NumberToString(form_signature().value());
 }
 
-bool FormStructure::IsAutofillable() const {
-  size_t min_required_fields =
-      std::min({kMinRequiredFieldsForHeuristics, kMinRequiredFieldsForQuery,
-                kMinRequiredFieldsForUpload});
-  if (autofill_count() < min_required_fields) {
-    return false;
-  }
-
-  return ShouldBeParsed();
-}
-
 bool FormStructure::IsCompleteCreditCardForm(
     CreditCardFormCompleteness credit_card_form_completeness) const {
-  bool found_cc_expiration =
-      std::ranges::any_of(fields_, [](const auto& field) {
-        return data_util::IsCreditCardExpirationType(
-            field->Type().GetStorableType());
-      });
-  auto has_type = [&](FieldType type) {
-    return std::ranges::any_of(fields_, [&](const auto& field) {
-      return field->Type().GetStorableType() == type;
-    });
-  };
-  bool found_cc_number = has_type(CREDIT_CARD_NUMBER);
+  FieldTypeSet all_cc_types = FieldTypeSet(fields_, [](const auto& field) {
+    return field->Type().GetCreditCardType();
+  });
+  all_cc_types.erase(UNKNOWN_TYPE);
 
+  const bool found_cc_expiration =
+      std::ranges::any_of(all_cc_types, &data_util::IsCreditCardExpirationType);
+  const bool found_cc_number = all_cc_types.contains(CREDIT_CARD_NUMBER);
   switch (credit_card_form_completeness) {
     case CreditCardFormCompleteness::kCompleteCreditCardForm:
       return found_cc_expiration && found_cc_number;
     case CreditCardFormCompleteness::
         kCompleteCreditCardFormIncludingCvcAndName: {
-      bool found_cc_cvc = has_type(CREDIT_CARD_VERIFICATION_CODE);
-      bool found_cc_name =
-          has_type(CREDIT_CARD_NAME_FULL) ||
-          (has_type(CREDIT_CARD_NAME_FIRST) && has_type(CREDIT_CARD_NAME_LAST));
+      const bool found_cc_cvc =
+          all_cc_types.contains(CREDIT_CARD_VERIFICATION_CODE);
+      const bool found_cc_name =
+          all_cc_types.contains(CREDIT_CARD_NAME_FULL) ||
+          (all_cc_types.contains(CREDIT_CARD_NAME_FIRST) &&
+           all_cc_types.contains(CREDIT_CARD_NAME_LAST));
       return found_cc_expiration && found_cc_number && found_cc_cvc &&
              found_cc_name;
     }
   }
 }
 
-void FormStructure::UpdateAutofillCount() {
-  autofill_count_ = 0;
-  for (const auto& field : *this) {
-    if (field && field->IsFieldFillable()) {
-      ++autofill_count_;
+void FormStructure::UpdateFormData(const FormData& form_data) {
+  CHECK_EQ(form_data.global_id(), global_id());
+
+  id_attribute_ = form_data.id_attribute();
+  name_attribute_ = form_data.name_attribute();
+  form_name_ = form_data.name();
+  button_titles_ = form_data.button_titles();
+  source_url_ = form_data.url();
+  full_source_url_ = form_data.full_url();
+  target_url_ = form_data.action();
+  main_frame_origin_ = form_data.main_frame_origin();
+  version_ = form_data.version();
+  child_frames_ = form_data.child_frames();
+
+  // No need to copy these members as it is assumed that
+  // `this->global_id() == form_data.global_id()`.
+  // host_frame_ = form_data.host_frame();
+  // renderer_id_ = form_data.renderer_id();
+
+  // TODO(crbug.com/456719060): Figure out whether those members should be
+  // replicated in `FormStructure`.
+  // form_data.is_gaia_with_skip_save_password_form();
+  // form_data.likely_contains_captcha();
+  // form_data.submission_event();
+  // form_data.username_predictions();
+
+  // This map will contain the Autofill[Type|PredictionSource] of the fields
+  // in the outdated version of the form. They need to be cached and retrieved
+  // later (See comment below on usage of the map).
+  auto types_and_sources = base::MakeFlatMap<
+      FieldGlobalId,
+      std::pair<AutofillType, std::optional<AutofillPredictionSource>>>(
+      fields_, /*comp=*/{}, [](const std::unique_ptr<AutofillField>& field) {
+        return std::pair(field->global_id(),
+                         std::pair(field->Type(), field->PredictionSource()));
+      });
+
+  std::map<FieldGlobalId, std::unique_ptr<AutofillField>> field_map;
+  for (std::unique_ptr<AutofillField>& field : fields_) {
+    field_map[field->global_id()] = std::move(field);
+  }
+
+  std::vector<std::unique_ptr<AutofillField>> fields =
+      base::ToVector(form_data.fields(), [&](const FormFieldData& field_data) {
+        std::unique_ptr<AutofillField> autofill_field =
+            ExtractMatchingFieldToUpdate(field_data, field_map);
+        if (!autofill_field) {
+          // The field was newly added to the form, create an `AutofillField`
+          // from it and add it to the list.
+          return std::make_unique<AutofillField>(field_data);
+        }
+        const bool old_is_autofilled_according_to_renderer =
+            autofill_field->is_autofilled_deprecated(/*pass_key=*/{});
+
+        // The field existed in the cache previously, update the cached members
+        // of `FormFieldData` in `autofill_field` provided by `field_data`.
+        autofill_field->UpdateFieldData(field_data, /*pass_key=*/{});
+
+        if (!base::FeatureList::IsEnabled(features::kAutofillFixIsAutofilled)) {
+          autofill_field->set_is_autofilled_deprecated(
+              old_is_autofilled_according_to_renderer,
+              base::PassKey<FormStructure>());
+        }
+        return autofill_field;
+      });
+
+  fields_ = std::move(fields);
+
+  form_signature_ = CalculateFormSignature(form_data);
+  alternative_form_signature_ = CalculateAlternativeFormSignature(form_data);
+  structural_form_signature_ = CalculateStructuralFormSignature(form_data);
+  // Do further processing on the fields, as needed.
+  SetFieldTypesFromAutocompleteAttribute();
+  DetermineFieldRanks();
+
+  for (const std::unique_ptr<AutofillField>& field : fields_) {
+    if (const std::pair<AutofillType, std::optional<AutofillPredictionSource>>*
+            type_and_source =
+                base::FindOrNull(types_and_sources, field->global_id())) {
+      const auto& [type, source] = *type_and_source;
+      // `AutofillField::overall_type_` can become invalidated between the time
+      // of populating fields and reaching this block (e.g.,
+      // `FormStructure::SetFieldTypesFromAutocompleteAttribute()` calls
+      // `AutofillField::SetHtmlType()` and that function resets it).
+      //
+      // Therefore it is important to maintain the same field type that was
+      // present beforehand, otherwise the recomputation of
+      // `AutofillField::overall_type_` would happen at the next call of
+      // `AutofillField::Type()`, which would do so without accounting for
+      // rationalization.
+      field->SetTypeTo(type, source);
     }
   }
-}
-
-bool FormStructure::ShouldBeParsed(ShouldBeParsedParams params,
-                                   LogManager* log_manager) const {
-  // Exclude URLs not on the web via HTTP(S).
-  if (!HasAllowedScheme(source_url_)) {
-    LOG_AF(log_manager) << LoggingScope::kAbortParsing
-                        << LogMessage::kAbortParsingNotAllowedScheme << *this;
-    return false;
-  }
-
-  if (active_field_count() < params.min_required_fields &&
-      (!all_fields_are_passwords() ||
-       active_field_count() <
-           params.required_fields_for_forms_with_only_password_fields) &&
-      !has_author_specified_types_) {
-    LOG_AF(log_manager) << LoggingScope::kAbortParsing
-                        << LogMessage::kAbortParsingNotEnoughFields
-                        << active_field_count() << *this;
-    return false;
-  }
-
-  // Rule out search forms.
-  if (MatchesRegex<kUrlSearchActionRe>(
-          base::UTF8ToUTF16(target_url_.path_piece()))) {
-    LOG_AF(log_manager) << LoggingScope::kAbortParsing
-                        << LogMessage::kAbortParsingUrlMatchesSearchRegex
-                        << *this;
-    return false;
-  }
-
-  bool has_text_field = std::ranges::any_of(
-      *this, [](const auto& field) { return !field->IsSelectElement(); });
-  if (!has_text_field) {
-    LOG_AF(log_manager) << LoggingScope::kAbortParsing
-                        << LogMessage::kAbortParsingFormHasNoTextfield << *this;
-  }
-  return has_text_field;
-}
-
-bool FormStructure::ShouldRunHeuristics() const {
-  return active_field_count() >= kMinRequiredFieldsForHeuristics &&
-         HasAllowedScheme(source_url_);
-}
-
-bool FormStructure::ShouldRunHeuristicsForSingleFields() const {
-  return active_field_count() > 0 && HasAllowedScheme(source_url_);
-}
-
-bool FormStructure::ShouldBeQueried() const {
-  return (has_password_field_ ||
-          active_field_count() >= kMinRequiredFieldsForQuery) &&
-         ShouldBeParsed();
-}
-
-bool FormStructure::ShouldBeUploaded() const {
-  return active_field_count() >= kMinRequiredFieldsForUpload &&
-         ShouldBeParsed();
-}
-
-bool FormStructure::ShouldUploadUkm(bool require_classified_field) const {
-  if (!ShouldBeParsed()) {
-    return false;
-  }
-
-  auto is_focusable_text_field =
-      [](const std::unique_ptr<AutofillField>& field) {
-        return field->IsTextInputElement() && field->IsFocusable();
-      };
-
-  // Return true if the field is a visible text input field which has predicted
-  // types from heuristics or the server.
-  auto is_focusable_predicted_text_field =
-      [](const std::unique_ptr<AutofillField>& field) {
-        return field->IsTextInputElement() && field->IsFocusable() &&
-               ((field->server_type() != NO_SERVER_DATA &&
-                 field->server_type() != UNKNOWN_TYPE) ||
-                field->heuristic_type() != UNKNOWN_TYPE ||
-                field->html_type() != HtmlFieldType::kUnspecified);
-      };
-
-  size_t num_text_fields = std::ranges::count_if(
-      fields(), require_classified_field ? is_focusable_predicted_text_field
-                                         : is_focusable_text_field);
-  if (num_text_fields == 0) {
-    return false;
-  }
-
-  // If the form contains a single text field and this contains the string
-  // "search" in its name/id/placeholder, the function return false and the form
-  // is not recorded into UKM. The form is considered a search box.
-  if (num_text_fields == 1) {
-    auto it = std::ranges::find_if(
-        fields(), require_classified_field ? is_focusable_predicted_text_field
-                                           : is_focusable_text_field);
-    if (base::ToLowerASCII((*it)->placeholder()).find(u"search") !=
-            std::string::npos ||
-        base::ToLowerASCII((*it)->name()).find(u"search") !=
-            std::string::npos ||
-        base::ToLowerASCII((*it)->label()).find(u"search") !=
-            std::string::npos ||
-        base::ToLowerASCII((*it)->aria_label()).find(u"search") !=
-            std::string::npos) {
-      return false;
-    }
-  }
-
-  return true;
 }
 
 void FormStructure::RetrieveFromCache(const FormStructure& cached_form,
@@ -560,89 +528,45 @@ void FormStructure::RetrieveFromCache(const FormStructure& cached_form,
       continue;
     }
 
-    // TODO: crbug.com/40227496 - Simplify the `switch` statement once
-    // kAutofillFixValueSemantics is launched.
-    // TODO: crbug.com/40227496 - Remove the IsSelectElement()
-    // checks once kAutofillFixValueSemantics is launched.
-    // TODO: crbug.com/40227496 - Update the comments when the experiments are
-    // launched.
-    switch (reason) {
-      case RetrieveFromCacheReason::kFormCacheUpdateAfterParsing:
-      case RetrieveFromCacheReason::kFormCacheUpdateWithoutParsing:
-        // If kAutofillFixValueSemantics is disabled: During form parsing (as in
-        // "assigning field types to fields") the `value` represents the initial
-        // value found at page load and needs to be preserved.
-        if (!field->IsSelectElement() ||
-            base::FeatureList::IsEnabled(
-                features::kAutofillFixInitialValueOfSelect)) {
-          field->set_initial_value(
-              cached_field->value(ValueSemantics::kInitial), /*pass_key=*/{});
-        }
-        break;
-      case RetrieveFromCacheReason::kFormImport:
-        // TODO: crbug.com/40227496 - Group IsSelectElement() checks.
-        if ((!field->IsSelectElement() ||
-             base::FeatureList::IsEnabled(
-                 features::kAutofillFixInitialValueOfSelect)) &&
-            base::FeatureList::IsEnabled(
-                features::kAutofillFixValueSemantics)) {
-          field->set_initial_value(
-              cached_field->value(ValueSemantics::kInitial), /*pass_key=*/{});
-        }
-        // From the perspective of learning user data, text fields containing
-        // default values are equivalent to empty fields. So if the value of
-        // a submitted form corresponds to the initial value of the field, we
-        // clear that value.
-        // Since a website can prefill country and state values based on
-        // GeoIP, we want to hold on to these values.
-        const bool same_value_as_on_page_load =
-            field->value(ValueSemantics::kCurrent) ==
-            cached_field->value(ValueSemantics::kInitial);
-        const bool had_type =
-            cached_field->Type().GetStorableType() > FieldType::UNKNOWN_TYPE ||
-            !cached_field->possible_types().empty();
-        if (!cached_field->value(ValueSemantics::kInitial).empty() &&
-            (!field->IsSelectElement() ||
-             base::FeatureList::IsEnabled(
-                 features::kAutofillFixInitialValueOfSelect)) &&
-            had_type) {
-          field->set_initial_value_changed(!same_value_as_on_page_load);
-        }
-        // TODO: crbug.com/40137859 - The server type hasn't been set yet (it is
-        // set a few lines further down below), so this is trivially true. Once
-        // kAutofillFixCurrentValueInImport is launched, consider adding this
-        // to AutofillField::value_for_import() and running an experiment for
-        // this.
-        const bool field_is_neither_state_nor_country =
-            field->server_type() != ADDRESS_HOME_COUNTRY &&
-            field->server_type() != ADDRESS_HOME_STATE;
-        if ((!field->IsSelectElement() &&
-             !base::FeatureList::IsEnabled(
-                 features::kAutofillFixCurrentValueInImport)) &&
-            same_value_as_on_page_load && field_is_neither_state_nor_country) {
-          field->set_value(std::u16string());
-        }
-        break;
+    field->set_initial_value(cached_field->initial_value(),
+                             /*pass_key=*/{});
+    if (!cached_field->server_predictions().empty()) {
+      // Calling field->set_server_predictions({}) does actually add a
+      // `NO_SERVER_DATA`  prediction to the field, which wouldn't be preserving
+      // the old state of the cached field. An empty
+      // `AutofillField::server_predictions_` means the server response is still
+      // pending, whereas `NO_SERVER_DATA` means the server replied and couldn't
+      // classify the field.
+      field->set_server_predictions(cached_field->server_predictions());
     }
-
-    field->set_server_predictions(cached_field->server_predictions());
-
-    // Preserve state whether the field was autofilled before.
     if (reason == RetrieveFromCacheReason::kFormCacheUpdateWithoutParsing ||
         reason == RetrieveFromCacheReason::kFormCacheUpdateAfterParsing) {
-      field->set_is_autofilled(cached_field->is_autofilled());
+      if (!base::FeatureList::IsEnabled(features::kAutofillFixIsAutofilled)) {
+        field->set_is_autofilled_deprecated(
+            cached_field->is_autofilled_deprecated(/*pass_key=*/{}),
+            base::PassKey<FormStructure>());
+      }
     }
     field->set_autofill_source_profile_guid(
         cached_field->autofill_source_profile_guid());
     field->set_autofilled_type(cached_field->autofilled_type());
     field->set_filling_product(cached_field->filling_product());
-    field->set_may_use_prefilled_placeholder(
-        cached_field->may_use_prefilled_placeholder());
-    field->set_previously_autofilled(cached_field->previously_autofilled());
+    if (!base::FeatureList::IsEnabled(features::kAutofillFixIsAutofilled)) {
+      field->set_is_user_edited_deprecated(
+          cached_field->is_user_edited_deprecated());
+      field->set_previously_autofilled_deprecated(
+          cached_field->previously_autofilled_deprecated());
+    }
+    field->set_field_modifiers(
+        cached_field->field_modifiers(base::PassKey<FormStructure>()),
+        base::PassKey<FormStructure>());
     field->set_did_trigger_suggestions(cached_field->did_trigger_suggestions());
     field->set_was_focused(cached_field->was_focused());
-    field->set_format_string_unless_overruled(
-        cached_field->format_string(), cached_field->format_string_source());
+    if (base::optional_ref<const AutofillFormatString> format_string =
+            cached_field->format_string()) {
+      field->set_format_string_unless_overruled(
+          *format_string, cached_field->format_string_source());
+    }
 
     // During form parsing, we don't care for heuristic field classifications
     // and information derived from the autocomplete attribute as those are
@@ -664,12 +588,8 @@ void FormStructure::RetrieveFromCache(const FormStructure& cached_form,
         field->set_ml_supported_types(cached_ml_types.value());
       }
       field->SetHtmlType(cached_field->html_type(), cached_field->html_mode());
-      if (reason == RetrieveFromCacheReason::kFormCacheUpdateWithoutParsing) {
-        // TODO: crbug.com/392179445 - Also do this for `kFormImport`, i.e.,
-        // remove the `if` condition.
-        field->set_credit_card_number_offset(
-            cached_field->credit_card_number_offset());
-      }
+      field->set_credit_card_number_offset(
+          cached_field->credit_card_number_offset());
       field->set_section(cached_field->section());
       field->set_only_fill_when_focused(cached_field->only_fill_when_focused());
 
@@ -681,8 +601,6 @@ void FormStructure::RetrieveFromCache(const FormStructure& cached_form,
     }
     field->set_field_log_events(cached_field->field_log_events());
   }
-
-  UpdateAutofillCount();
 
   // Preserve timestamp from the cache as a new form from the renderer does not
   // know the parsing/filling history, as this information is computed in the
@@ -698,25 +616,25 @@ void FormStructure::RetrieveFromCache(const FormStructure& cached_form,
   // request.
   form_signature_ = cached_form.form_signature_;
 
+  // Keeping the behavior for structural signature consistent with the main one.
+  // In practice, first-encountered signatures are preserved only for purely
+  // credit card forms.
+  // TODO(crbug.com/431754194): Investigate making the behavior consistent
+  // across all form types.
+  structural_form_signature_ = cached_form.structural_form_signature_;
+
   // Whether the AutofillAI model may be run is set at the same time as the
   // server predictions - it also needs to be retrieved from the cache.
   may_run_autofill_ai_model_ = cached_form.may_run_autofill_ai_model_;
-}
 
-void FormStructure::LogDetermineHeuristicTypesMetrics() {
-  developer_engagement_metrics_ = 0;
-  if (IsAutofillable()) {
-    AutofillMetrics::DeveloperEngagementMetric metric =
-        has_author_specified_types_
-            ? AutofillMetrics::FILLABLE_FORM_PARSED_WITH_TYPE_HINTS
-            : AutofillMetrics::FILLABLE_FORM_PARSED_WITHOUT_TYPE_HINTS;
-    developer_engagement_metrics_ |= 1 << metric;
-    AutofillMetrics::LogDeveloperEngagementMetric(metric);
-  }
+  // The last successfully queried version is set at the same time as the
+  // server predictions - it also needs to be retrieved from the cache to avoid
+  // applying outdated server predictions.
+  last_successfully_queried_version_ =
+      cached_form.last_successfully_queried_version_;
 }
 
 void FormStructure::SetFieldTypesFromAutocompleteAttribute() {
-  has_author_specified_types_ = false;
   std::map<FieldSignature, size_t> field_rank_map;
   for (const std::unique_ptr<AutofillField>& field : fields_) {
     if (!field->parsed_autocomplete()) {
@@ -727,7 +645,6 @@ void FormStructure::SetFieldTypesFromAutocompleteAttribute() {
     // is considered a type hint. This allows a website's author to specify an
     // attribute like autocomplete="other" on a field to disable all Autofill
     // heuristics for the form.
-    has_author_specified_types_ = true;
     if (field->parsed_autocomplete()->field_type ==
         HtmlFieldType::kUnspecified) {
       continue;
@@ -743,92 +660,6 @@ void FormStructure::SetFieldTypesFromAutocompleteAttribute() {
         .html_mode = field->parsed_autocomplete()->mode,
         .rank_in_field_signature_group =
             field_rank_map[field->GetFieldSignature()],
-    });
-  }
-}
-
-bool FormStructure::SetSectionsFromAutocompleteOrReset() {
-  bool has_autocomplete = false;
-  for (const auto& field : fields_) {
-    if (!field->parsed_autocomplete()) {
-      field->set_section(Section());
-      continue;
-    }
-
-    field->set_section(Section::FromAutocomplete(
-        {.section = field->parsed_autocomplete()->section,
-         .mode = field->parsed_autocomplete()->mode}));
-    if (field->section()) {
-      has_autocomplete = true;
-    }
-  }
-  return has_autocomplete;
-}
-
-FieldCandidatesMap FormStructure::ParseFieldTypesWithPatterns(
-    ParsingContext& context) const {
-  FieldCandidatesMap field_type_map;
-
-  if (ShouldRunHeuristics()) {
-    FormFieldParser::ParseFormFields(context, fields_, is_form_element(),
-                                     field_type_map);
-  } else if (ShouldRunHeuristicsForSingleFields()) {
-    FormFieldParser::ParseSingleFields(context, fields_, field_type_map);
-    FormFieldParser::ParseStandaloneCVCFields(context, fields_, field_type_map);
-
-    // For standalone email fields, allow heuristics even when the minimum
-    // number of fields is not met. See similar comments in
-    // `FormFieldParser::ClearCandidatesIfHeuristicsDidNotFindEnoughFields`.
-    // Note that if a form tag is present this behaviour is enabled by default.
-    // The alternative case it relies on
-    // `kAutofillEnableEmailHeuristicOutsideForms` being enabled.
-    const bool parse_standalone_email_fields =
-        is_form_element() ||
-        base::FeatureList::IsEnabled(
-            features::kAutofillEnableEmailHeuristicOutsideForms);
-
-    if (parse_standalone_email_fields) {
-      FormFieldParser::ParseStandaloneEmailFields(context, fields_,
-                                                  field_type_map);
-    }
-  }
-  return field_type_map;
-}
-
-void FormStructure::AssignBestFieldTypes(
-    const FieldCandidatesMap& field_type_map,
-    HeuristicSource heuristic_source) {
-  if (field_type_map.empty()) {
-    return;
-  }
-
-  // Fields can share the same field signature. This map records for each
-  // signature how many fields with the same signature have been observed.
-  auto field_rank_map = base::MakeFlatMap<FieldSignature, size_t>(
-      fields_, std::less<>(), [](const std::unique_ptr<AutofillField>& field) {
-        return std::make_pair(field->GetFieldSignature(), 0);
-      });
-  for (const auto& field : fields_) {
-    auto iter = field_type_map.find(field->global_id());
-    if (iter == field_type_map.end()) {
-      continue;
-    }
-
-    const FieldCandidates& candidates = iter->second;
-    field->set_heuristic_type(heuristic_source, candidates.BestHeuristicType());
-    if (heuristic_source == GetActiveHeuristicSource()) {
-      autofill_metrics::LogLocalHeuristicMatchedAttribute(
-          candidates.BestHeuristicTypeReason());
-    }
-
-    const size_t field_rank = ++field_rank_map.at(field->GetFieldSignature());
-    // Log the field type predicted from local heuristics.
-    field->AppendLogEventIfNotRepeated(HeuristicPredictionFieldLogEvent{
-        .field_type = field->heuristic_type(heuristic_source),
-        .heuristic_source = heuristic_source,
-        .is_active_heuristic_source =
-            GetActiveHeuristicSource() == heuristic_source,
-        .rank_in_field_signature_group = field_rank,
     });
   }
 }
@@ -849,18 +680,13 @@ size_t FormStructure::field_count() const {
 }
 
 const AutofillField* FormStructure::GetFieldById(FieldGlobalId field_id) const {
-  auto it = std::ranges::find(
-      fields_, field_id, [](const auto& field) { return field->global_id(); });
+  auto it = std::ranges::find(fields_, field_id, &FormFieldData::global_id);
   return it != fields_.end() ? it->get() : nullptr;
 }
 
 AutofillField* FormStructure::GetFieldById(FieldGlobalId field_id) {
   return const_cast<AutofillField*>(
       std::as_const(*this).GetFieldById(field_id));
-}
-
-size_t FormStructure::active_field_count() const {
-  return active_field_count_;
 }
 
 bool FormStructure::is_form_element() const {
@@ -894,82 +720,28 @@ FormData FormStructure::ToFormData() const {
   return data;
 }
 
-void FormStructure::ExtractParseableFieldLabels() {
-  std::vector<std::u16string_view> field_labels;
-  field_labels.reserve(field_count());
-  for (const std::unique_ptr<AutofillField>& field : fields_) {
-    if (!field->IsTextInputElement() || !field->IsFocusable()) {
-      continue;
-    }
-    field_labels.push_back(field->label());
-  }
-
-  // Determine the parsable labels and write them back.
-  std::vector<std::u16string_view> parsable_labels =
-      GetParseableLabels(std::move(field_labels));
-  // Iterating through the fields in reverse order is necessary for memory
-  // safety: `field_labels` contains string_views pointing to the labels of the
-  // `fields_`. By splitting shared labels, `field_labels[i]` might reference
-  // `field_labels[i-1]`, meaning that earlier labels need to be overwritten
-  // later.
-  auto it = parsable_labels.rbegin();
-  for (const std::unique_ptr<AutofillField>& field : base::Reversed(fields_)) {
-    if (!field->IsTextInputElement() || !field->IsFocusable()) {
-      continue;
-    }
-    CHECK(it != parsable_labels.rend());
-    if (field->label() != *it &&
-        base::FeatureList::IsEnabled(
-            features::kAutofillEnableSupportForParsingWithSharedLabels)) {
-      field->set_parseable_label(std::u16string(*it));
-    }
-    it++;
-  }
-}
-
-void FormStructure::ExtractParseableFieldNames() {
-  std::vector<std::u16string_view> names = base::ToVector(
-      fields_, [](const auto& f) -> std::u16string_view { return f->name(); });
-  ComputeParseableNames(names);
-  auto names_it = names.begin();
-  for (const std::unique_ptr<AutofillField>& field : fields_) {
-    field->set_parseable_name(std::u16string(*names_it++));
-  }
-}
-
-DenseSet<FormType> FormStructure::GetFormTypes() const {
+DenseSet<FormType> FormStructure::GetFormTypes(
+    AutocompleteUnrecognizedBehavior ac_unrecognized_behavior) const {
   DenseSet<FormType> form_types;
   for (const auto& field : fields_) {
-    if (field->ShouldSuppressSuggestionsAndFillingByDefault()) {
-      // When `kAutofillPredictionsForAutocompleteUnrecognized` is enabled,
-      // types are predicted for fields with unrecognized autocomplete
-      // attribute. They are excluded from the form types, to keep the baseline
-      // for key and quality metrics.
+    if (field->ShouldSuppressSuggestionsAndFillingByDefault(
+            ac_unrecognized_behavior)) {
+      // Types are predicted for fields with unrecognized autocomplete
+      // attribute, but suggestions are suppressed. So we don't want such fields
+      // to affect the key and quality metrics. We therefore exclude them from
+      // the form types.
       form_types.insert(FormType::kUnknownFormType);
     } else {
-      form_types.insert(FieldTypeGroupToFormType(field->Type().group()));
+      form_types.insert_all([&field] {
+        DenseSet<FormType> ts = field->Type().GetFormTypes();
+        if (ts.empty()) {
+          ts = {FormType::kUnknownFormType};
+        }
+        return ts;
+      }());
     }
   }
   return form_types;
-}
-
-void FormStructure::set_randomized_encoder(
-    std::unique_ptr<RandomizedEncoder> encoder) {
-  randomized_encoder_ = std::move(encoder);
-}
-
-void FormStructure::RationalizePhoneNumberFieldsForFilling() {
-  FormStructureRationalizer rationalizer(&fields_);
-  rationalizer.RationalizePhoneNumbersForFilling();
-}
-
-void FormStructure::RationalizeFormStructure(LogManager* log_manager) {
-  FormStructureRationalizer rationalizer(&fields_);
-  rationalizer.RationalizeContentEditables(log_manager);
-  rationalizer.RationalizeAutocompleteAttributes(log_manager);
-  rationalizer.RationalizeFieldTypePredictions(
-      main_frame_origin(), client_country(), current_page_language(),
-      log_manager);
 }
 
 std::ostream& operator<<(std::ostream& buffer, const FormStructure& form) {
@@ -987,6 +759,10 @@ std::ostream& operator<<(std::ostream& buffer, const FormStructure& form) {
                  " (", url::Origin::Create(form.source_url()).Serialize(),
                  ")"});
   buffer << "\n Target URL:" << form.target_url();
+  if (base::FeatureList::IsEnabled(features::kAutofillAiServerModel)) {
+    buffer << "\n May run AutofillAI model: "
+           << ToYesOrNo(form.may_run_autofill_ai_model());
+  }
   for (size_t i = 0; i < form.field_count(); ++i) {
     buffer << "\n Field " << i << ": ";
     const AutofillField* field = form.field(i);
@@ -1009,11 +785,10 @@ std::ostream& operator<<(std::ostream& buffer, const FormStructure& form) {
                    " - ",
                    base::NumberToString(
                        HashFormSignature(field->host_form_signature()))});
-    buffer << "\n  Name: " << field->parseable_name();
+    buffer << "\n  Name: " << field->name();
 
-    auto type = field->Type().ToStringView();
-    auto regex_heuristic_type = FieldTypeToStringView(
-        field->heuristic_type(GetAvailableRegexHeuristicSource()));
+    auto regex_heuristic_type =
+        FieldTypeToStringView(field->heuristic_type(HeuristicSource::kRegexes));
     std::string ml_heuristic_part;
     if (features::kAutofillModelPredictionsAreActive.Get()) {
       auto ml_heuristic_type = FieldTypeToStringView(
@@ -1025,7 +800,7 @@ std::ostream& operator<<(std::ostream& buffer, const FormStructure& form) {
                           FieldTypeToStringView(field->heuristic_type())});
       }
     }
-    std::string server_type = ServerTypesToString(field);
+    std::string server_type = ServerTypesToString(*field);
     const char* is_override =
         field->server_type_prediction_is_override() ? " (manual override)" : "";
     auto html_type_description =
@@ -1039,7 +814,8 @@ std::ostream& operator<<(std::ostream& buffer, const FormStructure& form) {
     }
 
     buffer << "\n  Type: "
-           << base::StrCat({type, " (regex heuristic: ", regex_heuristic_type,
+           << base::StrCat({field->Type().ToString(),
+                            " (regex heuristic: ", regex_heuristic_type,
                             ml_heuristic_part, ", server: ", server_type,
                             is_override, html_type_description, ")"});
     buffer << "\n  Section: " << field->section();
@@ -1049,8 +825,7 @@ std::ostream& operator<<(std::ostream& buffer, const FormStructure& form) {
         0, std::min(field->label().length(), kMaxLabelSize));
     buffer << "\n  Label: " << truncated_label;
 
-    buffer << "\n  Is empty: "
-           << (field->value(ValueSemantics::kCurrent).empty() ? "Yes" : "No");
+    buffer << "\n  Is empty: " << ToYesOrNo(field->value().empty());
   }
   return buffer;
 }
@@ -1078,10 +853,39 @@ LogBuffer& operator<<(LogBuffer& buffer, const FormStructure& form) {
                  " (", url::Origin::Create(form.source_url()).Serialize(),
                  ")"});
   buffer << Tr{} << "Target URL:" << form.target_url();
+  if (base::FeatureList::IsEnabled(features::kAutofillAiServerModel)) {
+    buffer << Tr{} << "May run AutofillAI model: "
+           << ToYesOrNo(form.may_run_autofill_ai_model());
+  }
+
+  std::map<const AutofillField*, std::vector<AttributeType>>
+      field_to_attribute_types;
+  for (const auto& [section, entities_and_fields] :
+       RationalizeAndDetermineAttributeTypes(form.fields())) {
+    for (const auto& [entity, fields] : entities_and_fields) {
+      for (const AutofillFieldWithAttributeType& f : fields) {
+        field_to_attribute_types[&*f.field].push_back(f.type);
+      }
+    }
+  }
+
+  const base::flat_map<FieldGlobalId, std::u16string> parseable_names =
+      GetParseableNames(form.fields());
+
+  const base::flat_map<FieldGlobalId, std::u16string> parseable_labels =
+      GetParseableLabels(form.fields());
+
   for (size_t i = 0; i < form.field_count(); ++i) {
+    const AutofillField* field = form.field(i);
+    const std::u16string& name = [&]() -> const std::u16string& {
+      if (auto it = parseable_names.find(field->global_id());
+          it != parseable_names.end()) {
+        return it->second;
+      }
+      return field->name();
+    }();
     buffer << Tag{"tr"};
     buffer << Tag{"td"} << "Field " << i << ": " << CTag{};
-    const AutofillField* field = form.field(i);
     buffer << Tag{"td"};
     buffer << Tag{"table"};
     buffer << Tr{} << "Identifiers:"
@@ -1103,12 +907,11 @@ LogBuffer& operator<<(LogBuffer& buffer, const FormStructure& form) {
                    " - ",
                    base::NumberToString(
                        HashFormSignature(field->host_form_signature()))});
-    buffer << Tr{} << "Name:" << field->parseable_name();
+    buffer << Tr{} << "Name:" << name;
     buffer << Tr{} << "Placeholder:" << field->placeholder();
 
-    auto type = field->Type().ToStringView();
-    auto regex_heuristic_type = FieldTypeToStringView(
-        field->heuristic_type(GetAvailableRegexHeuristicSource()));
+    auto regex_heuristic_type =
+        FieldTypeToStringView(field->heuristic_type(HeuristicSource::kRegexes));
     std::string ml_heuristic_part;
     if (features::kAutofillModelPredictionsAreActive.Get()) {
       auto ml_heuristic_type = FieldTypeToStringView(
@@ -1120,7 +923,7 @@ LogBuffer& operator<<(LogBuffer& buffer, const FormStructure& form) {
                           FieldTypeToStringView(field->heuristic_type())});
       }
     }
-    std::string server_type = ServerTypesToString(field);
+    std::string server_type = ServerTypesToString(*field);
     if (field->server_type_prediction_is_override()) {
       server_type += " (manual override)";
     }
@@ -1135,26 +938,53 @@ LogBuffer& operator<<(LogBuffer& buffer, const FormStructure& form) {
     }
 
     buffer << Tr{} << "Type:"
-           << base::StrCat({type, " (regex heuristic: ", regex_heuristic_type,
-                            ml_heuristic_part, ", server: ",
-                            server_type, html_type_description, ")"});
+           << base::StrCat({field->Type().ToString(),
+                            " (regex heuristic: ", regex_heuristic_type,
+                            ml_heuristic_part, ", server: ", server_type,
+                            html_type_description, ")"});
+    if (auto it = field_to_attribute_types.find(&*field);
+        it != field_to_attribute_types.end()) {
+      buffer << Tr{} << "Autofill AI AttributeTypes:"
+             << AttributeTypesToString(it->second);
+    }
+    if (base::optional_ref<const AutofillFormatString> format_string =
+            field->format_string()) {
+      std::string_view source;
+      switch (field->format_string_source()) {
+        case AutofillFormatStringSource::kUnset:
+          source = "unset";
+          break;
+        case AutofillFormatStringSource::kHeuristics:
+          source = "heuristic";
+          break;
+        case AutofillFormatStringSource::kModelResult:
+          source = "model";
+          break;
+        case AutofillFormatStringSource::kServer:
+          source = "server";
+          break;
+      }
+      buffer << Tr{} << "Format string:"
+             << base::StrCat({"\"", base::UTF16ToUTF8(format_string->value),
+                              "\" from ", source});
+    }
     buffer << Tr{} << "Section:" << field->section();
 
     constexpr size_t kMaxLabelSize = 100;
-    // TODO(crbug.com/40741721): Remove once shared labels are launched.
-    const std::u16string& label =
-        base::FeatureList::IsEnabled(
-            features::kAutofillEnableSupportForParsingWithSharedLabels)
-            ? field->parseable_label()
-            : field->label();
+    const std::u16string& label = [&]() -> const std::u16string& {
+      if (auto it = parseable_labels.find(field->global_id());
+          it != parseable_labels.end()) {
+        return it->second;
+      }
+      return field->label();
+    }();
     const std::u16string truncated_label =
         label.substr(0, std::min(label.length(), kMaxLabelSize));
     buffer << Tr{} << "Label:" << truncated_label;
 
-    buffer << Tr{} << "Is empty:"
-           << (field->value(ValueSemantics::kCurrent).empty() ? "Yes" : "No");
+    buffer << Tr{} << "Is empty:" << ToYesOrNo(field->value().empty());
     buffer << Tr{} << "Is focusable:"
-           << (field->IsFocusable() ? "Yes (focusable)" : "No (unfocusable)");
+           << (field->is_focusable() ? "Yes (focusable)" : "No (unfocusable)");
     buffer << Tr{} << "Is visible:"
            << (field->is_visible() ? "Yes (visible)" : "No (invisible)");
     buffer << Tr{} << "Ranks: "
@@ -1165,13 +995,6 @@ LogBuffer& operator<<(LogBuffer& buffer, const FormStructure& form) {
                   field->rank(), field->rank_in_signature_group(),
                   field->rank_in_host_form(),
                   field->rank_in_host_form_signature_group());
-    if (field->may_use_prefilled_placeholder().has_value()) {
-      buffer << Tr{} << "Pre-filled value:"
-             << base::StrCat(
-                    {"is classified as ",
-                     (*field->may_use_prefilled_placeholder() ? "a placeholder"
-                                                              : "meaningful")});
-    }
     buffer << CTag{"table"};
     buffer << CTag{"td"};
     buffer << CTag{"tr"};
@@ -1181,18 +1004,17 @@ LogBuffer& operator<<(LogBuffer& buffer, const FormStructure& form) {
   return buffer;
 }
 
-base::flat_map<FieldGlobalId, AutofillType::ServerPrediction>
+base::flat_map<FieldGlobalId, AutofillServerPrediction>
 FormStructure::GetServerPredictions(
-    const std::vector<FieldGlobalId>& field_ids) const {
-  auto predictions =
-      base::MakeFlatMap<FieldGlobalId, AutofillType::ServerPrediction>(
-          field_ids, {}, [](const FieldGlobalId& id) {
-            return std::make_pair(id, AutofillType::ServerPrediction());
-          });
+    base::span<const FieldGlobalId> field_ids) const {
+  auto predictions = base::MakeFlatMap<FieldGlobalId, AutofillServerPrediction>(
+      field_ids, {}, [](const FieldGlobalId& id) {
+        return std::make_pair(id, AutofillServerPrediction());
+      });
   for (const std::unique_ptr<AutofillField>& field : fields_) {
     auto field_in_predictions = predictions.find(field->global_id());
     if (field_in_predictions != predictions.end()) {
-      field_in_predictions->second = AutofillType::ServerPrediction(*field);
+      field_in_predictions->second = AutofillServerPrediction(*field);
     }
   }
   return predictions;
@@ -1200,7 +1022,7 @@ FormStructure::GetServerPredictions(
 
 base::flat_map<FieldGlobalId, FieldType> FormStructure::GetHeuristicPredictions(
     HeuristicSource source,
-    const std::vector<FieldGlobalId>& field_ids) const {
+    base::span<const FieldGlobalId> field_ids) const {
   auto predictions = base::MakeFlatMap<FieldGlobalId, FieldType>(
       field_ids, {}, [](const FieldGlobalId& id) {
         return std::make_pair(id, NO_SERVER_DATA);

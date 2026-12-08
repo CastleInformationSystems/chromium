@@ -50,6 +50,9 @@
 
 namespace content {
 
+// The path to the generated strings.m.js file.
+constexpr char kStringsJsPath[] = "strings.m.js";
+
 // static
 WebUIDataSource* WebUIDataSource::CreateAndAdd(BrowserContext* browser_context,
                                                const std::string& source_name) {
@@ -61,7 +64,7 @@ WebUIDataSource* WebUIDataSource::CreateAndAdd(BrowserContext* browser_context,
 // static
 void WebUIDataSource::Update(BrowserContext* browser_context,
                              const std::string& source_name,
-                             const base::Value::Dict& update) {
+                             const base::DictValue& update) {
   URLDataManager::UpdateWebUIDataSource(browser_context, source_name,
                                         std::move(update));
 }
@@ -130,8 +133,6 @@ void GetDataResourceBytesOnWorkerThreadFromDisk(
 }
 #endif  // BUILDFLAG(LOAD_WEBUI_FROM_DISK)
 
-const int kNonExistentResource = -1;
-
 }  // namespace
 
 // Internal class to hide the fact that WebUIDataSourceImpl implements
@@ -145,7 +146,7 @@ class WebUIDataSourceImpl::InternalDataSource : public URLDataSource {
   // URLDataSource implementation.
   std::string GetSource() override { return parent_->GetSource(); }
   std::string GetMimeType(const GURL& url) override {
-    return parent_->GetMimeType(url);
+    return std::string(parent_->GetMimeType(url));
   }
   void StartDataRequest(const GURL& url,
                         const WebContents::Getter& wc_getter,
@@ -155,8 +156,9 @@ class WebUIDataSourceImpl::InternalDataSource : public URLDataSource {
   bool AllowCaching() override { return false; }
   std::string GetContentSecurityPolicy(
       network::mojom::CSPDirectiveName directive) override {
-    if (parent_->csp_overrides_.contains(directive)) {
-      return parent_->csp_overrides_.at(directive);
+    if (auto it = parent_->csp_overrides_.find(directive);
+        it != parent_->csp_overrides_.end()) {
+      return it->second;
     } else if (directive == network::mojom::CSPDirectiveName::FrameAncestors) {
       std::string frame_ancestors;
       if (parent_->frame_ancestors_.size() == 0)
@@ -206,8 +208,7 @@ class WebUIDataSourceImpl::InternalDataSource : public URLDataSource {
 WebUIDataSourceImpl::WebUIDataSourceImpl(const std::string& source_name)
     : URLDataSourceImpl(source_name,
                         std::make_unique<InternalDataSource>(this)),
-      source_name_(source_name),
-      default_resource_(kNonExistentResource) {
+      source_name_(source_name) {
   // |source_name| is assumed to match one of the following patterns:
   //
   // some-host
@@ -252,7 +253,7 @@ void WebUIDataSourceImpl::AddLocalizedStrings(
 }
 
 void WebUIDataSourceImpl::AddLocalizedStrings(
-    const base::Value::Dict& localized_strings) {
+    const base::DictValue& localized_strings) {
   localized_strings_.Merge(localized_strings.Clone());
   ui::TemplateReplacementsFromDictionaryValue(localized_strings,
                                               &replacements_);
@@ -298,7 +299,7 @@ void WebUIDataSourceImpl::AddResourcePaths(
 }
 
 void WebUIDataSourceImpl::SetDefaultResource(int resource_id) {
-  default_resource_ = resource_id;
+  AddResourcePath("", resource_id);
 }
 
 void WebUIDataSourceImpl::SetRequestFilter(
@@ -367,7 +368,7 @@ void WebUIDataSourceImpl::EnsureLoadTimeDataDefaultsAdded() {
 
   add_load_time_data_defaults_ = false;
   std::string locale = GetContentClient()->browser()->GetApplicationLocale();
-  base::Value::Dict defaults;
+  base::DictValue defaults;
   webui::SetLoadTimeDataDefaults(locale, &defaults);
   AddLocalizedStrings(defaults);
 }
@@ -400,14 +401,36 @@ url::Origin WebUIDataSourceImpl::GetOrigin() {
   return result;
 }
 
+void WebUIDataSourceImpl::SetResourcePathToResponse(std::string_view path,
+                                                    std::string_view content) {
+  CHECK(path != kStringsJsPath);
+  path_to_response_map_[std::string(path)] = std::string(content);
+}
+
+void WebUIDataSourceImpl::PopulateWebUIResources(
+    base::flat_map<std::string, std::string>& resource_map) const {
+  CHECK(!resource_map.contains(kStringsJsPath));
+  for (const auto& [path, content] : path_to_response_map_) {
+    resource_map[path] = content;
+  }
+
+  // Set strings last so that it won't be overridden by any other resources.
+  if (use_strings_js_) {
+    std::string generated_js;
+    webui::AppendJsonJS(localized_strings_, &generated_js,
+                        /*from_js_module=*/true);
+    resource_map[kStringsJsPath] = std::move(generated_js);
+  }
+}
+
 void WebUIDataSourceImpl::SetSupportedScheme(std::string_view scheme) {
   CHECK(!supported_scheme_.has_value());
 
   supported_scheme_ = scheme;
 }
 
-std::string WebUIDataSourceImpl::GetMimeType(const GURL& url) const {
-  const std::string_view file_path = url.path_piece();
+std::string_view WebUIDataSourceImpl::GetMimeType(const GURL& url) const {
+  const std::string_view file_path = url.path();
 
   if (base::EndsWith(file_path, ".css", base::CompareCase::INSENSITIVE_ASCII)) {
     return "text/css";
@@ -512,7 +535,7 @@ void WebUIDataSourceImpl::SendLocalizedStringsAsJSON(
       base::MakeRefCounted<base::RefCountedString>(std::move(template_data)));
 }
 
-const base::Value::Dict* WebUIDataSourceImpl::GetLocalizedStrings() const {
+const base::DictValue* WebUIDataSourceImpl::GetLocalizedStrings() const {
   return &localized_strings_;
 }
 
@@ -521,13 +544,10 @@ bool WebUIDataSourceImpl::ShouldReplaceI18nInJS() const {
 }
 
 int WebUIDataSourceImpl::URLToIdrOrDefault(const GURL& url) const {
-  const std::string path(url.path_piece().substr(1));
+  const std::string path(url.path().substr(1));
   auto it = path_to_idr_map_.find(path);
   if (it != path_to_idr_map_.end())
     return it->second;
-
-  if (default_resource_ != kNonExistentResource)
-    return default_resource_;
 
   // Use GetMimeType() to check for most file requests. It returns text/html by
   // default regardless of the extension if it does not match a different file

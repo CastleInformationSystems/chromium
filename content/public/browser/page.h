@@ -82,6 +82,9 @@ class CONTENT_EXPORT Page : public base::SupportsUserData {
   // |callback| may be called after the WebContents has been destroyed.
   // This must be invoked on the UI thread, |callback| will be invoked on the UI
   // thread.
+  // TODO(https://crbug.com/452053908): Replace usage with PageManifestManager
+  // with PrimaryPageChanged, and eventually remove this GetManifest and
+  // WebContentsObserver::DidUpdateWebManifestURL.
   virtual void GetManifest(GetManifestCallback callback) = 0;
 
   // Returns true iff this Page is primary for the associated `WebContents`
@@ -105,17 +108,9 @@ class CONTENT_EXPORT Page : public base::SupportsUserData {
   // Returns the MIME type bound to the Page contents after a navigation.
   virtual const std::string& GetContentsMimeType() const = 0;
 
-  // Test version of `PageImpl::SetResizable` to allow tests outside of
-  // //content to simulate the value normally set by the
-  // window.setResizable(bool) API.
-  virtual void SetResizableForTesting(std::optional<bool> resizable) = 0;
-  // Returns the value set by `window.setResizable(bool)` API or `std::nullopt`
-  // if unset which can override `BrowserView::CanResize`.
-  virtual std::optional<bool> GetResizable() = 0;
-
 #if BUILDFLAG(IS_ANDROID)
   // Returns a reference to Page Java counterpart.
-  virtual const base::android::JavaRef<jobject>& GetJavaPage() = 0;
+  virtual base::android::ScopedJavaLocalRef<jobject> GetJavaPage() = 0;
 #endif
 
  private:

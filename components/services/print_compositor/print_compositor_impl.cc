@@ -8,7 +8,6 @@
 #include <tuple>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/logging.h"
 #include "base/memory/discardable_memory.h"
 #include "base/task/single_thread_task_runner.h"
@@ -33,7 +32,7 @@
 #include "ui/accessibility/ax_tree_update.h"
 
 #if BUILDFLAG(IS_WIN)
-#include "content/public/child/dwrite_font_proxy_init_win.h"
+#include "content/public/child/font_integration_init.h"
 #include "printing/backend/win_helper.h"  // nogncheck
 #elif BUILDFLAG(IS_APPLE)
 #include "third_party/blink/public/platform/platform.h"
@@ -43,7 +42,6 @@
 #endif
 
 #if BUILDFLAG(ENTERPRISE_WATERMARK)
-#include "components/enterprise/watermarking/features.h"  // nogncheck
 #include "components/enterprise/watermarking/mojom/watermark.mojom.h"  // nogncheck
 #include "components/enterprise/watermarking/watermark.h"  // nogncheck
 #endif
@@ -74,9 +72,11 @@ sk_sp<SkDocument> MakeDocument(
       generate_document_outline, &stream);
 }
 
+}  // namespace
+
 #if BUILDFLAG(ENTERPRISE_WATERMARK)
 
-void DrawWatermarkBlock(
+void DrawEnterpriseWatermark(
     SkCanvas* canvas,
     SkSize size,
     const watermark::mojom::WatermarkBlockPtr& watermark_block) {
@@ -86,7 +86,7 @@ void DrawWatermarkBlock(
   base::ReadOnlySharedMemoryMapping mapping =
       watermark_block->serialized_skpicture.Map();
   if (!mapping.IsValid()) {
-    DLOG(ERROR)
+    LOG(ERROR)
         << "Error serializing the watermark block received from the browser";
     return;
   }
@@ -97,30 +97,6 @@ void DrawWatermarkBlock(
   enterprise_watermark::DrawWatermark(canvas, picture.get(),
                                       watermark_block->width,
                                       watermark_block->height, size);
-}
-
-#endif
-
-}  // namespace
-
-#if BUILDFLAG(ENTERPRISE_WATERMARK)
-
-void DrawEnterpriseWatermark(
-    SkCanvas* canvas,
-    SkSize size,
-    const watermark::mojom::WatermarkBlockPtr& watermark_block) {
-  if (!base::FeatureList::IsEnabled(
-          enterprise_watermark::features::kEnablePrintWatermark)) {
-    return;
-  }
-  DrawWatermarkBlock(canvas, size, watermark_block);
-}
-
-void DrawWatermarkBlockForTesting(
-    SkCanvas* canvas,
-    SkSize size,
-    const watermark::mojom::WatermarkBlockPtr& watermark_block) {
-  DrawWatermarkBlock(canvas, size, watermark_block);
 }
 
 #endif
@@ -148,8 +124,8 @@ PrintCompositorImpl::PrintCompositorImpl(
     return;
 
 #if BUILDFLAG(IS_WIN)
-  // Initialize direct write font proxy so skia can use it.
-  content::InitializeDWriteFontProxy();
+  // Initialize child process font integration so skia can use it.
+  content::InitializeFontIntegration();
 #endif
 
   // Hook up blink's codecs so skia can call them.
@@ -175,13 +151,13 @@ PrintCompositorImpl::PrintCompositorImpl(
 
 PrintCompositorImpl::~PrintCompositorImpl() {
 #if BUILDFLAG(IS_WIN)
-  content::UninitializeDWriteFontProxy();
+  content::UninitializeFontIntegration();
 #endif
 }
 
 void PrintCompositorImpl::NotifyUnavailableSubframe(uint64_t frame_guid) {
   // Add this frame into the map.
-  DCHECK(!base::Contains(frame_info_map_, frame_guid));
+  DCHECK(!frame_info_map_.contains(frame_guid));
   auto& frame_info =
       frame_info_map_.emplace(frame_guid, std::make_unique<FrameInfo>())
           .first->second;
@@ -205,7 +181,7 @@ void PrintCompositorImpl::AddSubframeContent(
   }
 
   // Add this frame and its serialized content.
-  DCHECK(!base::Contains(frame_info_map_, frame_guid));
+  DCHECK(!frame_info_map_.contains(frame_guid));
   frame_info_map_.emplace(frame_guid, std::make_unique<FrameInfo>(
                                           mapping.GetMemoryAsSpan<uint8_t>(),
                                           subframe_content_map));
@@ -221,7 +197,7 @@ void PrintCompositorImpl::AddSubframeContent(
   std::vector<uint64_t> pending_subframes;
   for (auto& subframe_content : subframe_content_map) {
     auto subframe_guid = subframe_content.second;
-    if (!base::Contains(frame_info_map_, subframe_guid))
+    if (!frame_info_map_.contains(subframe_guid))
       pending_subframes.push_back(subframe_guid);
   }
 
@@ -380,7 +356,7 @@ void PrintCompositorImpl::HandleCompositionRequest(
     CompositePagesCallback callback) {
   base::ReadOnlySharedMemoryMapping mapping = serialized_content.Map();
   if (!mapping.IsValid()) {
-    DLOG(ERROR) << "HandleCompositionRequest: Cannot map input.";
+    LOG(ERROR) << "HandleCompositionRequest: Cannot map input.";
     std::move(callback).Run(mojom::PrintCompositor::Status::kHandleMapError,
                             base::ReadOnlySharedMemoryRegion());
     return;
@@ -435,7 +411,7 @@ mojom::PrintCompositor::Status PrintCompositorImpl::CompositePages(
   SkMemoryStream stream(serialized_content.data(), serialized_content.size());
   int page_count = SkMultiPictureDocument::ReadPageCount(&stream);
   if (!page_count) {
-    DLOG(ERROR) << "CompositePages: No page is read.";
+    LOG(ERROR) << "CompositePages: No page is read.";
     return mojom::PrintCompositor::Status::kContentFormatError;
   }
 
@@ -444,7 +420,7 @@ mojom::PrintCompositor::Status PrintCompositorImpl::CompositePages(
       DeserializationProcs(&subframes, &typefaces_, &images_);
   if (!SkMultiPictureDocument::Read(&stream, pages.data(), page_count,
                                     &procs)) {
-    DLOG(ERROR) << "CompositePages: Page reading failed.";
+    LOG(ERROR) << "CompositePages: Page reading failed.";
     return mojom::PrintCompositor::Status::kContentFormatError;
   }
 
@@ -481,7 +457,7 @@ mojom::PrintCompositor::Status PrintCompositorImpl::CompositePages(
   base::MappedReadOnlyRegion region_mapping =
       base::ReadOnlySharedMemoryRegion::Create(wstream.bytesWritten());
   if (!region_mapping.IsValid()) {
-    DLOG(ERROR) << "CompositePages: Cannot create new shared memory region.";
+    LOG(ERROR) << "CompositePages: Cannot create new shared memory region.";
     return mojom::PrintCompositor::Status::kHandleMapError;
   }
 
@@ -561,8 +537,8 @@ void PrintCompositorImpl::FinishDocumentRequest(
     region = std::move(region_mapping.region);
     status = mojom::PrintCompositor::Status::kSuccess;
   } else {
-    DLOG(ERROR) << "FinishDocumentRequest: "
-                << "Cannot create new shared memory region.";
+    LOG(ERROR) << "FinishDocumentRequest: "
+               << "Cannot create new shared memory region.";
     status = mojom::PrintCompositor::Status::kHandleMapError;
   }
 

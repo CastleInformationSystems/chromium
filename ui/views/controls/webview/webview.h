@@ -8,24 +8,38 @@
 #include <stdint.h>
 
 #include <memory>
+#include <string>
+#include <utility>
 
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
-#include "ui/accessibility/ax_mode_observer.h"
+#include "ui/accessibility/platform/ax_mode_observer.h"
 #include "ui/accessibility/platform/ax_platform.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
+#include "ui/views/accessibility/tree/widget_ax_manager_observer.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/controls/webview/webview_export.h"
 #include "ui/views/metadata/view_factory.h"
 #include "ui/views/view.h"
 #include "ui/views/view_tracker.h"
+#include "ui/views/view_utils.h"
+
+class GURL;
+
+namespace content {
+class BrowserContext;
+class WebContents;
+}  // namespace content
 
 namespace views {
+
+class WidgetAXManager;
 
 // Provides a view of a WebContents instance.  WebView can be used standalone,
 // creating and displaying an internally-owned WebContents; or within a full
@@ -44,7 +58,8 @@ namespace views {
 class WEBVIEW_EXPORT WebView : public View,
                                public content::WebContentsDelegate,
                                public content::WebContentsObserver,
-                               public ui::AXModeObserver {
+                               public ui::AXModeObserver,
+                               public WidgetAXManagerObserver {
   METADATA_HEADER(WebView, View)
 
  public:
@@ -58,7 +73,11 @@ class WEBVIEW_EXPORT WebView : public View,
     kNoUpgrade,
   };
 
+  using ReturnCrashOverlayToOwnerCallback =
+      base::OnceCallback<void(std::unique_ptr<View>)>;
   using WebContentsAttachedCallback = base::RepeatingCallback<void(WebView*)>;
+  using WebContentsDetachedCallback = base::RepeatingCallback<void(WebView*)>;
+  using WebContentsFocusedCallback = base::RepeatingCallback<void(WebView*)>;
 
   explicit WebView(content::BrowserContext* browser_context = nullptr);
 
@@ -71,13 +90,16 @@ class WEBVIEW_EXPORT WebView : public View,
 
   // This creates a WebContents if |browser_context_| has been set and there is
   // not yet a WebContents associated with this WebView, otherwise it will
-  // return a nullptr.
+  // return the existing web contents. `url` is used to create a `SiteInstance`
+  // for the `WebContents`. If `url` is empty, a default `SiteInstance` will be
+  // used.
   content::WebContents* GetWebContents(
+      const GURL& url = GURL(),
       base::Location creator_location = base::Location::Current());
 
   // WebView does not assume ownership of WebContents set via this method, only
   // those it implicitly creates via GetWebContents() above.
-  void SetWebContents(content::WebContents* web_contents);
+  virtual void SetWebContents(content::WebContents* web_contents);
 
   content::BrowserContext* GetBrowserContext();
   void SetBrowserContext(content::BrowserContext* browser_context);
@@ -101,6 +123,7 @@ class WEBVIEW_EXPORT WebView : public View,
   //         a continuous size operation completes. This allows for smoother
   //         resizing performance during interactive resizes and animations.
   void SetFastResize(bool fast_resize);
+  bool GetFastResize() const;
 
   // If enabled, this will make the WebView's preferred size dependent on the
   // WebContents' size.
@@ -116,9 +139,49 @@ class WEBVIEW_EXPORT WebView : public View,
   // `crashed_overlay_view`.
   void SetCrashedOverlayView(View* crashed_overlay_view);
 
+  // Takes ownership of `crashed_overlay_view` and shows it when the web
+  // contents is in a crashed state. If the web_contents is cleared, the view
+  // is returned to the caller via `return_to_owner`. By default, ownership is
+  // not returned in any the view is destroyed. Returns the raw pointer for
+  // callers that may want to hold a pointer to the view.
+  template <typename T>
+  T* TakeCrashedOverlayView(
+      std::unique_ptr<T> crashed_overlay_view,
+      ReturnCrashOverlayToOwnerCallback return_to_owner = base::DoNothing()) {
+    T* view_ptr = crashed_overlay_view.get();
+    TakeCrashedOverlayViewImpl(std::move(crashed_overlay_view),
+                               std::move(return_to_owner));
+    return view_ptr;
+  }
+
+  std::nullptr_t TakeCrashedOverlayView(std::nullptr_t);
+
+  // Detaches and returns the current crash overlay view. null if unavailable.
+  // Because this is directly detaching the crash overlay view, ownership will
+  // NOT be returned to the caller of TakeCrashedOverlayView.
+  template <typename T = View>
+  std::unique_ptr<T> DetachCrashedOverlayView() {
+    std::unique_ptr<View> old_view = DetachCrashedOverlayViewImpl();
+    if (old_view) {
+      std::unique_ptr<T> typed_old_view =
+          views::AsViewClass<T>(std::move(old_view));
+      CHECK(typed_old_view);
+      return typed_old_view;
+    }
+    return nullptr;
+  }
+
   // Adds a callback for when a WebContents is attached to this WebView.
   base::CallbackListSubscription AddWebContentsAttachedCallback(
       WebContentsAttachedCallback callback);
+
+  // Adds a callback for when a WebContents is detached from this WebView.
+  base::CallbackListSubscription AddWebContentsDetachedCallback(
+      WebContentsDetachedCallback callback);
+
+  // Adds a callback for when the attached WebContents is focused.
+  base::CallbackListSubscription AddWebContentsFocusedCallback(
+      WebContentsFocusedCallback callback);
 
   // Sets whether this is the primary web contents for the window.
   void set_is_primary_web_contents_for_window(bool is_primary) {
@@ -196,13 +259,28 @@ class WEBVIEW_EXPORT WebView : public View,
   // Override from ui::AXModeObserver
   void OnAXModeAdded(ui::AXMode mode) override;
 
+  // WidgetAXManagerObserver:
+  void OnWidgetAXManagerEnabled() override;
+
+  bool IsWebContentsAlive() const;
+
  private:
   friend class WebViewUnitTest;
+
+  void TakeCrashedOverlayViewImpl(
+      std::unique_ptr<View> crashed_overlay_view,
+      ReturnCrashOverlayToOwnerCallback return_to_owner);
+  std::unique_ptr<View> DetachCrashedOverlayViewImpl();
+
+  bool IsObservingAXModeForTesting();
+  bool IsObservingWidgetAXManagerForTesting();
 
   void AttachWebContentsNativeView();
   void DetachWebContentsNativeView();
   void UpdateCrashedOverlayView();
+  void UpdateNativeViewHostAccessibleParent();
   void NotifyAccessibilityWebContentsChanged();
+  void HandleWidgetAXManagerEnablement();
 
   // Called when the main frame in the renderer becomes present.
   void SetUpNewMainFrame(content::RenderFrameHost* frame_host);
@@ -214,19 +292,26 @@ class WEBVIEW_EXPORT WebView : public View,
   // EnableSizingFromWebContents() has been called. This should only be called
   // for main frames; other frames can not have auto resize set.
   void MaybeEnableAutoResize(content::RenderFrameHost* frame_host);
+  void EnsureHostNodeReplacementRegistration();
+  void ClearHostNodeReplacementRegistration();
 
   // Create a regular or test web contents (based on whether we're running
   // in a unit test or not).
   std::unique_ptr<content::WebContents> CreateWebContents(
       content::BrowserContext* browser_context,
-      base::Location creator_location = base::Location::Current());
+      const GURL& url,
+      base::Location creator_location);
 
   const raw_ptr<NativeViewHost> holder_ =
       AddChildView(std::make_unique<NativeViewHost>());
   base::ScopedObservation<ui::AXPlatform, ui::AXModeObserver>
       ax_mode_observation_{this};
+  base::ScopedObservation<WidgetAXManager, WidgetAXManagerObserver>
+      widget_ax_manager_observation_{this};
   // Non-NULL if |web_contents()| was created and is owned by this WebView.
   std::unique_ptr<content::WebContents> wc_owner_;
+  // Returns ownership of a crashed overlay view.
+  ReturnCrashOverlayToOwnerCallback return_crashed_overlay_to_owner_;
   // Set to true when |holder_| is letterboxed (scaled to be smaller than this
   // view, to preserve its aspect ratio).
   bool is_letterboxing_ = false;
@@ -236,6 +321,7 @@ class WEBVIEW_EXPORT WebView : public View,
   bool is_primary_web_contents_for_window_ = false;
 
   bool lock_child_ax_tree_id_override_ = false;
+  std::string host_node_replacement_id_;
 
   // Minimum and maximum sizes to determine WebView bounds for auto-resizing.
   // Empty if auto resize is not enabled.
@@ -245,6 +331,13 @@ class WEBVIEW_EXPORT WebView : public View,
   // List of subscriptions listening for new WebContents being attached to this
   // WebView.
   base::RepeatingCallbackList<void(WebView*)> web_contents_attached_callbacks_;
+
+  // List of subscriptions listening for the WebContents being detached from
+  // this WebView.
+  base::RepeatingCallbackList<void(WebView*)> web_contents_detached_callbacks_;
+
+  // List of subscriptions listening for attached WebContents being focused.
+  base::RepeatingCallbackList<void(WebView*)> web_contents_focused_callbacks_;
 };
 
 BEGIN_VIEW_BUILDER(WEBVIEW_EXPORT, WebView, View)

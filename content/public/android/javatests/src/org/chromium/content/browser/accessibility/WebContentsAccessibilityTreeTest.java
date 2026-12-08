@@ -6,30 +6,32 @@ package org.chromium.content.browser.accessibility;
 
 import static org.chromium.content.browser.accessibility.AccessibilityContentShellActivityTestRule.NODE_ERROR;
 import static org.chromium.content.browser.accessibility.AccessibilityContentShellActivityTestRule.RESULTS_NULL;
-import static org.chromium.content.browser.accessibility.AccessibilityContentShellTestUtils.sClassNameMatcher;
 
 import android.annotation.SuppressLint;
 
-import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.test.filters.SmallTest;
 
 import org.junit.Assert;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import org.chromium.base.AconfigFlaggedApiDelegate;
+import org.chromium.base.CommandLine;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.base.test.util.TestAnimations;
+import org.chromium.content.common.ContentInternalFeatures;
 import org.chromium.content_public.browser.ContentFeatureList;
 import org.chromium.content_public.browser.test.ContentJUnit4ClassRunner;
+import org.chromium.content_public.common.ContentSwitches;
 import org.chromium.ui.test.util.DeviceRestriction;
 
 /** Tests for WebContentsAccessibilityImpl integration with accessibility services. */
@@ -37,7 +39,15 @@ import org.chromium.ui.test.util.DeviceRestriction;
 @SuppressLint("VisibleForTests")
 @Batch(Batch.PER_CLASS)
 @Restriction(DeviceRestriction.RESTRICTION_TYPE_NON_AUTO)
-@DisableFeatures(ContentFeatureList.ACCESSIBILITY_UNIFIED_SNAPSHOTS)
+@DisableFeatures({
+    ContentFeatureList.ACCESSIBILITY_UNIFIED_SNAPSHOTS,
+    ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API
+})
+@EnableFeatures({
+    ContentFeatureList.ACCESSIBILITY_DEPRECATE_TYPE_ANNOUNCE,
+    ContentFeatureList.ACCESSIBILITY_EXTENDED_SELECTION,
+    ContentFeatureList.ACCESSIBILITY_SET_SELECTABLE_ON_ALL_NODES_WITH_TEXT
+})
 @TestAnimations.EnableAnimations
 public class WebContentsAccessibilityTreeTest {
     // File path that holds all the relevant tests.
@@ -54,6 +64,21 @@ public class WebContentsAccessibilityTreeTest {
     @Rule
     public AccessibilityContentShellActivityTestRule mActivityTestRule =
             new AccessibilityContentShellActivityTestRule();
+
+    @Before
+    public void setUp() {
+        // Needed for `interestfor` in test_nameFromPopovertargetAndInterestfor.
+        // TODO(crbug.com/326681249): Remove when the feature is launched.
+        CommandLine.getInstance()
+                .appendSwitchWithValue(
+                        ContentSwitches.ENABLE_BLINK_FEATURES, "HTMLInterestForAttribute");
+
+        if (AconfigFlaggedApiDelegate.getInstance() == null
+                || !AconfigFlaggedApiDelegate.getInstance()
+                        .isActionSetExtendedSelectionSupported()) {
+            AconfigFlaggedApiDelegate.setInstanceForTesting(new FakeAconfigFlaggedApiDelegate());
+        }
+    }
 
     /**
      * Perform a single test which will:
@@ -86,8 +111,10 @@ public class WebContentsAccessibilityTreeTest {
         //                 expectationFilePath,
         //                 expectationFile + ASSIST_DATA_FILE_SUFFIX);
 
-        // Generate full AccessibilityNodeInfo and AssistData trees
-        String accessibilityNodeInfoTree = generateAccessibilityNodeInfoTree();
+        // Generate full AccessibilityNodeInfo and AssistData trees.
+        String accessibilityNodeInfoTree =
+                mActivityTestRule.generateAccessibilityNodeInfoTree(
+                        sIncludeScreenSizeDependentAttributes);
         String assistDataTree = generateViewStructureTree();
         Assert.assertNotNull(RESULTS_NULL, accessibilityNodeInfoTree);
         Assert.assertNotNull(RESULTS_NULL, assistDataTree);
@@ -175,32 +202,6 @@ public class WebContentsAccessibilityTreeTest {
         performTest(inputFile, expectationFile, BASE_HTML_FILE_PATH);
     }
 
-    /**
-     * Generate the full AccessibilityNodeInfo tree as a String of text.
-     *
-     * @return String The AccessibilityNodeInfo tree in text form
-     */
-    private String generateAccessibilityNodeInfoTree() {
-        StringBuilder builder = new StringBuilder();
-
-        // Find the root node and generate its string.
-        int rootNodevvId =
-                mActivityTestRule.waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
-        AccessibilityNodeInfoCompat nodeInfo = createAccessibilityNodeInfo(rootNodevvId);
-        builder.append(
-                AccessibilityNodeInfoUtils.toString(
-                        nodeInfo, sIncludeScreenSizeDependentAttributes));
-
-        // Recursively generate strings for all descendants.
-        for (int i = 0; i < nodeInfo.getChildCount(); ++i) {
-            int childId = mActivityTestRule.getChildId(nodeInfo, i);
-            AccessibilityNodeInfoCompat childNodeInfo = createAccessibilityNodeInfo(childId);
-            recursivelyFormatTree(childNodeInfo, builder, "++");
-        }
-
-        return builder.toString();
-    }
-
     private String generateViewStructureTree() {
         TestViewStructure testViewStructure = new TestViewStructure();
         testViewStructure.setShouldIncludeScreenSizeDependentAttributes(
@@ -213,49 +214,25 @@ public class WebContentsAccessibilityTreeTest {
         return testViewStructure.toString();
     }
 
-    /**
-     * Recursively add AccessibilityNodeInfo descendants to the given builder.
-     *
-     * @param node Given object to print all descendants for
-     * @param builder builder to add generated Strings to
-     * @param indent prefix to indent each generation, e.g. "++"
-     */
-    private void recursivelyFormatTree(
-            AccessibilityNodeInfoCompat node, StringBuilder builder, String indent) {
-        builder.append("\n")
-                .append(indent)
-                .append(
-                        AccessibilityNodeInfoUtils.toString(
-                                node, sIncludeScreenSizeDependentAttributes));
-        for (int j = 0; j < node.getChildCount(); ++j) {
-            int childId = mActivityTestRule.getChildId(node, j);
-            AccessibilityNodeInfoCompat childNodeInfo = createAccessibilityNodeInfo(childId);
-            recursivelyFormatTree(childNodeInfo, builder, indent + "++");
-        }
-    }
-
-    // Helper method to create an AccessibilityNodeInfo object.
-    private AccessibilityNodeInfoCompat createAccessibilityNodeInfo(int virtualViewId) {
-        return ThreadUtils.runOnUiThreadBlocking(
-                () -> mActivityTestRule.mNodeProvider.createAccessibilityNodeInfo(virtualViewId));
-    }
-
     // ------------------ ACCNAME TESTS ------------------ //
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_descComboboxFocusable() {
         performAccnameTest("desc-combobox-focusable.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_descFromContentOfDescribedbyElement() {
         performAccnameTest("desc-from-content-of-describedby-element.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_nameComboboxFocusable() {
         performAccnameTest("name-combobox-focusable.html");
     }
@@ -266,12 +243,24 @@ public class WebContentsAccessibilityTreeTest {
         performAccnameTest("name-div-content-only.html");
     }
 
+    @Test
+    @SmallTest
+    public void test_nameImgEmptyAltTitle() {
+        performAccnameTest("name-img-empty-alt-title.html");
+    }
+
     // ------------------ ARIA TESTS ------------------ //
 
     @Test
     @SmallTest
     public void test_annotationRoles() {
         performAriaTest("annotation-roles.html");
+    }
+
+    @Test
+    @SmallTest
+    public void test_ariaAccordion() {
+        performAriaTest("aria-accordion.html");
     }
 
     @Test
@@ -314,6 +303,12 @@ public class WebContentsAccessibilityTreeTest {
     @SmallTest
     public void test_ariaBanner() {
         performAriaTest("aria-banner.html");
+    }
+
+    @Test
+    @SmallTest
+    public void test_ariaBreadcrumb() {
+        performAriaTest("aria-breadcrumb.html");
     }
 
     @Test
@@ -396,18 +391,21 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaCombobox() {
         performAriaTest("aria-combobox.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaComboboxImplicitHaspopup() {
         performAriaTest("aria-combobox-implicit-haspopup.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaComboboxUneditable() {
         performAriaTest("aria-combobox-uneditable.html");
     }
@@ -498,6 +496,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaErrormessage() {
         performAriaTest("aria-errormessage.html");
     }
@@ -589,6 +588,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaIllegalVal() {
         performAriaTest("aria-illegal-val.html");
     }
@@ -631,12 +631,19 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_ariaLabelWithVisualContent() {
+        performAriaTest("aria-label-with-visual-content.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_ariaLabelAugmentInnerText() {
         performAriaTest("aria-label-augment-inner-text.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaLabelledbyHeading() {
         performAriaTest("aria-labelledby-heading.html");
     }
@@ -667,6 +674,12 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_ariaListboxGrouped() {
+        performAriaTest("aria-listbox-grouped.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_ariaList() {
         performAriaTest("aria-list.html");
     }
@@ -679,7 +692,10 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
-    @DisableFeatures(ContentFeatureList.ACCESSIBILITY_DEPRECATE_TYPE_ANNOUNCE)
+    @DisableFeatures({
+        ContentFeatureList.ACCESSIBILITY_DEPRECATE_TYPE_ANNOUNCE,
+        ContentFeatureList.ACCESSIBILITY_IMPROVE_LIVE_REGION_ANNOUNCE
+    })
     public void test_ariaLive() {
         performAriaTest("aria-live.html");
     }
@@ -693,7 +709,10 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
-    @DisableFeatures(ContentFeatureList.ACCESSIBILITY_DEPRECATE_TYPE_ANNOUNCE)
+    @DisableFeatures({
+        ContentFeatureList.ACCESSIBILITY_DEPRECATE_TYPE_ANNOUNCE,
+        ContentFeatureList.ACCESSIBILITY_IMPROVE_LIVE_REGION_ANNOUNCE
+    })
     public void test_ariaLiveWithContent() {
         performAriaTest("aria-live-with-content.html");
     }
@@ -743,6 +762,12 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_ariaFocusableMenu() {
+        performAriaTest("aria-focusable-menu.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_ariaMenuitemcheckbox() {
         performAriaTest("aria-menuitemcheckbox.html");
     }
@@ -779,6 +804,12 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_ariaModal() {
+        performAriaTest("aria-modal.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_ariaMultiline() {
         performAriaTest("aria-multiline.html");
     }
@@ -787,6 +818,12 @@ public class WebContentsAccessibilityTreeTest {
     @SmallTest
     public void test_ariaMultiselectable() {
         performAriaTest("aria-multiselectable.html");
+    }
+
+    @Test
+    @SmallTest
+    public void test_ariaMultiselectableWithAriaLabelledBy() {
+        performAriaTest("aria-multiselectable-aria-labelledby.html");
     }
 
     @Test
@@ -815,7 +852,6 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
-    @DisableIf.Build(supported_abis_includes = "x86_64", message = "https://crbug.com/349962563")
     public void test_ariaOption() {
         performAriaTest("aria-option.html");
     }
@@ -858,6 +894,12 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_ariaPosinset() {
+        performAriaTest("aria-posinset.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_ariaPresentation() {
         performAriaTest("aria-presentation.html");
     }
@@ -894,6 +936,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaReadonly() {
         performAriaTest("aria-readonly.html");
     }
@@ -1080,12 +1123,14 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaTextboxWithAriaTextboxChild() {
         performAriaTest("aria-textbox-with-aria-textbox-child.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_ariaTextboxWithNonTextChildren() {
         performAriaTest("aria-textbox-with-non-text-children.html");
     }
@@ -1206,6 +1251,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTextAriaPlaceholder() {
         performAriaTest("input-text-aria-placeholder.html");
     }
@@ -1218,42 +1264,49 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_supplementalDescriptionAnnotate() {
         performAriaTest("supplemental-description-annotate.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_supplementalDescriptionButtonLabel() {
         performAriaTest("supplemental-description-button-label.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_supplementalDescriptionImageButton() {
         performAriaTest("supplemental-description-image-button.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_supplementalDescriptionLinks() {
         performAriaTest("supplemental-description-links.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_supplementalDescriptionNav() {
         performAriaTest("supplemental-description-nav.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_supplementalDescriptionRegion() {
         performAriaTest("supplemental-description-region.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_supplementalDescriptionSelect() {
         performAriaTest("supplemental-description-select.html");
     }
@@ -1298,6 +1351,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @DisabledTest(message = "https://crbug.com/434253831")
     public void test_fontSize() {
         performCssTest("font-size.html");
     }
@@ -1396,6 +1450,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_actions() {
         performHtmlTest("actions.html");
     }
@@ -1434,6 +1489,12 @@ public class WebContentsAccessibilityTreeTest {
     @SmallTest
     public void test_aside_inside_section_role_generic() {
         performHtmlTest("aside-inside-section-role-generic.html");
+    }
+
+    @Test
+    @SmallTest
+    public void test_audio() {
+        performHtmlTest("audio.html");
     }
 
     @Test
@@ -1492,12 +1553,28 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @CommandLineFlags.Add({"enable-blink-features=CanvasDrawElement"})
+    public void test_canvasComplexFallback() {
+        performHtmlTest("canvas-complex-fallback.html");
+    }
+
+    @Test
+    @SmallTest
+    @CommandLineFlags.Add({"enable-blink-features=CanvasDrawElement"})
+    public void test_canvasInteractiveFallback() {
+        performHtmlTest("canvas-interactive-fallback.html");
+    }
+
+    @Test
+    @SmallTest
+    @CommandLineFlags.Add({"enable-blink-features=CanvasDrawElement"})
     public void test_canvasFallback() {
         performHtmlTest("canvas-fallback.html");
     }
 
     @Test
     @SmallTest
+    @CommandLineFlags.Add({"enable-blink-features=CanvasDrawElement"})
     public void test_canvas() {
         performHtmlTest("canvas.html");
     }
@@ -1520,6 +1597,13 @@ public class WebContentsAccessibilityTreeTest {
     @CommandLineFlags.Add({"enable-experimental-web-platform-features"})
     public void test_carouselWithTabs() {
         performCssTest("carousel-with-tabs.html");
+    }
+
+    @Test
+    @SmallTest
+    @CommandLineFlags.Add({"enable-experimental-web-platform-features"})
+    public void test_carouselWithLinks() {
+        performCssTest("carousel-with-links.html");
     }
 
     @Test
@@ -1590,6 +1674,13 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @CommandLineFlags.Add({"enable-experimental-web-platform-features"})
+    public void test_commandforPopoverMenus() {
+        performHtmlTest("commandfor-api-popover-menus.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_contenteditableDescendants() {
         performHtmlTest("contenteditable-descendants.html");
     }
@@ -1602,8 +1693,16 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_contenteditableWithNoDescendants() {
         performHtmlTest("contenteditable-with-no-descendants.html");
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ContentInternalFeatures.ACCESSIBILITY_EXPOSE_NON_ATOMIC_TEXT_FIELD_CHILDREN)
+    public void test_contenteditableMultiNode() {
+        performHtmlTest("contenteditable-multi-node.html");
     }
 
     @Test
@@ -1614,18 +1713,21 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_customSelect() {
         performHtmlTest("custom-select.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_customSelectOpen() {
         performHtmlTest("custom-select-open.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_customSelectLabelElement() {
         performHtmlTest("custom-select-label-element.html");
     }
@@ -1638,12 +1740,14 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_customSelectSimple() {
         performHtmlTest("custom-select-simple.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_customSelectSimpleOpen() {
         performHtmlTest("custom-select-simple-open.html");
     }
@@ -1789,6 +1893,18 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_headingWithHeadingOffset() {
+        performHtmlTest("heading-with-headingoffset.html");
+    }
+
+    @Test
+    @SmallTest
+    public void test_headingWithHeadingOffsetDialog() {
+        performHtmlTest("heading-with-headingoffset-dialog.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_headingWithTabindex() {
         performHtmlTest("heading-with-tabIndex.html");
     }
@@ -1809,6 +1925,13 @@ public class WebContentsAccessibilityTreeTest {
     @SmallTest
     public void test_html() {
         performHtmlTest("html.html");
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
+    public void test_htmlVsAriaAttributes() {
+        performHtmlTest("html-vs-aria-attributes.html");
     }
 
     @Test
@@ -1890,6 +2013,12 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_ignoredSelection() {
+        performHtmlTest("ignored-selection.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_imgEmptyAlt() {
         performHtmlTest("img-empty-alt.html");
     }
@@ -1938,12 +2067,14 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputDateWithPopupOpenMultipleForWin() {
         performHtmlTest("input-date-with-popup-open-multiple-for-win.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputDateWithPopupOpenMultiple() {
         performHtmlTest("input-date-with-popup-open-multiple.html");
     }
@@ -1956,6 +2087,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputDate() {
         performHtmlTest("input-date.html");
     }
@@ -1968,6 +2100,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputDatetime() {
         performHtmlTest("input-datetime.html");
     }
@@ -1980,6 +2113,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputFile() {
         performHtmlTest("input-file.html");
     }
@@ -1992,6 +2126,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputList() {
         performHtmlTest("input-list.html");
     }
@@ -2070,6 +2205,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTextNameCalc() {
         performHtmlTest("input-text-name-calc.html");
     }
@@ -2082,18 +2218,21 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTextReadOnly() {
         performHtmlTest("input-text-read-only.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTextValue() {
         performHtmlTest("input-text-value.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputText() {
         performHtmlTest("input-text.html");
     }
@@ -2106,30 +2245,35 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTime() {
         performHtmlTest("input-time.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTypesWithPlaceholder() {
         performHtmlTest("input-types-with-placeholder.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTypesWithValueAndPlaceholder() {
         performHtmlTest("input-types-with-value-and-placeholder.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTypesWithValue() {
         performHtmlTest("input-types-with-value.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_inputTypes() {
         performHtmlTest("input-types.html");
     }
@@ -2154,6 +2298,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_interactiveControlsWithLabels() {
         performHtmlTest("interactive-controls-with-labels.html");
     }
@@ -2263,15 +2408,26 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_multi_selectable() {
+        performHtmlTest("multi-selectable.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_navigation() {
         performHtmlTest("navigation.html");
     }
 
     @Test
     @SmallTest
-    @DisableIf.Build(supported_abis_includes = "x86_64", message = "https://crbug.com/349962563")
     public void test_nestedlist() {
         performHtmlTest("nestedlist.html");
+    }
+
+    @Test
+    @SmallTest
+    public void test_nonTextSelection() {
+        performHtmlTest("non-text-selection.html");
     }
 
     @Test
@@ -2312,12 +2468,14 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_optgroupMenulist() {
         performHtmlTest("optgroup-menulist.html");
     }
 
     @Test
     @SmallTest
+    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_optgroupCustomMenulist() {
         performHtmlTest("optgroup-custom-menulist.html");
     }
@@ -2356,6 +2514,36 @@ public class WebContentsAccessibilityTreeTest {
     @SmallTest
     public void test_picture() {
         performHtmlTest("picture.html");
+    }
+
+    @Test
+    @SmallTest
+    public void testNameFromRelatedFieldset() {
+        performHtmlTest("name-from-related-fieldset.html");
+    }
+
+    @Test
+    @SmallTest
+    public void testNameFromRelatedLabelable() {
+        performHtmlTest("name-from-related-labelable.html");
+    }
+
+    @Test
+    @SmallTest
+    public void testNameFromRelatedSvg() {
+        performHtmlTest("name-from-related-svg.html");
+    }
+
+    @Test
+    @SmallTest
+    public void testNameFromRelatedTitle() {
+        performHtmlTest("name-from-related-title.html");
+    }
+
+    @Test
+    @SmallTest
+    public void test_nameFromPopovertargetAndInterestfor() {
+        performHtmlTest("name-from-popovertarget-and-interestfor.html");
     }
 
     @Test
@@ -2402,6 +2590,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    @DisabledTest(message = "https://crbug.com/434253831")
     public void test_scrollableOverflow() {
         performHtmlTest("scrollable-overflow.html");
     }
@@ -2444,6 +2633,7 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    // @EnableFeatures(ContentFeatureList.ACCESSIBILITY_POPULATE_SUPPLEMENTAL_DESCRIPTION_API)
     public void test_selectOpen() {
         performHtmlTest("select-open.html");
     }
@@ -2589,6 +2779,12 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
+    public void test_tabindexWithLinkChildren() {
+        performHtmlTest("tabindex-with-link-children.html");
+    }
+
+    @Test
+    @SmallTest
     public void test_tableFocusableSections() {
         performHtmlTest("table-focusable-sections.html");
     }
@@ -2655,7 +2851,6 @@ public class WebContentsAccessibilityTreeTest {
 
     @Test
     @SmallTest
-    @DisableIf.Build(supported_abis_includes = "x86", message = "https://crbug.com/1224422")
     public void test_textColorsAndStyles() {
         performHtmlTest("text-colors-and-styles.html");
     }

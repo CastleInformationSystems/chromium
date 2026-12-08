@@ -37,7 +37,6 @@
 <translation id="2311842470354187719">فاصل صفحة</translation>
 <translation id="2335594187091864976">منتقي التاريخ والوقت</translation>
 <translation id="2393030564806080191">قيمة اللون السداسية العشرية</translation>
-<translation id="2398813069815436052">تم فتح مربع الحوار.</translation>
 <translation id="245932805758469625">عدد الثواني المتبقية من الفيديو</translation>
 <translation id="248395913932153421">يوم</translation>
 <translation id="2508569020611168319">قائمة علامات التبويب</translation>
@@ -129,7 +128,7 @@
 <translation id="576709008726043716">مقدمة</translation>
 <translation id="5786442179789148008">إظهار قائمة سرعات التشغيل</translation>
 <translation id="5787939484346677755">موسّع، خيارات إكمال تلقائي متوفّرة.</translation>
-<translation id="5860033963881614850">غير مفعّلة</translation>
+<translation id="5860033963881614850">غير مفعّل</translation>
 <translation id="591047860372322273">مربع البحث</translation>
 <translation id="5916664084637901428">مفعّل</translation>
 <translation id="5966707198760109579">الأسبوع</translation>
@@ -181,7 +180,7 @@
 <translation id="7238347055216017155">التوكيد</translation>
 <translation id="7244618938296408319">عنوان القسم</translation>
 <translation id="727747134524199931">عنوان العمود</translation>
-<translation id="7320576522385648310">التخزين مؤقتًا</translation>
+<translation id="7320576522385648310">يجري التخزين مؤقتًا</translation>
 <translation id="7341556277900466204">استخدام مجموعة خيارات الألوان المتاحة</translation>
 <translation id="7353453495576941748">إسهام</translation>
 <translation id="7405738980073107433">تعليقات ختامية</translation>
@@ -223,6 +222,7 @@
 <translation id="8634971699417195529">عرض منتقي الشهر</translation>
 <translation id="8711688047404765493">الإخراج</translation>
 <translation id="8808573423886751634">فصل</translation>
+<translation id="8826423933757944500">شرح</translation>
 <translation id="8851136666856101339">main</translation>
 <translation id="8861621546968757188">زر مربع حوار منبثق</translation>
 <translation id="8889402386540077796">تدرج اللون</translation>
@@ -238,7 +238,6 @@
 <translation id="9138385573473225930">تنبيه</translation>
 <translation id="9155987714137265666"><ph name="WEEK" />، ابتداء من <ph name="WEEK_START_DATE" /></translation>
 <translation id="9168329111483466115">حاشية سُفلية</translation>
-<translation id="945780513535800434">مُحدَّد جزئيًا</translation>
 <translation id="954003015749068518">الدخول في وضع "نافذة ضمن نافذة"</translation>
 <translation id="966787709310836684">القائمة</translation>
 </translationbundle>

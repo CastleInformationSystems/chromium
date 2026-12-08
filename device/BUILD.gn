@@ -91,6 +91,7 @@ test("device_unittests") {
   if (is_android) {
     sources += [
       "bluetooth/bluetooth_adapter_android_unittest.cc",
+      "bluetooth/bluetooth_socket_android_unittest.cc",
       "bluetooth/test/bluetooth_scanner_callback.cc",
       "bluetooth/test/bluetooth_scanner_callback.h",
       "bluetooth/test/bluetooth_test_android.cc",
@@ -173,12 +174,7 @@ test("device_unittests") {
       "fido/auth_token_requester_unittest.cc",
       "fido/bio/enrollment_handler_unittest.cc",
       "fido/ble_adapter_manager_unittest.cc",
-      "fido/cable/fido_ble_connection_unittest.cc",
-      "fido/cable/fido_ble_frames_unittest.cc",
-      "fido/cable/fido_ble_transaction_unittest.cc",
-      "fido/cable/fido_cable_device_unittest.cc",
-      "fido/cable/fido_cable_discovery_unittest.cc",
-      "fido/cable/fido_cable_handshake_handler_unittest.cc",
+      "fido/cable/v2_discovery_unittest.cc",
       "fido/cable/v2_handshake_unittest.cc",
       "fido/cbor_extract_unittest.cc",
       "fido/credential_management_handler_unittest.cc",
@@ -209,9 +205,11 @@ test("device_unittests") {
     ]
 
     deps += [
-      "//components/sync/protocol:protocol",
+      "//components/sync/protocol",
+      "//device/fido:cablev2_test_util",
       "//device/fido:mocks",
       "//services/data_decoder/public/cpp:test_support",
+      "//services/network:test_support",
     ]
 
     if (is_mac) {
@@ -221,7 +219,6 @@ test("device_unittests") {
 
   if (is_mac) {
     sources += [
-      "fido/enclave/icloud_recovery_key_mac_unittest.mm",
       "fido/mac/authenticator_unittest.mm",
       "fido/mac/browsing_data_deletion_unittest.mm",
       "fido/mac/credential_metadata_unittest.cc",
@@ -279,6 +276,7 @@ test("device_unittests") {
   if (is_chromeos) {
     sources += [
       "bluetooth/bluetooth_low_energy_scan_filter_unittest.cc",
+      "bluetooth/bluez/ble_scan_parser/ble_scan_parser_unittest.cc",
       "bluetooth/chromeos/bluetooth_connection_logger_unittest.cc",
       "bluetooth/chromeos/bluetooth_utils_unittest.cc",
     ]
@@ -287,6 +285,8 @@ test("device_unittests") {
       "//chromeos/ash/services/nearby/public/cpp/",
       "//chromeos/ash/services/secure_channel/public/cpp/shared",
       "//chromeos/constants",
+      "//device/bluetooth/bluez/ble_scan_parser",
+      "//device/bluetooth/bluez/ble_scan_parser:lib",
     ]
   }
 
@@ -366,7 +366,6 @@ test("device_unittests") {
     ldflags = [ "-ObjC" ]
     frameworks = [
       "CoreBluetooth.framework",
-      "IOKit.framework",
       "Foundation.framework",
     ]
   }
@@ -374,6 +373,7 @@ test("device_unittests") {
   if (is_mac) {
     frameworks += [
       "IOBluetooth.framework",
+      "IOKit.framework",
       "Security.framework",
       "AuthenticationServices.framework",
     ]
@@ -481,6 +481,10 @@ test("device_unittests") {
   if (is_chromeos) {
     deps += [ "//chromeos/dbus/u2f" ]
   }
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 if (is_android) {
@@ -518,14 +522,17 @@ if (is_android) {
     sources = [
       "gamepad/android/junit/src/org/chromium/device/gamepad/GamepadDeviceTest.java",
       "gamepad/android/junit/src/org/chromium/device/gamepad/GamepadMappingsTest.java",
+      "vr/public/junit/src/org/chromium/device/vr/XrFeatureStatusTest.java",
     ]
     deps = [
       "$google_play_services_package:google_play_services_base_java",
       "$google_play_services_package:google_play_services_basement_java",
       "$google_play_services_package:google_play_services_location_java",
+      "//base:base_java",
       "//base:base_java_test_support",
       "//base:base_junit_test_support",
       "//device/gamepad:java",
+      "//device/vr/public:java",
       "//mojo/public/java:bindings_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
       "//third_party/hamcrest:hamcrest_java",

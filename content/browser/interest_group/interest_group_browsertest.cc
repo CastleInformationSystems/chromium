@@ -22,15 +22,14 @@
 #include "base/base64.h"
 #include "base/base64url.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
+#include "base/containers/span_reader.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/json/json_reader.h"
-#include "base/json/json_string_value_serializer.h"
 #include "base/json/json_writer.h"
+#include "base/json/string_escape.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
@@ -40,6 +39,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/synchronization/lock.h"
 #include "base/test/bind.h"
@@ -47,6 +47,7 @@
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "base/test/test_timeouts.h"
 #include "base/test/values_test_util.h"
 #include "base/test/with_feature_override.h"
@@ -90,6 +91,8 @@
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_content_browser_client.h"
 #include "content/public/test/content_browser_test_utils.h"
+#include "content/public/test/privacy_sandbox_coordinator_test_util.h"
+#include "content/public/test/render_frame_host_test_support.h"
 #include "content/public/test/test_frame_navigation_observer.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/url_loader_monitor.h"
@@ -154,6 +157,20 @@ constexpr char kLegitimateAdAuctionSignals[] =
 // throwing an exception.
 const char kSuccess[] = "success";
 
+// A path for an update registered by `RegisterNoOpUpdate()` that returns an
+// empty dict, which is a valid update, but doesn't change the interest group.
+// Can be used with
+// WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating().
+constexpr char kNoOpUpdatePath[] = "/interest_group/no_op_update_path.json";
+
+// A path for a bidding script that validates view and click counts, as used by
+// ValidateViewClickCountsInGenerateBid().
+constexpr char kValidateViewClickBiddingLogicPath[] =
+    "/interest_group/bidding_view_click_validator.js";
+
+// An example ad path, as used by ValidateViewClickCountsInGenerateBid().
+constexpr char kAdURL[] = "https://example.test/render";
+
 // Returns a string that declares a "maybePromise()" Javascript function, which
 // takes an argument and either returns it (if `use_promise` is false) or
 // returns a promise that will be resolved with that value in a millisecond (if
@@ -210,6 +227,8 @@ const blink::InterestGroup::AdditionalBidKey kPublicKeyWithNoMatchingSignature =
      0xd1, 0x8d, 0x16, 0x57, 0x5c, 0xe7, 0x3a, 0x2c, 0x60, 0x22, 0xfb,
      0x44, 0xe4, 0xc8, 0x5a, 0xb5, 0x41, 0xee, 0xf9, 0x34, 0xee};
 
+constexpr char kNoContextualDataValue[] = "\"no contextual data\"";
+
 std::string base64Decode(std::string_view input) {
   std::string bytes;
   CHECK(base::Base64UrlDecode(
@@ -226,9 +245,9 @@ base::Value JsonToValue(const std::string& json) {
   return std::move(metadata).value();
 }
 
-base::Value::List AdAllowedReportingOriginsToList(
+base::ListValue AdAllowedReportingOriginsToList(
     std::vector<url::Origin> origins) {
-  base::Value::List allowed_reporting_origins;
+  base::ListValue allowed_reporting_origins;
   for (const auto& origin : origins) {
     allowed_reporting_origins.Append(origin.Serialize());
   }
@@ -237,11 +256,10 @@ base::Value::List AdAllowedReportingOriginsToList(
 
 // Creates base::Value representations of ads and adComponents arrays from the
 // provided InterestGroup::Ads.
-base::Value::List MakeAdsValue(
-    const std::vector<blink::InterestGroup::Ad>& ads) {
-  base::Value::List list;
+base::ListValue MakeAdsValue(const std::vector<blink::InterestGroup::Ad>& ads) {
+  base::ListValue list;
   for (const auto& ad : ads) {
-    base::Value::Dict entry;
+    base::DictValue entry;
     entry.Set("renderURL", ad.render_url());
     if (ad.size_group) {
       entry.Set("sizeGroup", std::move(ad.size_group.value()));
@@ -253,7 +271,7 @@ base::Value::List MakeAdsValue(
       entry.Set("buyerAndSellerReportingId", *ad.buyer_and_seller_reporting_id);
     }
     if (ad.selectable_buyer_and_seller_reporting_ids) {
-      base::Value::List selectable_buyer_and_seller_reporting_ids;
+      base::ListValue selectable_buyer_and_seller_reporting_ids;
       for (std::string id : *ad.selectable_buyer_and_seller_reporting_ids) {
         selectable_buyer_and_seller_reporting_ids.Append(id);
       }
@@ -279,18 +297,18 @@ base::Value::List MakeAdsValue(
   return list;
 }
 
-base::Value::Dict StringDoubleMapToDict(
+base::DictValue StringDoubleMapToDict(
     const base::flat_map<std::string, double>& map) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   for (const auto& pair : map) {
     dict.Set(pair.first, pair.second);
   }
   return dict;
 }
 
-base::Value::List SellerCapabilitiesToList(
+base::ListValue SellerCapabilitiesToList(
     blink::SellerCapabilitiesType capabilities) {
-  base::Value::List list;
+  base::ListValue list;
   for (blink::SellerCapabilities capability : capabilities) {
     if (capability == blink::SellerCapabilities::kInterestGroupCounts) {
       list.Append("interest-group-counts");
@@ -304,11 +322,11 @@ base::Value::List SellerCapabilitiesToList(
   return list;
 }
 
-base::Value::Dict SellerCapabilitiesToDict(
+base::DictValue SellerCapabilitiesToDict(
     const std::optional<
         base::flat_map<url::Origin, blink::SellerCapabilitiesType>>& map,
     blink::SellerCapabilitiesType all_sellers_capabilities) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   if (map) {
     for (const auto& [origin, capabilities] : *map) {
       dict.Set(origin.Serialize(), SellerCapabilitiesToList(capabilities));
@@ -320,8 +338,8 @@ base::Value::Dict SellerCapabilitiesToDict(
   return dict;
 }
 
-base::Value::Dict InterestGroupSizeToDict(const blink::AdSize& size) {
-  base::Value::Dict output;
+base::DictValue InterestGroupSizeToDict(const blink::AdSize& size) {
+  base::DictValue output;
   output.Set("width", base::NumberToString(size.width) +
                           blink::ConvertAdSizeUnitToString(size.width_units));
   output.Set("height", base::NumberToString(size.height) +
@@ -329,20 +347,20 @@ base::Value::Dict InterestGroupSizeToDict(const blink::AdSize& size) {
   return output;
 }
 
-base::Value::Dict AdSizesToDict(
+base::DictValue AdSizesToDict(
     const base::flat_map<std::string, blink::AdSize>& map) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   for (const auto& [size_name, size] : map) {
     dict.Set(size_name, InterestGroupSizeToDict(size));
   }
   return dict;
 }
 
-base::Value::Dict SizeGroupsToDict(
+base::DictValue SizeGroupsToDict(
     const base::flat_map<std::string, std::vector<std::string>>& map) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   for (const auto& [group_name, group] : map) {
-    base::Value::List size_list;
+    base::ListValue size_list;
     for (const std::string& size : group) {
       size_list.Append(size);
     }
@@ -351,9 +369,9 @@ base::Value::Dict SizeGroupsToDict(
   return dict;
 }
 
-base::Value::List AuctionServerRequestFlagsToList(
+base::ListValue AuctionServerRequestFlagsToList(
     const blink::AuctionServerRequestFlags& flags) {
-  base::Value::List result;
+  base::ListValue result;
   if (flags.Has(blink::AuctionServerRequestFlagsEnum::kOmitAds)) {
     result.Append("omit-ads");
   }
@@ -404,6 +422,7 @@ class AllowlistedOriginContentBrowserClient
       ContentBrowserClient::InterestGroupApiOperation operation,
       const url::Origin& top_frame_origin,
       const url::Origin& api_origin) override {
+    checked_top_frame_origins_.insert(top_frame_origin);
     return allow_list_.contains(top_frame_origin) &&
            allow_list_.contains(api_origin);
   }
@@ -415,12 +434,17 @@ class AllowlistedOriginContentBrowserClient
     return allow_list_.contains(destination_origin);
   }
 
+  const std::set<url::Origin>& checked_top_frame_origins() const {
+    return checked_top_frame_origins_;
+  }
+
   MOCK_METHOD(void,
               LogWebFeatureForCurrentPage,
               (content::RenderFrameHost*, blink::mojom::WebFeature),
               (override));
 
  private:
+  std::set<url::Origin> checked_top_frame_origins_;
   base::flat_set<url::Origin> allow_list_;
 };
 
@@ -458,12 +482,14 @@ class NetworkResponder {
   void RegisterNetworkResponse(const std::string& url_path,
                                std::string_view body,
                                std::string_view mime_type = "application/json",
-                               ResponseHeaders extra_response_headers = {}) {
+                               ResponseHeaders extra_response_headers = {},
+                               net::HttpStatusCode code = net::HTTP_OK) {
     base::AutoLock auto_lock(response_map_lock_);
     Response response;
     response.body = body;
     response.mime_type = mime_type;
     response.extra_response_headers = std::move(extra_response_headers);
+    response.code = code;
     response_map_[url_path] = std::move(response);
   }
 
@@ -525,7 +551,7 @@ class NetworkResponder {
       std::vector<uint8_t> bundle_bytes = builder.CreateBundle();
       std::string body(reinterpret_cast<const char*>(bundle_bytes.data()),
                        bundle_bytes.size());
-      RegisterNetworkResponse(GURL(bundle.bundle_url).path(), body,
+      RegisterNetworkResponse(GURL(bundle.bundle_url).GetPath(), body,
                               /*mime_type=*/"application/webbundle",
                               /*extra_response_headers=*/
                               {{"X-Content-Type-Options", "nosniff"},
@@ -558,7 +584,7 @@ class NetworkResponder {
 
     std::string script_tags;
     for (const SubresourceBundle& bundle : bundles) {
-      base::Value::List subresources;
+      base::ListValue subresources;
       for (const SubresourceResponse& subresource : bundle.subresources) {
         subresources.Append(subresource.subresource_url);
       }
@@ -621,18 +647,19 @@ function generateBid(
     std::string body;
     std::string mime_type;
     ResponseHeaders extra_response_headers;
+    net::HttpStatusCode code;
   };
 
   std::unique_ptr<net::test_server::HttpResponse> RequestHandler(
       const net::test_server::HttpRequest& request) {
     base::AutoLock auto_lock(response_map_lock_);
-    const auto it = response_map_.find(request.GetURL().path());
+    const auto it = response_map_.find(request.GetURL().GetPath());
     if (it == response_map_.end()) {
       return nullptr;
     }
     auto response = std::make_unique<net::test_server::BasicHttpResponse>();
     response->AddCustomHeader(kFledgeHeader, "true");
-    response->set_code(net::HTTP_OK);
+    response->set_code(it->second.code);
     response->set_content(it->second.body);
     response->set_content_type(it->second.mime_type);
     for (const auto& header : it->second.extra_response_headers) {
@@ -697,8 +724,8 @@ std::unique_ptr<net::test_server::HttpResponse> HandleAdditionalBids(
     return nullptr;
   }
   std::vector<std::string> pieces =
-      base::SplitString(request.GetURL().query_piece(), "&",
-                        base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+      base::SplitString(request.GetURL().query(), "&", base::TRIM_WHITESPACE,
+                        base::SPLIT_WANT_NONEMPTY);
   if (pieces.size() < 2u) {
     return nullptr;
   }
@@ -758,6 +785,7 @@ class InterestGroupBrowserTest : public ContentBrowserTest {
          {blink::features::kFledgeMultiBid, {}},
          {blink::features::kFledgeSampleDebugReports, {}},
          {blink::features::kFledgeEnableSampleDebugReportOnCookieSetting, {}},
+         {blink::features::kFledgeSellerScriptExecutionMode, {}},
          // These are in field trial config, but we want this consistent among
          // bots.
          {blink::features::kFledgeCustomMaxAuctionAdComponents,
@@ -765,14 +793,16 @@ class InterestGroupBrowserTest : public ContentBrowserTest {
          {blink::features::kFledgeAuctionDealSupport, {}},
          // TODO(crrev.com/c/6096602): Remove once implementation is removed.
          {blink::features::kFledgeDirectFromSellerSignalsWebBundles, {}},
-         {blink::features::kFledgeTrustedSignalsKVv2Support, {}},
          {blink::features::kFledgeTrustedSignalsKVv1CreativeScanning, {}},
-         {features::kFledgeTextConversionHelpers, {}}},
+         {blink::features::kFledgeTrustedSignalsKVv2ContextualData, {}},
+         {features::kFledgeTextConversionHelpers, {}},
+         {network::features::kAdAuctionEventRegistration, {}},
+         {blink::features::kFledgeClickiness, {}},
+         {network::features::kPopulatePermissionsPolicyOnRequest, {}}},
         /*disabled_features=*/
         {blink::features::kFencedFrames,
          blink::features::kFledgeEnforceKAnonymity,
-         blink::features::kFledgeRealTimeReporting,
-         features::kCookieDeprecationFacilitatedTesting});
+         blink::features::kFledgeRealTimeReporting});
   }
 
   ~InterestGroupBrowserTest() override { content_browser_client_.reset(); }
@@ -820,9 +850,9 @@ class InterestGroupBrowserTest : public ContentBrowserTest {
          // HTTP origins like those below aren't supported for FLEDGE -- some
          // tests verify that HTTP origins are rejected, even if somehow they
          // are allowed by the allowlist.
-         embedded_https_test_server().GetOrigin("a.test"),
-         embedded_https_test_server().GetOrigin("b.test"),
-         embedded_https_test_server().GetOrigin("c.test")});
+         embedded_test_server()->GetOrigin("a.test"),
+         embedded_test_server()->GetOrigin("b.test"),
+         embedded_test_server()->GetOrigin("c.test")});
   }
 
   void TearDownOnMainThread() override {
@@ -928,7 +958,7 @@ class InterestGroupBrowserTest : public ContentBrowserTest {
   [[nodiscard]] std::string JoinInterestGroup(
       const blink::InterestGroup& group,
       const std::optional<ToRenderFrameHost> execution_target = std::nullopt) {
-    base::Value::Dict dict;
+    base::DictValue dict;
     dict.Set("name", group.name);
     dict.Set("owner", group.owner.Serialize());
     dict.Set("priority", group.priority);
@@ -969,11 +999,19 @@ class InterestGroupBrowserTest : public ContentBrowserTest {
       dict.Set("trustedBiddingSignalsCoordinator",
                group.trusted_bidding_signals_coordinator->Serialize());
     }
+    if (group.view_and_click_counts_providers) {
+      base::ListValue providers;
+      for (const url::Origin& provider :
+           *group.view_and_click_counts_providers) {
+        providers.Append(provider.Serialize());
+      }
+      dict.Set("viewAndClickCountsProviders", std::move(providers));
+    }
     if (group.user_bidding_signals) {
       dict.Set("userBiddingSignals", JsonToValue(*group.user_bidding_signals));
     }
     if (group.trusted_bidding_signals_keys) {
-      base::Value::List keys;
+      base::ListValue keys;
       for (const auto& key : *group.trusted_bidding_signals_keys) {
         keys.Append(key);
       }
@@ -1120,7 +1158,7 @@ class InterestGroupBrowserTest : public ContentBrowserTest {
           .ExtractString();
     }
 
-    base::Value::List name_list;
+    base::ListValue name_list;
     for (const auto& group : *groups_to_keep) {
       name_list.Append(group);
     }
@@ -1173,7 +1211,8 @@ class InterestGroupBrowserTest : public ContentBrowserTest {
         // Groups with different origins or joined by different origins should
         // not be modified in any way.
         EXPECT_EQ(group->bidding_browser_signals->join_count, final_join_count);
-      } else if (groups_to_keep && base::Contains(*groups_to_keep, name)) {
+      } else if (groups_to_keep &&
+                 std::ranges::contains(*groups_to_keep, name)) {
         // Interest groups that are excluded by name also should not be
         // modified.
         EXPECT_EQ(group->bidding_browser_signals->join_count, final_join_count);
@@ -1259,6 +1298,20 @@ class InterestGroupBrowserTest : public ContentBrowserTest {
       return 0;
     }
     return group.value()->bidding_browser_signals->join_count;
+  }
+
+  // Typically, even tests get view and click data by loading an interest group
+  // and observing the events in that group's browser signals. However,
+  // sometimes joining an interest group in a test might not be possible, so
+  // this method allows checking whether raw click and view data exists given
+  // `provider_origin` and `eligible_origin`
+  std::optional<bool> CheckViewClickInfoInDb(url::Origin provider_origin,
+                                             url::Origin eligible_origin) {
+    base::test::TestFuture<std::optional<bool>> future;
+    manager_->CheckViewClickInfoInDbForTesting(std::move(provider_origin),
+                                               std::move(eligible_origin),
+                                               future.GetCallback());
+    return future.Take();
   }
 
   // If `execution_target` is non-null, uses it as the target. Otherwise, uses
@@ -1404,7 +1457,7 @@ function provideAdditionalBids(seller, nonce, bidStringList,
     auto result = RunAuctionAndWait(auction_config_json, execution_target);
     GURL urn_url = GURL(result.ExtractString());
     EXPECT_TRUE(urn_url.is_valid());
-    EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
     TestFencedFrameURLMappingResultObserver observer;
     ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -1439,7 +1492,7 @@ function provideAdditionalBids(seller, nonce, bidStringList,
                                     /*execution_target=*/std::nullopt);
     GURL urn_url = GURL(result.ExtractString());
     EXPECT_TRUE(urn_url.is_valid()) << result;
-    EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece()) << result;
+    EXPECT_EQ(url::kUrnScheme, urn_url.scheme()) << result;
 
     TestFencedFrameURLMappingResultObserver observer;
     ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -1517,6 +1570,41 @@ function provideAdditionalBids(seller, nonce, bidStringList,
     }
   }
 
+  // Waits until the `condition` callback over the interest groups returns
+  // true, running an update on the owner's groups in order to force interest
+  // group cache invalidation.
+  //
+  // This can be useful for loading things like clickiness data, whose updates
+  // intentionally don't invalidate cache.
+  //
+  // **REQUIREMENT**: At least one interest group owned by `owner` must have a
+  // valid updateURL and response registered, but the update response can be an
+  // empty dict. RegisterNoOpUpdate() and kNoOpUpdatePath can be used for this.
+  //
+  // Also, the current top-level page origin should be the same as `owner`.
+  void WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating(
+      const url::Origin& owner,
+      base::RepeatingCallback<bool(scoped_refptr<StorageInterestGroups>)>
+          condition) {
+    ASSERT_EQ(owner, shell()
+                         ->web_contents()
+                         ->GetPrimaryMainFrame()
+                         ->GetLastCommittedOrigin());
+    while (true) {
+      EXPECT_EQ("done", UpdateInterestGroupsInJS());
+      if (condition.Run(GetInterestGroupsForOwner(owner))) {
+        break;
+      }
+    }
+  }
+
+  // Registers an update at kNoOpUpdatePath that returns an empty dict, which
+  // is a valid update, but doesn't change the interest group. Can be used with
+  // WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating().
+  void RegisterNoOpUpdate() {
+    network_responder_->RegisterNetworkResponse(kNoOpUpdatePath, "{}");
+  }
+
   // Waits for `url` to be requested by `embedded_https_test_server()`, or any
   // other server that OnHttpsTestServerRequestMonitor() has been configured to
   // monitor. `url`'s hostname is replaced with "127.0.0.1", since the embedded
@@ -1546,7 +1634,7 @@ function provideAdditionalBids(seller, nonce, bidStringList,
 
     auto ad_auction_header = request.headers.find("Sec-Ad-Auction-Fetch");
     if (ad_auction_header != request.headers.end()) {
-      request_path_ad_auction_header_map_[request.GetURL().path()] =
+      request_path_ad_auction_header_map_[request.GetURL().GetPath()] =
           ad_auction_header->second;
     }
 
@@ -1616,6 +1704,94 @@ function provideAdditionalBids(seller, nonce, bidStringList,
   void ClearReceivedRequests() {
     base::AutoLock auto_lock(requests_lock_);
     received_https_test_server_requests_.clear();
+  }
+
+  // View / click counts, as used by ValidateViewClickCountsInGenerateBid().
+  struct ViewOrClickCounts {
+    int32_t past_hour = 0;
+    int32_t past_day = 0;
+    int32_t past_week = 0;
+    int32_t past_30_days = 0;
+    int32_t past_90_days = 0;
+  };
+
+  // Runs an auction where generateBid() expects that the view and click counts
+  // are `expected_view_counts` and `expected_click_counts`, respectively.
+  //
+  // NOTE: The interest group to be checked must use
+  // kValidateViewClickBiddingLogicPath for the bidding logic path, and kAdURL
+  // for the first ad URL. Also, will use the current top-frame origin as the
+  // seller origin and the buyer origin, for simplicity.
+  void ValidateViewClickCountsInGenerateBid(
+      const ViewOrClickCounts& expected_view_counts,
+      const ViewOrClickCounts& expected_click_counts) {
+    constexpr char kBiddingLogicScriptTemplate[] = R"(
+function generateBid(
+    interestGroup, unusedAuctionSignals, unusedPerBuyerSignals,
+    unusedTrustedBiddingSignals, browserSignals) {
+  if (!('viewCounts' in browserSignals)) {
+    throw 'viewCounts unexpectedly not in browserSignals';
+  } else if (!('clickCounts' in browserSignals)) {
+    throw 'clickCounts unexpectedly not in browserSignals';
+  }
+
+  %s
+
+  const ad = interestGroup.ads[0];
+  return {'ad': ad, 'bid': 1, 'render': ad.renderURL};
+})";
+
+    auto check_field = [](std::string_view field, int32_t expected_value) {
+      constexpr char kCheckFieldTemplate[] = R"(
+  if (browserSignals.%s !== %d) {
+    throw 'Wrong browserSignals.%s, expected ' + %d + ', got ' +
+          browserSignals.%s;
+  }
+
+)";
+
+      return base::StringPrintf(kCheckFieldTemplate, field, expected_value,
+                                field, expected_value, field);
+    };
+
+    std::string checking_logic = base::StrCat({
+        check_field("viewCounts.pastHour", expected_view_counts.past_hour),
+        check_field("viewCounts.pastDay", expected_view_counts.past_day),
+        check_field("viewCounts.pastWeek", expected_view_counts.past_week),
+        check_field("viewCounts.past30Days", expected_view_counts.past_30_days),
+        check_field("viewCounts.past90Days", expected_view_counts.past_90_days),
+        check_field("clickCounts.pastHour", expected_click_counts.past_hour),
+        check_field("clickCounts.pastDay", expected_click_counts.past_day),
+        check_field("clickCounts.pastWeek", expected_click_counts.past_week),
+        check_field("clickCounts.past30Days",
+                    expected_click_counts.past_30_days),
+        check_field("clickCounts.past90Days",
+                    expected_click_counts.past_90_days),
+    });
+    const std::string bidding_script =
+        base::StringPrintf(kBiddingLogicScriptTemplate, checking_logic);
+
+    network_responder_->RegisterNetworkResponse(
+        kValidateViewClickBiddingLogicPath, bidding_script,
+        "application/javascript");
+
+    // For simplicity, both the buyer and seller are the current top-frame
+    // origin.
+    url::Origin buyer_and_seller_origin = shell()
+                                              ->web_contents()
+                                              ->GetPrimaryMainFrame()
+                                              ->GetLastCommittedOrigin();
+
+    EXPECT_EQ(GURL(kAdURL), RunAuctionAndWaitForUrl(JsReplace(
+                                R"({
+                                 seller: $1,
+                                 decisionLogicURL: $2,
+                                 interestGroupBuyers: [$1]
+                               })",
+                                buyer_and_seller_origin,
+                                embedded_https_test_server().GetURL(
+                                    buyer_and_seller_origin.host(),
+                                    "/interest_group/decision_logic.js"))));
   }
 
   bool HasServerSeenUrl(const GURL& url) {
@@ -1775,7 +1951,7 @@ function provideAdditionalBids(seller, nonce, bidStringList,
     EvalJsResult result =
         EvalJs(adapter, JsReplace("navigator.deprecatedURNToURL($1, $2)",
                                   urn_url, send_reports));
-    if (!result.error.empty() || result.value.is_none()) {
+    if (!result.is_ok() || result == base::Value()) {
       return std::nullopt;
     }
     return GURL(result.ExtractString());
@@ -1785,7 +1961,7 @@ function provideAdditionalBids(seller, nonce, bidStringList,
       const GURL& urn_url,
       const base::flat_map<std::string, std::string> replacements,
       std::string* error_out = nullptr) {
-    base::Value::Dict replacement_value;
+    base::DictValue replacement_value;
     for (const auto& replacement : replacements) {
       replacement_value.Set(replacement.first, replacement.second);
     }
@@ -1797,9 +1973,9 @@ function provideAdditionalBids(seller, nonce, bidStringList,
     })())",
                            urn_url, base::Value(std::move(replacement_value))));
     if (error_out != nullptr) {
-      *error_out = result.error;
+      *error_out = result.is_ok() ? "" : result.ExtractError();
     }
-    return result.error == "" && result == "done";
+    return result == "done";
   }
 
   void AttachInterestGroupObserver() {
@@ -1933,8 +2109,11 @@ try {
                        TestTimeouts::action_max_timeout().InMilliseconds())
                        .c_str()));
 
-    ASSERT_TRUE(eval_result.value.is_none())
-        << "Expected string, but got " << eval_result.value;
+    ASSERT_THAT(
+        eval_result,
+        AnyOf(EvalJsResult::IsError(),
+              EvalJsResult::IsOkAndHolds(base::test::IsJson(base::Value()))))
+        << "Expected string, but got " << eval_result;
     WaitForFencedFrameNavigation(expected_ad_url, *execution_target, observer);
   }
 
@@ -1971,7 +2150,7 @@ try {
       // The only other URLs this should be used with are about:blank URLs or
       // loopback http URLs.
       if (expected_url.SchemeIs(url::kHttpScheme)) {
-        EXPECT_EQ("127.0.0.1", expected_url.host());
+        EXPECT_EQ("127.0.0.1", expected_url.GetHost());
       } else {
         ASSERT_EQ(GURL(url::kAboutBlankURL), expected_url);
       }
@@ -2067,7 +2246,7 @@ try {
         GetAdAuctionComponentsInJS(ad_frame, 1);
     ASSERT_TRUE(components);
     ASSERT_EQ(1u, components->size());
-    EXPECT_EQ(url::kUrnScheme, (*components)[0].scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, (*components)[0].scheme());
     if (component_ad_urn) {
       *component_ad_urn = (*components)[0];
     }
@@ -2085,19 +2264,19 @@ try {
         base::StringPrintf("navigator.adAuctionComponents(%i)", num_params));
     // Return nullopt if an exception was thrown, as should be the case for
     // loading pages that are not the result of an auction.
-    if (!result.error.empty()) {
+    if (!result.is_ok()) {
       return std::nullopt;
     }
 
     // Otherwise, adAuctionComponents should always return a list, since it
     // forces its input to be a number, and clamps it to the expected range.
-    EXPECT_TRUE(result.value.is_list());
-    if (!result.value.is_list()) {
+    EXPECT_TRUE(result.is_list());
+    if (!result.is_list()) {
       return std::nullopt;
     }
 
     std::vector<GURL> out;
-    for (const auto& value : result.value.GetList()) {
+    for (const auto& value : result.ExtractList()) {
       if (!value.is_string()) {
         ADD_FAILURE() << "Expected string: " << value;
         return std::vector<GURL>();
@@ -2132,7 +2311,7 @@ try {
     ASSERT_EQ(kMaxAdAuctionAdComponents, all_component_urls->size());
     for (size_t i = 0; i < all_component_urls->size(); ++i) {
       // All ad component URLs should use the URN scheme.
-      EXPECT_EQ(url::kUrnScheme, (*all_component_urls)[i].scheme_piece());
+      EXPECT_EQ(url::kUrnScheme, (*all_component_urls)[i].scheme());
 
       // All ad component URLs should be unique.
       for (size_t j = 0; j < i; ++j) {
@@ -2228,12 +2407,14 @@ try {
 };
 
 // Make sure that FLEDGE has protections against making local network requests..
-class InterestGroupPrivateNetworkBrowserTest : public InterestGroupBrowserTest {
+class InterestGroupLocalNetworkBrowserTest : public InterestGroupBrowserTest {
  protected:
-  InterestGroupPrivateNetworkBrowserTest()
+  InterestGroupLocalNetworkBrowserTest()
       : remote_test_server_(net::test_server::EmbeddedTestServer::TYPE_HTTPS) {
-    feature_list_.InitAndEnableFeature(
-        features::kPrivateNetworkAccessRespectPreflightResults);
+    base::FieldTrialParams params;
+    params["LocalNetworkAccessChecksWarn"] = "false";
+    feature_list_.InitAndEnableFeatureWithParameters(
+        network::features::kLocalNetworkAccessChecks, params);
 
     remote_test_server_.SetSSLConfig(net::EmbeddedTestServer::CERT_TEST_NAMES);
     remote_test_server_.AddDefaultHandlers(GetTestDataFilePath());
@@ -2286,10 +2467,10 @@ class InterestGroupPrivateNetworkBrowserTest : public InterestGroupBrowserTest {
   //
   // embedded_https_test_server() is also served from a localhost IP address,
   // but without the command line switch, that's considered
-  // IPAddressSpace::kLocal, using the standard IP to IPAddressSpace mapping
+  // IPAddressSpace::kLoopback, using the standard IP to IPAddressSpace mapping
   // logic.
   //
-  // These are are based around interactions between the "local"
+  // These are are based around interactions between the "loopback"
   // `embedded_https_test_server()` and the "public" `remote_test_server_` and
   // the Private Network Access preflight logic.
   net::test_server::EmbeddedTestServer remote_test_server_;
@@ -5338,18 +5519,7 @@ IN_PROC_BROWSER_TEST_F(
       EvalJs(shell(), JsReplace(kScriptTemplate, origin_string.c_str())));
 }
 
-class InterestGroupClickinessBrowserTest : public InterestGroupBrowserTest {
- public:
-  InterestGroupClickinessBrowserTest() {
-    feature_list_.InitWithFeatures({blink::features::kFledgeClickiness},
-                                   /*disabled_features=*/{});
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(InterestGroupClickinessBrowserTest,
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                        JoinInterestGroupNonOriginViewAndClickCountsProviders) {
   const char kScriptTemplate[] = R"(
 (async function() {
@@ -5579,10 +5749,10 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                        browserSignals) {
         return bid;
       };)";
-  network_responder_->RegisterNetworkResponse(almost_too_long_seller_url.path(),
-                                              kDecisionLogicScript,
-                                              "application/javascript");
-  network_responder_->RegisterNetworkResponse(too_long_seller_url.path(),
+  network_responder_->RegisterNetworkResponse(
+      almost_too_long_seller_url.GetPath(), kDecisionLogicScript,
+      "application/javascript");
+  network_responder_->RegisterNetworkResponse(too_long_seller_url.GetPath(),
                                               kDecisionLogicScript,
                                               "application/javascript");
 
@@ -5594,12 +5764,13 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                                })",
                                origin, almost_too_long_seller_url)));
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(R"({
                                                    seller: $1,
                                                    decisionLogicURL: $2,
                                                    interestGroupBuyers: [$1]
                                                  })",
-                                                 origin, too_long_seller_url)));
+                                        origin, too_long_seller_url)));
 }
 
 // Run two multi-seller auctions with two components. In the first auction, both
@@ -5660,7 +5831,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       embedded_https_test_server().GetURL(origin.host(),
                                           "/interest_group/decision_logic.js"),
       too_long_seller_url);
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 
   // Run an auction where only one component auction has a too-long decision
   // logic URLs. There should be a winner from the other component auction.
@@ -5693,8 +5864,9 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   EXPECT_EQ(url, RunAuctionAndWaitForUrl(auction_config2));
 }
 
+// TODO(crbug.com/444872127): Flaky.
 IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
-                       RunAuctionWithTooLongTrustedScoringSignalsUrl) {
+                       DISABLED_RunAuctionWithTooLongTrustedScoringSignalsUrl) {
   GURL url = embedded_https_test_server().GetURL("a.test", "/echo");
   url::Origin origin = url::Origin::Create(url);
   GURL decision_url = embedded_https_test_server().GetURL(
@@ -5738,7 +5910,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   // This should fail with an attestation failure, since the too-long URL will
   // be passed as a null URL to the cross-origin attestion check, which will
   // fail on a null URL.
-  EXPECT_EQ(nullptr,
+  EXPECT_EQ(base::Value(),
             RunAuctionAndWait(JsReplace(
                 R"({
                   seller: $1,
@@ -5763,12 +5935,12 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   ASSERT_TRUE(NavigateToURL(shell(), url));
   AttachInterestGroupObserver();
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(R"({
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(JsReplace(R"({
       seller: $1,
       decisionLogicURL: $2,
       maxTrustedScoringSignalsURLLength: 1000
   })",
-                                                 origin, url)));
+                                                       origin, url)));
   WaitForAccessObserved({});
 }
 
@@ -5779,13 +5951,211 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   ASSERT_TRUE(NavigateToURL(shell(), url));
   AttachInterestGroupObserver();
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(R"({
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(JsReplace(R"({
       seller: $1,
       decisionLogicURL: $2,
       maxTrustedScoringSignalsURLLength: 0
   })",
-                                                 origin, url)));
+                                                       origin, url)));
   WaitForAccessObserved({});
+}
+
+class AuctionConfigExecutionModeBrowserTest : public InterestGroupBrowserTest {
+ public:
+  AuctionConfigExecutionModeBrowserTest() {
+    feature_list_.InitWithFeatures({/*enabled_features=*/blink::features::
+                                        kFledgeSellerScriptExecutionMode},
+                                   /*disabled_features=*/{});
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Verify that we handle converting the executionMode from the auction config's
+// idl to mojo properly. Covers all the modes and an invalid mode as well.
+IN_PROC_BROWSER_TEST_F(AuctionConfigExecutionModeBrowserTest,
+                       AuctionConfigExecutionModes) {
+  GURL url = embedded_https_test_server().GetURL("a.test", "/echo");
+  ASSERT_TRUE(NavigateToURL(shell(), url));
+  url::Origin origin = url::Origin::Create(url);
+
+  constexpr char kDecisionLogicPath[] =
+      R"(/interest_group/decision_logic_$1.js)";
+  constexpr char kBiddingLogicPath[] =
+      "/interest_group/test_generated_bidding_argument_validator.js";
+
+  constexpr char kBiddingLogicScript[] = R"(
+    function generateBid(
+        interestGroup, auctionSignals, perBuyerSignals, trustedBiddingSignals,
+        unusedBrowserSignals) {
+      const ad = interestGroup.ads[0];
+      return {'ad': ad, 'bid': 1, 'render': ad.renderURL};
+    }
+    )";
+
+  constexpr char kDecisionLogicScript[] = R"(
+  function scoreAd(
+      adMetadata, bid, auctionConfig, unusedTrustedScoringSignals,
+      unusedBrowserSignals) {
+    validateAuctionConfig(auctionConfig);
+    return bid;
+  }
+
+  function validateAuctionConfig(auctionConfig) {
+    const executionMode = auctionConfig.executionMode;
+    if (executionMode !== $1){
+      throw 'Execution mode should be $1, but was: ' + executionMode;
+    }
+  }
+  )";
+
+  EXPECT_EQ(
+      kSuccess,
+      JoinInterestGroupAndVerify(
+          origin, "cars",
+          /*priority=*/0, /*execution_mode=*/
+          blink::InterestGroup::ExecutionMode::kCompatibilityMode,
+          /*bidding_url=*/
+          embedded_https_test_server().GetURL("a.test", kBiddingLogicPath),
+          /*ads=*/
+          {{{GURL("https://example.com/render"),
+             /*metadata=*/std::nullopt}}},
+          /*ad_components=*/std::nullopt, std::nullopt));
+
+  const struct TestCases {
+    std::string auction_config_execution_mode;
+    std::string expected_execution_mode;
+  } kTestCases[] = {
+      {/*auction_config_execution_mode=*/"compatibility",
+       /*expected_execution_mode=*/"compatibility"},
+      {/*auction_config_execution_mode=*/"group-by-origin",
+       /*expected_execution_mode=*/"group-by-origin"},
+      {/*auction_config_execution_mode=*/"frozen-context",
+       /*expected_execution_mode=*/"frozen-context"},
+      {/*auction_config_execution_mode=*/"invalid-mode",
+       /*expected_execution_mode=*/"compatibility"},
+  };
+
+  // Used to make different decision logic urls, since caching causes flaky
+  // tests.
+  int url_count = 0;
+  for (const auto& test_case : kTestCases) {
+    url_count++;
+    auto current_decision_url = JsReplace(kDecisionLogicPath, url_count);
+    network_responder_->RegisterNetworkResponse(
+        kBiddingLogicPath, kBiddingLogicScript, "application/javascript");
+    network_responder_->RegisterNetworkResponse(
+        current_decision_url,
+        JsReplace(kDecisionLogicScript, test_case.expected_execution_mode),
+        "application/javascript");
+
+    EXPECT_EQ(
+        "https://example.com/render",
+        RunAuctionAndWaitForUrl(JsReplace(
+            R"({
+                    seller: $1,
+                    decisionLogicURL: $2,
+                    executionMode: $3,
+                    interestGroupBuyers: [$1]
+                    })",
+            origin,
+            embedded_https_test_server().GetURL("a.test", current_decision_url),
+            test_case.auction_config_execution_mode)));
+  }
+}
+
+class AuctionConfigExecutionModeDisabledBrowserTest
+    : public InterestGroupBrowserTest {
+ public:
+  AuctionConfigExecutionModeDisabledBrowserTest() {
+    feature_list_.InitWithFeatures(
+        {/*enabled_features=*/},
+        /*disabled_features=*/{
+            blink::features::kFledgeSellerScriptExecutionMode});
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Verify that when the feature is disabled, execution mode does not get passed
+// to the seller worklet.
+IN_PROC_BROWSER_TEST_F(AuctionConfigExecutionModeDisabledBrowserTest,
+                       AuctionConfigExecutionModes) {
+  GURL url = embedded_https_test_server().GetURL("a.test", "/echo");
+  ASSERT_TRUE(NavigateToURL(shell(), url));
+  url::Origin origin = url::Origin::Create(url);
+
+  constexpr char kDecisionLogicPath[] =
+      "/interest_group/non_object_decision_argument_validator.js";
+  constexpr char kBiddingLogicPath[] =
+      "/interest_group/test_generated_bidding_argument_validator.js";
+
+  constexpr char kBiddingLogicScript[] = R"(
+     function generateBid(
+         interestGroup, auctionSignals, perBuyerSignals, trustedBiddingSignals,
+         unusedBrowserSignals) {
+       const ad = interestGroup.ads[0];
+       return {'ad': ad, 'bid': 1, 'render': ad.renderURL};
+     }
+     )";
+
+  constexpr char kDecisionLogicScript[] = R"(
+   function scoreAd(
+       adMetadata, bid, auctionConfig, unusedTrustedScoringSignals,
+       unusedBrowserSignals) {
+     validateAuctionConfig(auctionConfig);
+     return bid;
+   }
+
+   function validateAuctionConfig(auctionConfig) {
+     const executionMode = auctionConfig.executionMode;
+     if (executionMode !== undefined) {
+       throw 'Execution mode should be undefined, but was: ' + executionMode;
+     }
+   }
+   )";
+
+  const std::string kTestCases[] = {
+      "compatibility",
+      "group-by-origin",
+      "frozen-context",
+      "invalid-mode",
+  };
+
+  for (const auto& execution_mode : kTestCases) {
+    network_responder_->RegisterNetworkResponse(
+        kBiddingLogicPath, kBiddingLogicScript, "application/javascript");
+    network_responder_->RegisterNetworkResponse(
+        kDecisionLogicPath, kDecisionLogicScript, "application/javascript");
+
+    EXPECT_EQ(
+        kSuccess,
+        JoinInterestGroupAndVerify(
+            origin, "cars",
+            /*priority=*/0, /*execution_mode=*/
+            blink::InterestGroup::ExecutionMode::kCompatibilityMode,
+            /*bidding_url=*/
+            embedded_https_test_server().GetURL("a.test", kBiddingLogicPath),
+            /*ads=*/
+            {{{GURL("https://example.com/render"),
+               /*metadata=*/std::nullopt}}},
+            /*ad_components=*/std::nullopt, std::nullopt));
+
+    EXPECT_EQ(
+        "https://example.com/render",
+        RunAuctionAndWaitForUrl(JsReplace(
+            R"({
+                     seller: $1,
+                     decisionLogicURL: $2,
+                     executionMode: $3,
+                     interestGroupBuyers: [$1]
+                     })",
+            origin,
+            embedded_https_test_server().GetURL("a.test", kDecisionLogicPath),
+            execution_mode)));
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
@@ -5810,35 +6180,23 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   WaitForAccessObserved({});
 }
 
-class InterestGroupCoordinatorBrowserTest : public InterestGroupBrowserTest {
- public:
-  InterestGroupCoordinatorBrowserTest() {
-    feature_list_.InitWithFeatures(
-        {blink::features::kFledgeTrustedSignalsKVv2Support},
-        /*disabled_features=*/{});
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(InterestGroupCoordinatorBrowserTest,
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                        RunAdAuctionValidTrustedScoringSignalsCoordinator) {
   GURL url = embedded_https_test_server().GetURL("a.test", "/echo");
   url::Origin origin = url::Origin::Create(url);
   ASSERT_TRUE(NavigateToURL(shell(), url));
   AttachInterestGroupObserver();
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(R"({
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(JsReplace(R"({
     seller: $1,
     decisionLogicURL: $2,
     trustedScoringSignalsCoordinator: "https://example.test"
 })",
-                                                 origin, url)));
+                                                       origin, url)));
   WaitForAccessObserved({});
 }
 
-IN_PROC_BROWSER_TEST_F(InterestGroupCoordinatorBrowserTest,
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                        RunAdAuctionHTTPSchemeTrustedScoringSignalsCoordinator) {
   GURL url = embedded_https_test_server().GetURL("a.test", "/echo");
   url::Origin origin = url::Origin::Create(url);
@@ -5860,7 +6218,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupCoordinatorBrowserTest,
   WaitForAccessObserved({});
 }
 
-IN_PROC_BROWSER_TEST_F(InterestGroupCoordinatorBrowserTest,
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                        RunAdAuctionOpaqueTrustedScoringSignalsCoordinator) {
   GURL url = embedded_https_test_server().GetURL("a.test", "/echo");
   url::Origin origin = url::Origin::Create(url);
@@ -5968,7 +6326,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   AttachInterestGroupObserver();
 
   base::HistogramTester histogram_tester;
-  EXPECT_EQ(nullptr, RunAuctionAndWait(R"({
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(R"({
       seller: 'https://test.com',
       decisionLogicURL: 'https://test.com',
   })"));
@@ -5993,7 +6351,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       shell(), embedded_https_test_server().GetURL("a.test", "/echo")));
   AttachInterestGroupObserver();
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(R"({
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(R"({
       seller: 'https://test.com',
       decisionLogicURL: 'https://test.com',
       interestGroupBuyers: [],
@@ -6257,6 +6615,163 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       interestGroupBuyers: []
   })",
                                   test_origin, decision_url)));
+  EXPECT_TRUE(console_observer.Wait());
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       RunAdAuctionInvalidPerBuyerTKVSignalsOrigin) {
+  GURL test_url = embedded_https_test_server().GetURL("a.test", "/echo");
+  url::Origin test_origin = url::Origin::Create(test_url);
+  GURL decision_url = embedded_https_test_server().GetURL(
+      "a.test", "/interest_group/decision_logic.js");
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+
+  AttachInterestGroupObserver();
+
+  EXPECT_EQ(
+      base::StringPrintf(
+          "TypeError: Failed to execute 'runAdAuction' on 'Navigator': "
+          "perBuyerTKVSignals buyer 'https://invalid^&' for AuctionAdConfig "
+          "with seller '%s' must be a valid https origin.",
+          test_origin.Serialize().c_str()),
+      RunAuctionAndWait(JsReplace(R"({
+      seller: $1,
+      decisionLogicURL: $2,
+      perBuyerTKVSignals: {'https://invalid^&': {a:1}},
+      interestGroupBuyers: []
+  })",
+                                  test_origin, decision_url)));
+  WaitForAccessObserved({});
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       RunAdAuctionInvalidPerBuyerTKVSignals) {
+  GURL test_url = embedded_https_test_server().GetURL("a.test", "/echo");
+  url::Origin test_origin = url::Origin::Create(test_url);
+  GURL decision_url = embedded_https_test_server().GetURL(
+      "a.test", "/interest_group/decision_logic.js");
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+
+  AttachInterestGroupObserver();
+
+  EXPECT_EQ(
+      "TypeError: Failed to execute 'runAdAuction' on 'Navigator': Failed to "
+      "read the 'perBuyerTKVSignals' property from 'AuctionAdConfig': Only "
+      "objects can be converted to record<K,V> types",
+      RunAuctionAndWait(JsReplace(R"({
+      seller: $1,
+      decisionLogicURL: $2,
+      perBuyerTKVSignals: 52,
+      interestGroupBuyers: []
+  })",
+                                  test_origin, decision_url)));
+  WaitForAccessObserved({});
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       RunAdAuctionInvalidSellerTKVSignals) {
+  GURL test_url = embedded_https_test_server().GetURL("a.test", "/echo");
+  url::Origin test_origin = url::Origin::Create(test_url);
+  GURL decision_url = embedded_https_test_server().GetURL(
+      "a.test", "/interest_group/decision_logic.js");
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+
+  WebContentsConsoleObserver console_observer(shell()->web_contents());
+  console_observer.SetPattern(
+      "Uncaught (in promise) TypeError: Failed to execute 'runAdAuction' on "
+      "'NavigatorAuction': sellerTKVSignals for AuctionAdConfig with seller "
+      "'https://a.test:*' must be a JSON-serializable object.");
+
+  EXPECT_EQ(
+      "TypeError: Failed to execute 'runAdAuction' on 'Navigator': Promise "
+      "argument rejected or resolved to invalid value.",
+      RunAuctionAndWait(JsReplace(R"({
+      seller: $1,
+      decisionLogicURL: $2,
+      sellerTKVSignals: function() {},
+      interestGroupBuyers: []
+  })",
+                                  test_origin, decision_url)));
+  EXPECT_TRUE(console_observer.Wait());
+}
+
+// Exercise a rejection path in the renderer for promise-delivered
+// sellerTKVSignals.
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       RunAdAuctionThenRejectPromiseSellerTKVSignals) {
+  GURL test_url = embedded_https_test_server().GetURL("a.test", "/echo");
+  url::Origin test_origin = url::Origin::Create(test_url);
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+  GURL decision_url = embedded_https_test_server().GetURL(
+      "a.test", "/interest_group/decision_logic.js");
+
+  const char kAuctionConfigTemplate[] = R"({
+      seller: $1,
+      decisionLogicURL: $2,
+      sellerTKVSignals: new Promise((resolve, reject) => { setTimeout(
+          () => { reject('boo'); }, 10) }),
+      interestGroupBuyers: []
+  })";
+
+  EXPECT_EQ(
+      "TypeError: Failed to execute 'runAdAuction' on 'Navigator': Promise "
+      "argument rejected or resolved to invalid value.",
+      RunAuctionAndWait(
+          JsReplace(kAuctionConfigTemplate, test_origin, decision_url)));
+}
+
+// Exercise an initial rejection path in the renderer for promise-delivered
+// sellerTKVSignals.
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       RunAdAuctionAlreadyRejectPromiseSellerTKVSignals) {
+  GURL test_url = embedded_https_test_server().GetURL("a.test", "/echo");
+  url::Origin test_origin = url::Origin::Create(test_url);
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+  GURL decision_url = embedded_https_test_server().GetURL(
+      "a.test", "/interest_group/decision_logic.js");
+
+  const char kAuctionConfigTemplate[] = R"({
+      seller: $1,
+      decisionLogicURL: $2,
+      sellerTKVSignals: new Promise((resolve, reject) => { reject('boo'); }),
+      interestGroupBuyers: []
+  })";
+
+  EXPECT_EQ(
+      "TypeError: Failed to execute 'runAdAuction' on 'Navigator': Promise "
+      "argument rejected or resolved to invalid value.",
+      RunAuctionAndWait(
+          JsReplace(kAuctionConfigTemplate, test_origin, decision_url)));
+}
+
+// Exercise error-handling path in the renderer for promise-delivered
+// sellerTKVSignals.
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       RunAdAuctionResolvePromiseInvalidSellerTKVSignals) {
+  GURL test_url = embedded_https_test_server().GetURL("a.test", "/echo");
+  url::Origin test_origin = url::Origin::Create(test_url);
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+  GURL decision_url = embedded_https_test_server().GetURL(
+      "a.test", "/interest_group/decision_logic.js");
+
+  const char kAuctionConfigTemplate[] = R"({
+      seller: $1,
+      decisionLogicURL: $2,
+      sellerTKVSignals: new Promise((resolve, reject) => { setTimeout(
+          () => { resolve(function() {}); }, 10) }),
+      interestGroupBuyers: []
+  })";
+
+  WebContentsConsoleObserver console_observer(shell()->web_contents());
+  console_observer.SetPattern(
+      "Uncaught (in promise) TypeError: Failed to execute 'runAdAuction' on "
+      "'NavigatorAuction': sellerTKVSignals for AuctionAdConfig with seller "
+      "'https://a.test:*' must be a JSON-serializable object.");
+  EXPECT_EQ(
+      "TypeError: Failed to execute 'runAdAuction' on 'Navigator': Promise "
+      "argument rejected or resolved to invalid value.",
+      RunAuctionAndWait(
+          JsReplace(kAuctionConfigTemplate, test_origin, decision_url)));
   EXPECT_TRUE(console_observer.Wait());
 }
 
@@ -6900,8 +7415,9 @@ IN_PROC_BROWSER_TEST_F(
   console_observer.SetPattern(
       "Worklet error: When looking for directFromSellerSignalsHeaderAdSlot "
       "notFound, failed to find a matching response.");
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(kAuctionConfigTemplate,
-                                                 test_origin, decision_url)));
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(
+                JsReplace(kAuctionConfigTemplate, test_origin, decision_url)));
   EXPECT_TRUE(console_observer.Wait());
 }
 
@@ -7825,7 +8341,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       auctionNonce: $3
   })";
 
-  EXPECT_EQ(nullptr,
+  EXPECT_EQ(base::Value(),
             RunAuctionAndWait(JsReplace(kAuctionConfigTemplate, test_origin,
                                         decision_url, auction_nonce)));
 
@@ -7854,7 +8370,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       auctionNonce: $3
   })";
 
-  EXPECT_EQ(nullptr,
+  EXPECT_EQ(base::Value(),
             RunAuctionAndWait(JsReplace(kAuctionConfigTemplate, test_origin,
                                         decision_url, auction_nonce)));
 
@@ -7884,11 +8400,783 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       auctionNonce: $3
   })";
 
-  EXPECT_EQ(nullptr,
+  EXPECT_EQ(base::Value(),
             RunAuctionAndWait(JsReplace(kAuctionConfigTemplate, test_origin,
                                         decision_url, auction_nonce)));
 
   EXPECT_TRUE(console_observer.Wait());
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, Clickiness_CaptureView) {
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test", "/attribution_reporting/page_with_impression_creator.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"view\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(ExecJs(web_contents(), JsReplace("createAttributionSrcImg($1);",
+                                               record_event_url)));
+
+  // This join should succeed. Register a no-op update URL to use
+  // WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating().
+  RegisterNoOpUpdate();
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetViewAndClickCountsProviders(
+                        {{url::Origin::Create(record_event_url)}})
+                    .SetUpdateUrl(embedded_https_test_server().GetURL(
+                        "a.test", kNoOpUpdatePath))
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating(
+      test_origin_a,
+      base::BindLambdaForTesting(
+          [](scoped_refptr<StorageInterestGroups> groups) {
+            EXPECT_EQ(groups->size(), 1u);
+            const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+            const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+                group.bidding_browser_signals->view_and_click_counts;
+            EXPECT_EQ(group.interest_group.name, "cars");
+            return view_and_click_counts->view_counts->past_hour == 1 &&
+                   view_and_click_counts->click_counts->past_hour == 0;
+          }));
+
+  ValidateViewClickCountsInGenerateBid(
+      /*expected_view_counts=*/{.past_hour = 1,
+                                .past_day = 1,
+                                .past_week = 1,
+                                .past_30_days = 1,
+                                .past_90_days = 1},
+      /*expected_click_counts=*/{.past_hour = 0,
+                                 .past_day = 0,
+                                 .past_week = 0,
+                                 .past_30_days = 0,
+                                 .past_90_days = 0});
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, Clickiness_CaptureClick) {
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test", "/attribution_reporting/page_with_impression_creator.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"click\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(
+      ExecJs(web_contents(),
+             JsReplace(R"(
+    createAttributionSrcAnchor({id: 'link',
+                        url: $1,
+                        attributionsrc: $2,
+                        target: $3});)",
+                       embedded_https_test_server().GetURL("a.test", "/echo"),
+                       record_event_url, "_top")));
+  TestNavigationObserver observer(web_contents());
+  EXPECT_TRUE(ExecJs(web_contents(), "simulateClick('link');"));
+  observer.Wait();
+
+  // This join should succeed. Register a no-op update URL to use
+  // WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating().
+  RegisterNoOpUpdate();
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetViewAndClickCountsProviders(
+                        {{url::Origin::Create(record_event_url)}})
+                    .SetUpdateUrl(embedded_https_test_server().GetURL(
+                        "a.test", kNoOpUpdatePath))
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating(
+      test_origin_a,
+      base::BindLambdaForTesting(
+          [](scoped_refptr<StorageInterestGroups> groups) {
+            EXPECT_EQ(groups->size(), 1u);
+            const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+            const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+                group.bidding_browser_signals->view_and_click_counts;
+            EXPECT_EQ(group.interest_group.name, "cars");
+            return view_and_click_counts->view_counts->past_hour == 0 &&
+                   view_and_click_counts->click_counts->past_hour == 1;
+          }));
+
+  ValidateViewClickCountsInGenerateBid(
+      /*expected_view_counts=*/{.past_hour = 0,
+                                .past_day = 0,
+                                .past_week = 0,
+                                .past_30_days = 0,
+                                .past_90_days = 0},
+      /*expected_click_counts=*/{.past_hour = 1,
+                                 .past_day = 1,
+                                 .past_week = 1,
+                                 .past_30_days = 1,
+                                 .past_90_days = 1});
+}
+
+// Test where permissions policy blocks click reporting. This test uses a
+// page with permission policy that allows reports from c.test.
+// It then triggers an anchor with an attribution source URL that follows a
+// redirect chain that consists of:
+//
+// - An a.test URL that tries to report a click, which should get blocked by
+//   permissions policy.
+//
+// - A b.test URL that tries to report a click, which should get blocked by
+//   permissions policy.
+//
+// - A c.test URL that tries to report a click, which should get allowed by
+//   permissions policy.
+//
+// The test then waits for reporting info from the second request to appear in
+// the Click Info Db, and finally checks that the reporting info from the first
+// request does not appear in the database. Waiting for the second request's
+// info to appear before checking for the first's should avoid any data races,
+// where the first request's info may not have made it to the database yet,
+// since the requests should use the same pipe to pass reporting info to the
+// browser process.
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       Clickiness_CaptureClickNoPermission) {
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test",
+      "/attribution_reporting/"
+      "page_with_record_ad_auction_events_policy.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"click\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  constexpr char kRecordEventAndRedirectPath[] =
+      "/interest_group/record_event_and_redirect_url.html";
+  GURL record_event_and_redirect_url = embedded_https_test_server().GetURL(
+      "b.test", kRecordEventAndRedirectPath);
+  network_responder_->RegisterNetworkResponse(
+      kRecordEventAndRedirectPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response},
+       {"Location", record_event_url.spec()}},
+      /*code=*/net::HTTP_MOVED_PERMANENTLY);
+
+  constexpr char kRecordEventAndRedirect2xPath[] =
+      "/interest_group/record_event_and_redirect_2x_url.html";
+  GURL record_event_and_redirect_2x_url = embedded_https_test_server().GetURL(
+      "a.test", kRecordEventAndRedirect2xPath);
+  network_responder_->RegisterNetworkResponse(
+      kRecordEventAndRedirect2xPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response},
+       {"Location", record_event_and_redirect_url.spec()}},
+      /*code=*/net::HTTP_MOVED_PERMANENTLY);
+
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  const char kCreateAttributingLink[] = R"(
+    createAttributionSrcAnchor({
+        id: 'link',
+        url: $1,
+        attributionsrc: $2,
+        target: $3
+    });
+  )";
+
+  EXPECT_TRUE(ExecJs(
+      shell(), JsReplace(kCreateAttributingLink,
+                         embedded_https_test_server().GetURL("a.test", "/echo"),
+                         record_event_and_redirect_2x_url, "_top")));
+  TestNavigationObserver observer(web_contents());
+  EXPECT_TRUE(ExecJs(shell(), "simulateClick('link');"));
+  observer.Wait();
+
+  // Wait for the write for the destination to show up in the data.
+  while (CheckViewClickInfoInDb(
+             /*provider_origin=*/url::Origin::Create(record_event_url),
+             /*eligible_origin=*/test_origin_a) != true) {
+  }
+
+  // The previous hops should not have anything record, they're blocked by
+  // permissions policy.
+  EXPECT_EQ(false, CheckViewClickInfoInDb(
+                       /*provider_origin=*/url::Origin::Create(
+                           record_event_and_redirect_2x_url),
+                       /*eligible_origin=*/test_origin_a));
+  EXPECT_EQ(false, CheckViewClickInfoInDb(
+                       /*provider_origin=*/url::Origin::Create(
+                           record_event_and_redirect_url),
+                       /*eligible_origin=*/test_origin_a));
+}
+
+// Both the redirect and the redirect destination serve event record headers.
+// Make sure both get recorded.
+//
+// Note that this is somewhat contrived, as in real-world usage only one of the
+// redirect or the redirect destination would typically record the click;
+// however, by recording clicks on both, this test effectively ensures that a
+// click can be recorded from either.
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       Clickiness_CaptureRedirectViewClick) {
+  constexpr char kRedirectAndRecordViewClickPath[] =
+      "/interest_group/redirect_and_record_view_click_event.html";
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test", "/attribution_reporting/page_with_impression_creator.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  std::string record_event_response = base::StringPrintf(
+      "type=\"click\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  GURL redirect_target =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  // The redirect records an event, and so does the resource it redirects to.
+  network_responder_->RegisterNetworkResponse(
+      kRedirectAndRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response},
+       {"Location", redirect_target.spec()}},
+      /*code=*/net::HTTP_MOVED_PERMANENTLY);
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url = embedded_https_test_server().GetURL(
+      "c.test", kRedirectAndRecordViewClickPath);
+
+  EXPECT_TRUE(
+      ExecJs(web_contents(),
+             JsReplace(R"(
+    createAttributionSrcAnchor({id: 'link',
+                        url: $1,
+                        attributionsrc: $2,
+                        target: $3});)",
+                       embedded_https_test_server().GetURL("a.test", "/echo"),
+                       record_event_url, "_top")));
+  TestNavigationObserver observer(web_contents());
+  EXPECT_TRUE(ExecJs(web_contents(), "simulateClick('link');"));
+  observer.Wait();
+
+  // This join should succeed. Register a no-op update URL to use
+  // WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating().
+  RegisterNoOpUpdate();
+  EXPECT_EQ(kSuccess, JoinInterestGroupAndVerify(
+                          blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                              .SetViewAndClickCountsProviders(
+                                  {{url::Origin::Create(record_event_url)}})
+                              .SetUpdateUrl(embedded_https_test_server().GetURL(
+                                  "a.test", kNoOpUpdatePath))
+                              .Build()));
+
+  WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating(
+      test_origin_a,
+      base::BindLambdaForTesting(
+          [](scoped_refptr<StorageInterestGroups> groups) {
+            EXPECT_EQ(groups->size(), 1u);
+            const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+            const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+                group.bidding_browser_signals->view_and_click_counts;
+            EXPECT_EQ(group.interest_group.name, "cars");
+            return view_and_click_counts->view_counts->past_hour == 0 &&
+                   view_and_click_counts->click_counts->past_hour == 2;
+          }));
+
+  // TODO(crbug.com/394108643): Also check generateBid() once the plumbing is
+  // hooked up.
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, Clickiness_NotStructuredDict) {
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test", "/attribution_reporting/page_with_impression_creator.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  // Double equals isn't valid in structured headers -- this message should be
+  // rejected.
+  const std::string record_event_response = base::StringPrintf(
+      "type==\"view\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(ExecJs(web_contents(), JsReplace("createAttributionSrcImg($1);",
+                                               record_event_url)));
+
+  // This join should succeed.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetViewAndClickCountsProviders(
+                        {{url::Origin::Create(record_event_url)}})
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  // No change to view or click counts. Note that this is somewhat racy, as if
+  // the product code erroneously records a view or a click, it could happen
+  // after the join -- in that case, failures may be flaky. However, correct
+  // product code shouldn't result in flakes.
+  scoped_refptr<StorageInterestGroups> groups =
+      GetInterestGroupsForOwner(test_origin_a);
+  ASSERT_EQ(groups->size(), 1u);
+  const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+  const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      group.bidding_browser_signals->view_and_click_counts;
+  EXPECT_EQ(group.interest_group.name, "cars");
+  EXPECT_EQ(view_and_click_counts->view_counts->past_hour, 0);
+  EXPECT_EQ(view_and_click_counts->click_counts->past_hour, 0);
+
+  ValidateViewClickCountsInGenerateBid(
+      /*expected_view_counts=*/{.past_hour = 0,
+                                .past_day = 0,
+                                .past_week = 0,
+                                .past_30_days = 0,
+                                .past_90_days = 0},
+      /*expected_click_counts=*/{.past_hour = 0,
+                                 .past_day = 0,
+                                 .past_week = 0,
+                                 .past_30_days = 0,
+                                 .past_90_days = 0});
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, Clickiness_InvalidType) {
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test", "/attribution_reporting/page_with_impression_creator.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  // A valid structured dictionary, but not-view-or-click isn't a valid type --
+  // this message should be rejected.
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"not-view-or-click\", eligible-origins=(\"%s\")",
+      test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(ExecJs(web_contents(), JsReplace("createAttributionSrcImg($1);",
+                                               record_event_url)));
+
+  // This join should succeed.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetViewAndClickCountsProviders(
+                        {{url::Origin::Create(record_event_url)}})
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  // No change to view or click counts. Note that this is somewhat racy, as if
+  // the product code erroneously records a view or a click, it could happen
+  // after the join -- in that case, failures may be flaky. However, correct
+  // product code shouldn't result in flakes.
+  scoped_refptr<StorageInterestGroups> groups =
+      GetInterestGroupsForOwner(test_origin_a);
+  ASSERT_EQ(groups->size(), 1u);
+  const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+  const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      group.bidding_browser_signals->view_and_click_counts;
+  EXPECT_EQ(group.interest_group.name, "cars");
+  EXPECT_EQ(view_and_click_counts->view_counts->past_hour, 0);
+  EXPECT_EQ(view_and_click_counts->click_counts->past_hour, 0);
+
+  ValidateViewClickCountsInGenerateBid(
+      /*expected_view_counts=*/{.past_hour = 0,
+                                .past_day = 0,
+                                .past_week = 0,
+                                .past_30_days = 0,
+                                .past_90_days = 0},
+      /*expected_click_counts=*/{.past_hour = 0,
+                                 .past_day = 0,
+                                 .past_week = 0,
+                                 .past_30_days = 0,
+                                 .past_90_days = 0});
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       Clickiness_EligibleOriginNotAttested) {
+  // Only allow b.test and c.test for the Protected Audience API. One of the
+  // eligible origins, a.test is not attested. Click should only be recorded
+  // for b.test origin.
+  content_browser_client_->SetAllowList(
+      {url::Origin::Create(embedded_https_test_server().GetURL("b.test", "/")),
+       url::Origin::Create(
+           embedded_https_test_server().GetURL("c.test", "/"))});
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  url::Origin test_origin_a = embedded_https_test_server().GetOrigin("a.test");
+  url::Origin test_origin_b = embedded_https_test_server().GetOrigin("b.test");
+  GURL test_url_c = embedded_https_test_server().GetURL(
+      "c.test", "/attribution_reporting/page_with_impression_creator.html");
+  ASSERT_TRUE(test_url_c.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_c));
+
+  const std::string record_event_response =
+      base::StringPrintf("type=\"click\", eligible-origins=(\"%s\" \"%s\")",
+                         test_origin_a.Serialize(), test_origin_b.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(
+      ExecJs(web_contents(),
+             JsReplace(R"(
+    createAttributionSrcAnchor({id: 'link',
+                        url: $1,
+                        attributionsrc: $2,
+                        target: $3});)",
+                       embedded_https_test_server().GetURL("a.test", "/echo"),
+                       record_event_url, "_top")));
+  TestNavigationObserver observer(web_contents());
+  EXPECT_TRUE(ExecJs(web_contents(), "simulateClick('link');"));
+  observer.Wait();
+  base::RunLoop().RunUntilIdle();
+
+  // Directly check that view / click didn't get recorder, instead of getting
+  // them via a join. This avoids the awkwardness of needing to create an
+  // interest group for an origin that's not attested, or the raciness of trying
+  // to change attestation.
+  //
+  // This test shouldn't flake -- but if the product code isn't correctly
+  // blocking non-attested origins, there may be a chance that the below code
+  // reads from the database before the attempt to record the event completes.
+  EXPECT_EQ(false,
+            CheckViewClickInfoInDb(
+                /*provider_origin=*/url::Origin::Create(record_event_url),
+                /*eligible_origin=*/test_origin_a));
+
+  EXPECT_EQ(true, CheckViewClickInfoInDb(
+                      /*provider_origin=*/url::Origin::Create(record_event_url),
+                      /*eligible_origin=*/test_origin_b));
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       Clickiness_CrossSiteTopLevelNav) {
+  // Make sure we use the right top-level origin when checking permissions.
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  url::Origin test_origin_a = embedded_https_test_server().GetOrigin("a.test");
+  GURL test_url_c = embedded_https_test_server().GetURL(
+      "c.test", "/attribution_reporting/page_with_impression_creator.html");
+  ASSERT_TRUE(test_url_c.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_c));
+
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"click\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("a.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(ExecJs(web_contents(), JsReplace(R"(
+    createAttributionSrcAnchor({id: 'link',
+                        url: $1,
+                        attributionsrc: '',
+                        target: $2});)",
+                                               record_event_url, "_top")));
+  TestNavigationObserver observer(web_contents());
+  EXPECT_TRUE(ExecJs(web_contents(), "simulateClick('link');"));
+  observer.Wait();
+
+  while (CheckViewClickInfoInDb(/*provider_origin=*/test_origin_a,
+                                /*eligible_origin=*/test_origin_a) != true) {
+    base::RunLoop().RunUntilIdle();
+  }
+
+  // The top-level origin we expect for checks is the destination, as that's
+  // what other such checks use.
+  EXPECT_THAT(content_browser_client_->checked_top_frame_origins(),
+              testing::ElementsAre(test_origin_a));
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       Clickiness_ProviderNotAttested) {
+  // Only allow a.test for the Protected Audience API. The provider origin,
+  // c.test is not attested. No click should be recorded, even though the
+  // eligible origin and top level frame origin are both a.test.
+  content_browser_client_->SetAllowList({
+      url::Origin::Create(embedded_https_test_server().GetURL("a.test", "/")),
+  });
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test", "/attribution_reporting/page_with_impression_creator.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"click\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(
+      ExecJs(web_contents(),
+             JsReplace(R"(
+    createAttributionSrcAnchor({id: 'link',
+                        url: $1,
+                        attributionsrc: $2,
+                        target: $3});)",
+                       embedded_https_test_server().GetURL("a.test", "/echo"),
+                       record_event_url, "_top")));
+  TestNavigationObserver observer(web_contents());
+  EXPECT_TRUE(ExecJs(web_contents(), "simulateClick('link');"));
+  observer.Wait();
+
+  // This join should succeed.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetViewAndClickCountsProviders(
+                        {{url::Origin::Create(record_event_url)}})
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  // No change to view or click counts. Note that this is somewhat racy, as if
+  // the product code erroneously records a view or a click, it could happen
+  // after the join -- in that case, failures may be flaky. However, correct
+  // product code shouldn't result in flakes.
+  scoped_refptr<StorageInterestGroups> groups =
+      GetInterestGroupsForOwner(test_origin_a);
+  ASSERT_EQ(groups->size(), 1u);
+  const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+  const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      group.bidding_browser_signals->view_and_click_counts;
+  EXPECT_EQ(group.interest_group.name, "cars");
+  EXPECT_EQ(view_and_click_counts->view_counts->past_hour, 0);
+  EXPECT_EQ(view_and_click_counts->click_counts->past_hour, 0);
+
+  ValidateViewClickCountsInGenerateBid(
+      /*expected_view_counts=*/{.past_hour = 0,
+                                .past_day = 0,
+                                .past_week = 0,
+                                .past_30_days = 0,
+                                .past_90_days = 0},
+      /*expected_click_counts=*/{.past_hour = 0,
+                                 .past_day = 0,
+                                 .past_week = 0,
+                                 .past_30_days = 0,
+                                 .past_90_days = 0});
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
+                       Clickiness_TopLevelFrameNotAttested) {
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  // Use a domain name that's not attested.
+  GURL test_url_not_attested = embedded_https_test_server().GetURL(
+      "d.test", "/attribution_reporting/page_with_impression_creator.html");
+  ASSERT_TRUE(test_url_not_attested.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_not_attested));
+
+  url::Origin test_origin_a = embedded_https_test_server().GetOrigin("a.test");
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"view\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(ExecJs(web_contents(), JsReplace("createAttributionSrcImg($1);",
+                                               record_event_url)));
+
+  // This join should succeed.
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(NavigateToURL(
+      shell(), embedded_https_test_server().GetURL("a.test", "/echo")));
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetViewAndClickCountsProviders(
+                        {{url::Origin::Create(record_event_url)}})
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  // No change to view or click counts. Note that this is somewhat racy, as if
+  // the product code erroneously records a view or a click, it could happen
+  // after the join -- in that case, failures may be flaky. However, correct
+  // product code shouldn't result in flakes.
+  scoped_refptr<StorageInterestGroups> groups =
+      GetInterestGroupsForOwner(test_origin_a);
+  ASSERT_EQ(groups->size(), 1u);
+  const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+  const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      group.bidding_browser_signals->view_and_click_counts;
+  EXPECT_EQ(group.interest_group.name, "cars");
+  EXPECT_EQ(view_and_click_counts->view_counts->past_hour, 0);
+  EXPECT_EQ(view_and_click_counts->click_counts->past_hour, 0);
+
+  ValidateViewClickCountsInGenerateBid(
+      /*expected_view_counts=*/{.past_hour = 0,
+                                .past_day = 0,
+                                .past_week = 0,
+                                .past_30_days = 0,
+                                .past_90_days = 0},
+      /*expected_click_counts=*/{.past_hour = 0,
+                                 .past_day = 0,
+                                 .past_week = 0,
+                                 .past_30_days = 0,
+                                 .past_90_days = 0});
+}
+
+class InterestGroupDisableClickinessBrowserTest
+    : public InterestGroupBrowserTest {
+ public:
+  InterestGroupDisableClickinessBrowserTest() {
+    feature_list_.InitWithFeatures(
+        {},
+        /*disabled_features=*/{network::features::kAdAuctionEventRegistration,
+                               blink::features::kFledgeClickiness});
+  }
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(InterestGroupDisableClickinessBrowserTest,
+                       Clickiness_ViewClickNotInGenerateBid) {
+  constexpr char kValidateNoViewClickBiddingLogicPath[] =
+      "/interest_group/bidding_no_view_click_validator.js";
+
+  GURL test_url_a = embedded_https_test_server().GetURL("a.test", "/echo");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateNoViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  constexpr char kBiddingLogicScript[] = R"(
+function generateBid(
+    interestGroup, unusedAuctionSignals, unusedPerBuyerSignals,
+    unusedTrustedBiddingSignals, browserSignals) {
+  if ('viewCounts' in browserSignals) {
+    throw 'viewCounts unexpectedly in browserSignals';
+  } else if ('clickCounts' in browserSignals) {
+    throw 'clickCounts unexpectedly in browserSignals';
+  }
+
+  const ad = interestGroup.ads[0];
+  return {'ad': ad, 'bid': 1, 'render': ad.renderURL};
+})";
+
+  network_responder_->RegisterNetworkResponse(
+      kValidateNoViewClickBiddingLogicPath, kBiddingLogicScript,
+      "application/javascript");
+
+  // For simplicity, both the buyer and seller are the current top-frame
+  // origin.
+  const url::Origin buyer_and_seller_origin = url::Origin::Create(test_url_a);
+
+  EXPECT_EQ(GURL(kAdURL), RunAuctionAndWaitForUrl(JsReplace(
+                              R"({
+                                 seller: $1,
+                                 decisionLogicURL: $2,
+                                 interestGroupBuyers: [$1]
+                               })",
+                              buyer_and_seller_origin,
+                              embedded_https_test_server().GetURL(
+                                  buyer_and_seller_origin.host(),
+                                  "/interest_group/decision_logic.js"))));
 }
 
 IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
@@ -7897,15 +9185,16 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
   AttachInterestGroupObserver();
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
     seller: $1,
     decisionLogicURL: $2,
     interestGroupBuyers: [$1],
                          })",
-                         url::Origin::Create(test_url),
-                         embedded_https_test_server().GetURL(
-                             "a.test", "/interest_group/decision_logic.js"))));
+                url::Origin::Create(test_url),
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
   WaitForAccessObserved({});
 }
 
@@ -7984,8 +9273,9 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
   AttachInterestGroupObserver();
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
     seller: $1,
     decisionLogicURL: $2,
     auctionReportBuyerKeys: [1n],
@@ -7993,9 +9283,9 @@ IN_PROC_BROWSER_TEST_F(
       unknownReportType: { bucket: 0n, scale: 1 },
     }
                          })",
-                         url::Origin::Create(test_url),
-                         embedded_https_test_server().GetURL(
-                             "a.test", "/interest_group/decision_logic.js"))));
+                url::Origin::Create(test_url),
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
   WaitForAccessObserved({});
 }
 
@@ -8048,15 +9338,16 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
   AttachInterestGroupObserver();
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
     seller: $1,
     decisionLogicURL: $2,
     requiredSellerCapabilities: ['non-valid-capability'],
                          })",
-                         url::Origin::Create(test_url),
-                         embedded_https_test_server().GetURL(
-                             "a.test", "/interest_group/decision_logic.js"))));
+                url::Origin::Create(test_url),
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
   WaitForAccessObserved({});
 }
 
@@ -8141,15 +9432,15 @@ class InterestGroupAuctionReportBuyersEnableDebugModeTest
     // but we register it beforehand so that it is guaranteed to detect when the
     // private aggregation event is sent.
     EXPECT_CALL(mock_private_aggregation_cb_, Run)
-        .WillRepeatedly(testing::Invoke(
+        .WillRepeatedly(
             [=, this](
                 PrivateAggregationHost::ReportRequestGenerator generator,
                 PrivateAggregationPendingContributions::Wrapper contributions,
                 PrivateAggregationBudgetKey budget_key,
                 PrivateAggregationHost::NullReportBehavior
                     null_report_behavior) {
-              AggregatableReportRequest request = std::move(generator).Run(
-                  std::move(contributions.GetContributionsVector()));
+              AggregatableReportRequest request = GenerateReportRequest(
+                  std::move(generator), std::move(contributions));
               ASSERT_EQ(request.payload_contents().contributions.size(), 1u);
               EXPECT_EQ(request.payload_contents().contributions[0].bucket,
                         bucket);
@@ -8167,7 +9458,7 @@ class InterestGroupAuctionReportBuyersEnableDebugModeTest
                   null_report_behavior,
                   PrivateAggregationHost::NullReportBehavior::kDontSendReport);
               run_loop_->Quit();
-            }));
+            });
   }
 
   void ExpectNoPrivateAggregationCall() {
@@ -8447,13 +9738,13 @@ IN_PROC_BROWSER_TEST_F(InterestGroupAuctionReportBuyersEnableDebugModeTest,
   std::optional<AggregatableReportRequest> request_returned;
 
   EXPECT_CALL(mock_private_aggregation_cb_, Run)
-      .WillOnce(testing::Invoke(
+      .WillOnce(
           [&](PrivateAggregationHost::ReportRequestGenerator generator,
               PrivateAggregationPendingContributions::Wrapper contributions,
               PrivateAggregationBudgetKey budget_key,
               PrivateAggregationHost::NullReportBehavior null_report_behavior) {
-            request_returned = std::move(generator).Run(
-                std::move(contributions.GetContributionsVector()));
+            request_returned = GenerateReportRequest(std::move(generator),
+                                                     std::move(contributions));
 
             EXPECT_EQ(budget_key.caller_api(),
                       PrivateAggregationCallerApi::kProtectedAudience);
@@ -8463,7 +9754,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupAuctionReportBuyersEnableDebugModeTest,
                 PrivateAggregationHost::NullReportBehavior::kDontSendReport);
 
             run_loop.Quit();
-          }));
+          });
 
   RunAuctionAndWaitForURLAndNavigateIframe(
       JsReplace(
@@ -8778,16 +10069,17 @@ IN_PROC_BROWSER_TEST_F(
   // There is no winner, because "cars" is removed for not satisfying
   // requiredSellerCapabilities, and "bikes" is removed since it only grants
   // "interest-group-counts" to `other_origin`, not seller `test_origin`.
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
     seller: $1,
     decisionLogicURL: $2,
     interestGroupBuyers: [$1],
     requiredSellerCapabilities: ['interest-group-counts'],
                 })",
-                         test_origin,
-                         embedded_https_test_server().GetURL(
-                             "a.test", "/interest_group/decision_logic.js"))));
+                test_origin,
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
 
   // A post-auction update occurs.
   WaitForInterestGroupsSatisfying(
@@ -8961,8 +10253,9 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   ASSERT_TRUE(NavigateToURL(shell(), test_url_d));
 
   // Auction should not be run since d.test has the API disabled.
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
     seller: $1,
     decisionLogicURL: $2,
     interestGroupBuyers: [$1],
@@ -8970,23 +10263,21 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
     sellerSignals: {yet: 'more', info: 1},
     perBuyerSignals: {$3: {even: 'more', x: 4.5}}
           })",
-                         url::Origin::Create(test_url_d),
-                         embedded_https_test_server().GetURL(
-                             "d.test", "/interest_group/decision_logic.js"),
-                         test_origin_a)));
+                url::Origin::Create(test_url_d),
+                embedded_https_test_server().GetURL(
+                    "d.test", "/interest_group/decision_logic.js"),
+                test_origin_a)));
 
   // No requests should have been made for the interest group or auction URLs.
   base::AutoLock auto_lock(requests_lock_);
-  EXPECT_FALSE(base::Contains(
-      received_https_test_server_requests_,
+  EXPECT_FALSE(received_https_test_server_requests_.contains(
       embedded_https_test_server().GetURL("/interest_group/bidding_logic.js")));
-  EXPECT_FALSE(
-      base::Contains(received_https_test_server_requests_,
-                     embedded_https_test_server().GetURL(
-                         "/interest_group/trusted_bidding_signals.json")));
-  EXPECT_FALSE(base::Contains(received_https_test_server_requests_,
-                              embedded_https_test_server().GetURL(
-                                  "/interest_group/decision_logic.js")));
+  EXPECT_FALSE(received_https_test_server_requests_.contains(
+      embedded_https_test_server().GetURL(
+          "/interest_group/trusted_bidding_signals.json")));
+  EXPECT_FALSE(received_https_test_server_requests_.contains(
+      embedded_https_test_server().GetURL(
+          "/interest_group/decision_logic.js")));
   WaitForAccessObserved({
       {"global", TestInterestGroupObserver::kJoin, test_origin_a, "cars"},
   });
@@ -9005,7 +10296,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   disabled_group.owner = disabled_origin;
   disabled_group.name = "candy";
   disabled_group.bidding_url = embedded_https_test_server().GetURL(
-      disabled_domain.host(),
+      disabled_domain.GetHost(),
       "/interest_group/bidding_logic_stop_bidding_after_win.js");
   disabled_group.ads.emplace();
   disabled_group.ads->emplace_back(
@@ -9027,9 +10318,9 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
               /*owner=*/test_origin,
               /*name=*/"cars")
               .SetBiddingUrl(embedded_https_test_server().GetURL(
-                  test_url.host(), "/interest_group/bidding_logic.js"))
+                  test_url.GetHost(), "/interest_group/bidding_logic.js"))
               .SetTrustedBiddingSignalsUrl(embedded_https_test_server().GetURL(
-                  test_url.host(),
+                  test_url.GetHost(),
                   "/interest_group/trusted_bidding_signals.json"))
               .SetTrustedBiddingSignalsKeys({{"key1"}})
               .SetAds(
@@ -9046,14 +10337,13 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
     perBuyerSignals: {$1: {even: 'more', x: 4.5}}
                 })",
       test_origin,
-      embedded_https_test_server().GetURL(test_url.host(),
+      embedded_https_test_server().GetURL(test_url.GetHost(),
                                           "/interest_group/decision_logic.js"),
       disabled_origin);
   RunAuctionAndWaitForURLAndNavigateIframe(auction_config, ad_url);
   // No requests should have been made for the disabled interest group's URLs.
   base::AutoLock auto_lock(requests_lock_);
-  EXPECT_FALSE(base::Contains(
-      received_https_test_server_requests_,
+  EXPECT_FALSE(received_https_test_server_requests_.contains(
       embedded_https_test_server().GetURL(
           "/interest_group/bidding_logic_stop_bidding_after_win.js")));
   WaitForAccessObserved({
@@ -9172,19 +10462,17 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, RunAdAuctionWithWinner) {
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_url);
-    ASSERT_TRUE(request);
-    EXPECT_EQ(network::mojom::CredentialsMode::kOmit,
-              request->credentials_mode);
-    EXPECT_EQ(network::mojom::RedirectMode::kError, request->redirect_mode);
-    EXPECT_EQ(test_origin, request->request_initiator);
+    EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request.credentials_mode);
+    EXPECT_EQ(network::mojom::RedirectMode::kError, request.redirect_mode);
+    EXPECT_EQ(test_origin, request.request_initiator);
 
-    EXPECT_TRUE(request->headers.IsEmpty());
+    EXPECT_TRUE(request.headers.IsEmpty());
 
-    ASSERT_TRUE(request->trusted_params);
+    ASSERT_TRUE(request.trusted_params);
     const net::IsolationInfo& isolation_info =
-        request->trusted_params->isolation_info;
+        request.trusted_params->isolation_info;
     EXPECT_EQ(net::IsolationInfo::RequestType::kOther,
               isolation_info.request_type());
     EXPECT_TRUE(isolation_info.network_isolation_key().IsTransient());
@@ -9429,14 +10717,11 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       test_origin,
       embedded_https_test_server().GetURL("a.test",
                                           "/interest_group/decision_logic.js"));
-  int screen_width = static_cast<int>(display::Screen::GetScreen()
-                                          ->GetPrimaryDisplay()
-                                          .GetSizeInPixel()
-                                          .width());
-  int screen_height = static_cast<int>(0.5 * display::Screen::GetScreen()
-                                                 ->GetPrimaryDisplay()
-                                                 .GetSizeInPixel()
-                                                 .height());
+  int screen_width = static_cast<int>(
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel().width());
+  int screen_height = static_cast<int>(
+      0.5 *
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel().height());
   GURL expected_url = embedded_https_test_server().GetURL(
       "c.test", base::StringPrintf("/echo?render_cars&size=%ix%i", screen_width,
                                    screen_height));
@@ -9481,14 +10766,11 @@ IN_PROC_BROWSER_TEST_F(
       test_origin,
       embedded_https_test_server().GetURL("a.test",
                                           "/interest_group/decision_logic.js"));
-  int screen_width = static_cast<int>(display::Screen::GetScreen()
-                                          ->GetPrimaryDisplay()
-                                          .GetSizeInPixel()
-                                          .width());
-  int screen_height = static_cast<int>(0.5 * display::Screen::GetScreen()
-                                                 ->GetPrimaryDisplay()
-                                                 .GetSizeInPixel()
-                                                 .height());
+  int screen_width = static_cast<int>(
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel().width());
+  int screen_height = static_cast<int>(
+      0.5 *
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel().height());
   GURL expected_url = embedded_https_test_server().GetURL(
       "c.test", base::StringPrintf("/echo?render_cars&size=%ix%i", screen_width,
                                    screen_height));
@@ -9568,7 +10850,7 @@ IN_PROC_BROWSER_TEST_F(DeprecatedRenderURLReplacementsDisabledTest,
                                     /*execution_target=*/std::nullopt);
     GURL urn_url = GURL(result.ExtractString());
     EXPECT_TRUE(urn_url.is_valid());
-    EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
     NavigateIframeAndCheckURL(web_contents(), urn_url, ad_url);
   }
 }
@@ -9642,7 +10924,7 @@ IN_PROC_BROWSER_TEST_F(DeprecatedRenderURLReplacementsEnabledTest,
     auto result = RunAuctionAndWait(auction_config);
     GURL urn_url = GURL(result.ExtractString());
     EXPECT_TRUE(urn_url.is_valid());
-    EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
     NavigateIframeAndCheckURL(web_contents(), urn_url, expected_ad_url);
   }
 }
@@ -9696,7 +10978,7 @@ IN_PROC_BROWSER_TEST_F(DeprecatedRenderURLReplacementsEnabledTest,
     auto result = RunAuctionAndWait(auction_config);
     GURL urn_url = GURL(result.ExtractString());
     EXPECT_TRUE(urn_url.is_valid());
-    EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
     NavigateIframeAndCheckURL(web_contents(), urn_url, expected_ad_url);
   }
 }
@@ -9873,7 +11155,7 @@ IN_PROC_BROWSER_TEST_F(
     auto result = RunAuctionAndWait(auction_config);
     GURL urn_url = GURL(result.ExtractString());
     EXPECT_TRUE(urn_url.is_valid());
-    EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
     NavigateIframeAndCheckURL(web_contents(), urn_url, expected_ad_url);
   }
 }
@@ -10183,7 +11465,7 @@ IN_PROC_BROWSER_TEST_F(
   auto result = RunAuctionAndWait(auction_config);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   TestFencedFrameURLMappingResultObserver observer;
   ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -10273,7 +11555,7 @@ IN_PROC_BROWSER_TEST_F(
   auto result = RunAuctionAndWait(auction_config);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   TestFencedFrameURLMappingResultObserver observer;
   ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -10367,7 +11649,7 @@ IN_PROC_BROWSER_TEST_F(DeprecatedRenderURLReplacementsEnabledTest,
   auto result = RunAuctionAndWait(auction_config);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
   {
     TestFencedFrameURLMappingResultObserver observer;
     ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -10585,7 +11867,7 @@ IN_PROC_BROWSER_TEST_F(DeprecatedRenderURLReplacementsEnabledTest,
   auto result = RunAuctionAndWait(auction_config);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   TestFencedFrameURLMappingResultObserver observer;
   ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -10631,7 +11913,7 @@ IN_PROC_BROWSER_TEST_F(DeprecatedRenderURLReplacementsEnabledTest,
   auto result = RunAuctionAndWait(auction_config);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   TestFencedFrameURLMappingResultObserver observer;
   ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -10678,7 +11960,7 @@ IN_PROC_BROWSER_TEST_F(DeprecatedRenderURLReplacementsEnabledTest,
   auto result = RunAuctionAndWait(auction_config);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   TestFencedFrameURLMappingResultObserver observer;
   ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -10727,7 +12009,7 @@ IN_PROC_BROWSER_TEST_F(DeprecatedRenderURLReplacementsEnabledTest,
   auto result = RunAuctionAndWait(auction_config);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   {
     TestFencedFrameURLMappingResultObserver observer;
@@ -10820,7 +12102,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                                   /*execution_target=*/std::nullopt);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   {
     TestFencedFrameURLMappingResultObserver observer;
@@ -10877,7 +12159,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                                   /*execution_target=*/std::nullopt);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   {
     TestFencedFrameURLMappingResultObserver observer;
@@ -11059,7 +12341,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, RunAdAuctionCancelLate) {
   auto result = EvalJs(shell(), auction_script);
   GURL urn_url = GURL(result.ExtractString());
   EXPECT_TRUE(urn_url.is_valid());
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   TestFencedFrameURLMappingResultObserver observer;
   ConvertFencedFrameURNToURL(urn_url, &observer);
@@ -11238,19 +12520,17 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_url);
-    ASSERT_TRUE(request);
-    EXPECT_EQ(network::mojom::CredentialsMode::kOmit,
-              request->credentials_mode);
-    EXPECT_EQ(network::mojom::RedirectMode::kError, request->redirect_mode);
-    EXPECT_EQ(test_origin, request->request_initiator);
+    EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request.credentials_mode);
+    EXPECT_EQ(network::mojom::RedirectMode::kError, request.redirect_mode);
+    EXPECT_EQ(test_origin, request.request_initiator);
 
-    EXPECT_TRUE(request->headers.IsEmpty());
+    EXPECT_TRUE(request.headers.IsEmpty());
 
-    ASSERT_TRUE(request->trusted_params);
+    ASSERT_TRUE(request.trusted_params);
     const net::IsolationInfo& isolation_info =
-        request->trusted_params->isolation_info;
+        request.trusted_params->isolation_info;
     EXPECT_EQ(net::IsolationInfo::RequestType::kOther,
               isolation_info.request_type());
     EXPECT_TRUE(isolation_info.network_isolation_key().IsTransient());
@@ -11306,7 +12586,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                     .Build()));
 
   EXPECT_EQ(
-      nullptr,
+      base::Value(),
       RunAuctionAndWait(JsReplace(
           R"({
     seller: $1,
@@ -11339,8 +12619,14 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   }
 }
 
+#if BUILDFLAG(IS_FUCHSIA) && defined(ARCH_CPU_ARM64) && !defined(NDEBUG)
+// This test is slow and timeout on fuchsia arm64 debug build.
+#define MAYBE_RunAdAuctionRepro1451572 DISABLED_RunAdAuctionRepro1451572
+#else
+#define MAYBE_RunAdAuctionRepro1451572 RunAdAuctionRepro1451572
+#endif
 // This test reproduces the crash reported in crbug.com/1451572.
-IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, RunAdAuctionRepro1451572) {
+IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, MAYBE_RunAdAuctionRepro1451572) {
   GURL test_url =
       embedded_https_test_server().GetURL("a.test", "/page_with_iframe.html");
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
@@ -11395,7 +12681,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, RunAdAuctionRepro1451572) {
       embedded_https_test_server().GetURL("a.test",
                                           "/interest_group/bidding_logic.js"));
 
-  EXPECT_EQ(nullptr, EvalJs(shell(), repro_script));
+  EXPECT_EQ(base::Value(), EvalJs(shell(), repro_script));
 }
 
 // Test that the FLEDGE properly handles detached documents.
@@ -11580,19 +12866,17 @@ perBuyerSignals: {$1: {even: 'more', x: 4.5}}
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_url);
-    ASSERT_TRUE(request);
-    EXPECT_EQ(network::mojom::CredentialsMode::kOmit,
-              request->credentials_mode);
-    EXPECT_EQ(network::mojom::RedirectMode::kError, request->redirect_mode);
-    EXPECT_EQ(test_origin, request->request_initiator);
+    EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request.credentials_mode);
+    EXPECT_EQ(network::mojom::RedirectMode::kError, request.redirect_mode);
+    EXPECT_EQ(test_origin, request.request_initiator);
 
-    EXPECT_TRUE(request->headers.IsEmpty());
+    EXPECT_TRUE(request.headers.IsEmpty());
 
-    ASSERT_TRUE(request->trusted_params);
+    ASSERT_TRUE(request.trusted_params);
     const net::IsolationInfo& isolation_info =
-        request->trusted_params->isolation_info;
+        request.trusted_params->isolation_info;
     EXPECT_EQ(net::IsolationInfo::RequestType::kOther,
               isolation_info.request_type());
     EXPECT_TRUE(isolation_info.network_isolation_key().IsTransient());
@@ -11649,14 +12933,11 @@ IN_PROC_BROWSER_TEST_F(InterestGroupFencedFrameBrowserTest,
       RunAuctionAndNavigateFencedFrame(ad_url, auction_config));
 
   // Verify the ad is loaded with the size specified in the winning bid.
-  int screen_width = static_cast<int>(display::Screen::GetScreen()
-                                          ->GetPrimaryDisplay()
-                                          .GetSizeInPixel()
-                                          .width());
-  int screen_height = static_cast<int>(0.5 * display::Screen::GetScreen()
-                                                 ->GetPrimaryDisplay()
-                                                 .GetSizeInPixel()
-                                                 .height());
+  int screen_width = static_cast<int>(
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel().width());
+  int screen_height = static_cast<int>(
+      0.5 *
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel().height());
   RenderFrameHost* ad_frame = GetFencedFrameRenderFrameHost(shell());
   EXPECT_TRUE(WaitForLoadStop(web_contents()));
   // Force layout.
@@ -11717,14 +12998,11 @@ IN_PROC_BROWSER_TEST_F(InterestGroupFencedFrameBrowserTest,
   RenderFrameHost* ad_frame = GetFencedFrameRenderFrameHost(shell());
 
   // Verify the ad is loaded with the size specified in the winning bid.
-  int screen_width = static_cast<int>(display::Screen::GetScreen()
-                                          ->GetPrimaryDisplay()
-                                          .GetSizeInPixel()
-                                          .width());
-  int screen_height = static_cast<int>(0.5 * display::Screen::GetScreen()
-                                                 ->GetPrimaryDisplay()
-                                                 .GetSizeInPixel()
-                                                 .height());
+  int screen_width = static_cast<int>(
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel().width());
+  int screen_height = static_cast<int>(
+      0.5 *
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel().height());
   EXPECT_TRUE(WaitForLoadStop(web_contents()));
   // Force layout.
   EXPECT_TRUE(
@@ -11798,13 +13076,11 @@ perBuyerSignals: {$1: {even: 'more', x: 4.5}}
                             embedded_https_test_server().GetURL(
                                 "a.test", "/interest_group/decision_logic.js")),
                         shell());
-  ASSERT_TRUE(urn_url_string.value.is_string())
-      << "Expected string, but got " << urn_url_string.value;
 
   GURL urn_url(urn_url_string.ExtractString());
   ASSERT_TRUE(urn_url.is_valid())
       << "URL is not valid: " << urn_url_string.ExtractString();
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   EXPECT_TRUE(
       ReplaceInURNInJS(urn_url, {{"%%LOADING_MODE%%", "fenced-frame"}}));
@@ -12190,8 +13466,8 @@ perBuyerSignals: {$1: {even: 'more', x: 4.5}}
   // on b.test, but the IG owner is a.test. Do the failed leave case first so
   // that subsequent WaitForAccessObserved() calls would likely catch an
   // unexpected leave event.
-  EXPECT_EQ(nullptr, EvalJs(GetFencedFrameRenderFrameHost(rfh1),
-                            "navigator.leaveAdInterestGroup()"));
+  EXPECT_EQ(base::Value(), EvalJs(GetFencedFrameRenderFrameHost(rfh1),
+                                  "navigator.leaveAdInterestGroup()"));
 
   ASSERT_NO_FATAL_FAILURE(RunAuctionAndNavigateFencedFrame(
       ad_url2,
@@ -12222,8 +13498,8 @@ perBuyerSignals: {$1: {even: 'more', x: 4.5}}
   // Try to leave the winning interest group, which should succeed this time. Do
   // it by calling Javascript directly instead of loading a page that does this
   // to avoid races with logging kBin or kWin.
-  EXPECT_EQ(nullptr, EvalJs(GetFencedFrameRenderFrameHost(rfh2),
-                            "navigator.leaveAdInterestGroup()"));
+  EXPECT_EQ(base::Value(), EvalJs(GetFencedFrameRenderFrameHost(rfh2),
+                                  "navigator.leaveAdInterestGroup()"));
   WaitForAccessObserved(
       {{"global", TestInterestGroupObserver::kLeave, test_origin, "trucks"}});
 
@@ -12294,10 +13570,10 @@ perBuyerSignals: {$1: {even: 'more', x: 4.5}}
   // Leave the interest group and wait to observe the event. Do this after the
   // above WaitForAccessObserved() call, as leaving is racy with recording the
   // result of an auction.
-  EXPECT_EQ(nullptr, EvalJs(GetFencedFrameRenderFrameHost(web_contents())
-                                ->child_at(0)
-                                ->current_frame_host(),
-                            "navigator.leaveAdInterestGroup()"));
+  EXPECT_EQ(base::Value(), EvalJs(GetFencedFrameRenderFrameHost(web_contents())
+                                      ->child_at(0)
+                                      ->current_frame_host(),
+                                  "navigator.leaveAdInterestGroup()"));
   WaitForAccessObserved(
       {{"global", TestInterestGroupObserver::kLeave, test_origin, "cars"}});
 
@@ -12456,7 +13732,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupFencedFrameBrowserTest, CrossOrigin) {
       kSeller, "/interest_group/decision_logic_need_signals.js");
   // Register a seller script that only bids if the `trustedScoringSignals` are
   // successfully fetched.
-  network_responder_->RegisterNetworkResponse(seller_logic_url.path(), R"(
+  network_responder_->RegisterNetworkResponse(seller_logic_url.GetPath(), R"(
 function scoreAd(
     adMetadata, bid, auctionConfig, trustedScoringSignals, browserSignals) {
   // Reject bids if trustedScoringSignals is not received.
@@ -12481,7 +13757,7 @@ function reportResult(
   GURL seller_signals_url = embedded_https_test_server().GetURL(
       kSeller, "/trusted_scoring_signals.json");
   network_responder_->RegisterNetworkResponse(
-      seller_signals_url.path(),
+      seller_signals_url.GetPath(),
       base::StringPrintf(R"({"renderUrls": {"%s": "foo"}})",
                          ad_url.spec().c_str()));
 
@@ -12786,8 +14062,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   WaitForUrl(embedded_https_test_server().GetURL(
       "/echoall?report_bidder_stop_bidding_after_win&cars"));
   base::AutoLock auto_lock(requests_lock_);
-  EXPECT_FALSE(base::Contains(
-      received_https_test_server_requests_,
+  EXPECT_FALSE(received_https_test_server_requests_.contains(
       embedded_https_test_server().GetURL("/echoall?report_bidder")));
 }
 
@@ -13164,7 +14439,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
 
     // Some auctions will have no winner, depending on which interest groups
     // were chosen to participate. No need to do anything more for those.
-    if (result.value.is_none()) {
+    if (!result.is_ok() || result == base::Value()) {
       continue;
     }
 
@@ -13546,20 +14821,18 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, ReportingMultipleAuctions) {
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_request.url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_request.url);
-    ASSERT_TRUE(request);
-    EXPECT_EQ(network::mojom::CredentialsMode::kOmit,
-              request->credentials_mode);
-    EXPECT_EQ(network::mojom::RedirectMode::kError, request->redirect_mode);
+    EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request.credentials_mode);
+    EXPECT_EQ(network::mojom::RedirectMode::kError, request.redirect_mode);
     EXPECT_EQ(expected_report_request.request_initiator,
-              request->request_initiator);
+              request.request_initiator);
 
-    EXPECT_TRUE(request->headers.IsEmpty());
+    EXPECT_TRUE(request.headers.IsEmpty());
 
-    ASSERT_TRUE(request->trusted_params);
+    ASSERT_TRUE(request.trusted_params);
     const net::IsolationInfo& isolation_info =
-        request->trusted_params->isolation_info;
+        request.trusted_params->isolation_info;
     EXPECT_EQ(net::IsolationInfo::RequestType::kOther,
               isolation_info.request_type());
     EXPECT_TRUE(isolation_info.network_isolation_key().IsTransient());
@@ -13616,8 +14889,9 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
 })())",
                                               kName, test_origin)));
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
     seller: $1,
     decisionLogicURL: $2,
     interestGroupBuyers: [$1],
@@ -13625,9 +14899,9 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
     sellerSignals: {yet: 'more', info: 1},
     perBuyerSignals: {$1: {even: 'more', x: 4.5}}
                          })",
-                         test_origin,
-                         embedded_https_test_server().GetURL(
-                             "a.test", "/interest_group/decision_logic.js"))));
+                test_origin,
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
 }
 
 // The winning ad's render url is invalid (invalid url or has http scheme).
@@ -13648,15 +14922,16 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, RunAdAuctionWithInvalidAdUrl) {
                          R"({"ad":"metadata","here":[1,2]})"}}})
               .Build()));
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
     seller: $1,
     decisionLogicURL: $2,
     interestGroupBuyers: [$1],
                          })",
-                         test_origin,
-                         embedded_https_test_server().GetURL(
-                             "a.test", "/interest_group/decision_logic.js"))));
+                test_origin,
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
 }
 
 // Test that when there are no ad components, an array of ad components is still
@@ -13851,13 +15126,11 @@ IN_PROC_BROWSER_TEST_F(InterestGroupFencedFrameBrowserTest,
       url::Origin::Create(test_url),
       embedded_https_test_server().GetURL(
           "a.test", "/interest_group/decision_logic.js")));
-  ASSERT_TRUE(urn_url_string.value.is_string())
-      << "Expected string, but got " << urn_url_string.value;
 
   GURL urn_url(urn_url_string.ExtractString());
   ASSERT_TRUE(urn_url.is_valid())
       << "URL is not valid: " << urn_url_string.ExtractString();
-  EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+  EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
 
   // Repeatedly load the URN in fenced frames.  The first two iterations use the
   // original fenced frame, the next two use a new one that replaces the first.
@@ -13876,7 +15149,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupFencedFrameBrowserTest,
         GetAdAuctionComponentsInJS(ad_frame, 1);
     ASSERT_TRUE(components);
     ASSERT_EQ(1u, components->size());
-    EXPECT_EQ(url::kUrnScheme, (*components)[0].scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, (*components)[0].scheme());
     NavigateFencedFrameAndWait((*components)[0], ad_component_url, ad_frame);
   }
 }
@@ -13928,7 +15201,8 @@ return {
   )";
   GURL bidding_url = embedded_https_test_server().GetURL(
       "a.test", "/generated_bidding_logic.js");
-  network_responder_->RegisterBidderScript(bidding_url.path(), bidding_script);
+  network_responder_->RegisterBidderScript(bidding_url.GetPath(),
+                                           bidding_script);
 
   GURL ad_url = embedded_https_test_server().GetURL(
       "c.test", "/fenced_frames/basic.html");
@@ -14490,7 +15764,7 @@ function reportResult(auctionConfig, browserSignals) {
       origin,
       embedded_https_test_server().GetURL("a.test", kDecisionLogicPath));
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
   EXPECT_TRUE(console_observer.Wait());
 }
 
@@ -14518,16 +15792,17 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                          R"({"ad":"metadata","here":[1,2,3]})"}}})
               .Build()));
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"(
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"(
 {
   seller: $1,
   decisionLogicURL: $2,
   interestGroupBuyers: [$1],
 })",
-                         test_origin,
-                         embedded_https_test_server().GetURL(
-                             "a.test", "/interest_group/decision_logic.js"))));
+                test_origin,
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
 }
 
 IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, ComponentAuction) {
@@ -14626,7 +15901,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       test_origin,
       embedded_https_test_server().GetURL("a.test",
                                           "/interest_group/decision_logic.js"));
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 }
 
 // Test the case of a component argument in the case the top-level seller
@@ -14669,7 +15944,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       test_origin,
       embedded_https_test_server().GetURL("a.test",
                                           "/interest_group/decision_logic.js"));
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 }
 
 // Test the case of a component argument in the case a component seller refuses
@@ -14713,7 +15988,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       test_origin,
       embedded_https_test_server().GetURL("a.test",
                                           "/interest_group/decision_logic.js"));
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 }
 
 class InterestGroupWorkletValidationBrowserTest
@@ -15308,6 +16583,7 @@ IN_PROC_BROWSER_TEST_P(InterestGroupComponentWorkletValidationBrowserTest,
     perBuyerPrioritySignals: {[componentBuyer]: {bar: 1}, '*': {BaZ: -2}},
     perBuyerCurrencies: maybePromise({[componentBuyer]: 'USD'}),
     sellerCurrency: 'CAD',
+    executionMode: 'group-by-origin',
   }],
 })",
                            top_level_seller_origin, top_level_seller_script_url,
@@ -15562,6 +16838,7 @@ IN_PROC_BROWSER_TEST_F(
     perBuyerPrioritySignals: {$8: {bar: 1}, '*': {BaZ: -2}},
     perBuyerCurrencies: maybePromise({$8: 'USD'}),
     sellerCurrency: 'CAD',
+    executionMode: 'group-by-origin',
   }],
 })",
                      top_level_seller_origin, top_level_seller_script_url,
@@ -15764,6 +17041,7 @@ IN_PROC_BROWSER_TEST_F(
     perBuyerPrioritySignals: {$8: {bar: 1}, '*': {BaZ: -2}},
     perBuyerCurrencies: maybePromise({$8: 'USD'}),
     sellerCurrency: 'CAD',
+    executionMode: 'group-by-origin',
   }],
 })",
                      top_level_seller_origin, top_level_seller_script_url,
@@ -15820,7 +17098,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                          R"({"ad":"metadata","here":[1,2,3]})"}}})
               .Build()));
 
-  EXPECT_EQ(nullptr,
+  EXPECT_EQ(base::Value(),
             RunAuctionAndWait(JsReplace(
                 R"(
 {
@@ -16193,7 +17471,7 @@ function validateAuctionConfig(auctionConfig) {
       test_origin,
       embedded_https_test_server().GetURL("a.test", kDecisionLogicPath));
   EXPECT_EQ("a JavaScript error: \"manual cancel\"\n",
-            EvalJs(shell(), script).error);
+            EvalJs(shell(), script).ExtractError());
 }
 
 // Test for auctionSignals, perBuyerSignals, directFromSellerSignals, and
@@ -16575,16 +17853,16 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, UpdateAndReportToDevtools) {
                group.execution_mode ==
                    blink::InterestGroup::ExecutionMode::kGroupedByOriginMode &&
                group.bidding_url.has_value() &&
-               group.bidding_url->path() ==
+               group.bidding_url->GetPath() ==
                    "/interest_group/new_bidding_logic.js" &&
                group.trusted_bidding_signals_url.has_value() &&
-               group.trusted_bidding_signals_url->path() ==
+               group.trusted_bidding_signals_url->GetPath() ==
                    "/interest_group/new_trusted_bidding_signals_url.json" &&
                group.trusted_bidding_signals_keys.has_value() &&
                group.trusted_bidding_signals_keys->size() == 1 &&
                group.trusted_bidding_signals_keys.value()[0] == "new_key" &&
                group.ads.has_value() && group.ads->size() == 1 &&
-               GURL(group.ads.value()[0].render_url()).path() ==
+               GURL(group.ads.value()[0].render_url()).GetPath() ==
                    "/new_ad_render_url" &&
                group.ads.value()[0].metadata == "{\"new_a\":\"b\"}";
       }));
@@ -16654,16 +17932,16 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, DeprecatedDailyUpdateUrl) {
                group.execution_mode ==
                    blink::InterestGroup::ExecutionMode::kGroupedByOriginMode &&
                group.bidding_url.has_value() &&
-               group.bidding_url->path() ==
+               group.bidding_url->GetPath() ==
                    "/interest_group/new_bidding_logic.js" &&
                group.trusted_bidding_signals_url.has_value() &&
-               group.trusted_bidding_signals_url->path() ==
+               group.trusted_bidding_signals_url->GetPath() ==
                    "/interest_group/new_trusted_bidding_signals_url.json" &&
                group.trusted_bidding_signals_keys.has_value() &&
                group.trusted_bidding_signals_keys->size() == 1 &&
                group.trusted_bidding_signals_keys.value()[0] == "new_key" &&
                group.ads.has_value() && group.ads->size() == 1 &&
-               GURL(group.ads.value()[0].render_url()).path() ==
+               GURL(group.ads.value()[0].render_url()).GetPath() ==
                    "/new_ad_render_url" &&
                group.ads.value()[0].metadata == "{\"new_a\":\"b\"}";
       }));
@@ -16736,16 +18014,16 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                group.execution_mode ==
                    blink::InterestGroup::ExecutionMode::kGroupedByOriginMode &&
                group.bidding_url.has_value() &&
-               group.bidding_url->path() ==
+               group.bidding_url->GetPath() ==
                    "/interest_group/new_bidding_logic.js" &&
                group.trusted_bidding_signals_url.has_value() &&
-               group.trusted_bidding_signals_url->path() ==
+               group.trusted_bidding_signals_url->GetPath() ==
                    "/interest_group/new_trusted_bidding_signals_url.json" &&
                group.trusted_bidding_signals_keys.has_value() &&
                group.trusted_bidding_signals_keys->size() == 1 &&
                group.trusted_bidding_signals_keys.value()[0] == "new_key" &&
                group.ads.has_value() && group.ads->size() == 1 &&
-               GURL(group.ads.value()[0].render_url()).path() ==
+               GURL(group.ads.value()[0].render_url()).GetPath() ==
                    "/new_ad_render_url" &&
                group.ads.value()[0].metadata == "{\"new_a\":\"b\"}";
       }));
@@ -16803,19 +18081,19 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
             }
             const auto& group = groups->GetInterestGroups()[0]->interest_group;
             return group.name == "cars" && group.bidding_url.has_value() &&
-                   group.bidding_url->path() ==
+                   group.bidding_url->GetPath() ==
                        "/interest_group/bidding_logic.js" &&
                    group.update_url.has_value() &&
-                   group.update_url->path() ==
+                   group.update_url->GetPath() ==
                        "/interest_group/update_partial.json" &&
                    group.trusted_bidding_signals_url.has_value() &&
-                   group.trusted_bidding_signals_url->path() ==
+                   group.trusted_bidding_signals_url->GetPath() ==
                        "/interest_group/trusted_bidding_signals.json" &&
                    group.trusted_bidding_signals_keys.has_value() &&
                    group.trusted_bidding_signals_keys->size() == 1 &&
                    group.trusted_bidding_signals_keys.value()[0] == "key1" &&
                    group.ads.has_value() && group.ads->size() == 1 &&
-                   GURL(group.ads.value()[0].render_url()).path() ==
+                   GURL(group.ads.value()[0].render_url()).GetPath() ==
                        "/new_ad_render_url" &&
                    group.ads.value()[0].metadata == "{\"new_a\":\"b\"}";
           }));
@@ -16929,7 +18207,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
 
   // The auction fails, since seller's scoreAd() script times out after 1 ms.
   EXPECT_EQ(
-      nullptr,
+      base::Value(),
       RunAuctionAndWait(JsReplace(
           R"({
     seller: $1,
@@ -17238,13 +18516,13 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, FinalizeAdWorks) {
             FinalizeAdAndWait());
 }
 
-// The bidder worklet is served from a private network, everything else from a
+// The bidder worklet is served from a local network, everything else from a
 // public network. The auction should fail.
-IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
-                       BidderOnPrivateNetwork) {
+IN_PROC_BROWSER_TEST_F(InterestGroupLocalNetworkBrowserTest,
+                       BidderOnLocalNetwork) {
   URLLoaderMonitor url_loader_monitor;
 
-  // Learn the bidder IG, served from the local server.
+  // Learn the bidder IG, served from the loopback server.
   GURL bidder_url = embedded_https_test_server().GetURL(
       "b.test", "/interest_group/bidding_logic.js");
   ASSERT_TRUE(NavigateToURL(
@@ -17264,18 +18542,19 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
   GURL test_url = remote_test_server_.GetURL("a.test", "/echo");
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"(
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"(
 {
   seller: $1,
   decisionLogicURL: $2,
   interestGroupBuyers: [$3]
 }
                          )",
-                         url::Origin::Create(test_url),
-                         remote_test_server_.GetURL(
-                             "a.test", "/interest_group/decision_logic.js"),
-                         bidder_origin)));
+                url::Origin::Create(test_url),
+                remote_test_server_.GetURL("a.test",
+                                           "/interest_group/decision_logic.js"),
+                bidder_origin)));
 
   // The URLLoaderMonitor should have seen a request for the bidder URL, which
   // should have been made from a public address space.
@@ -17288,17 +18567,16 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
 
   const network::URLLoaderCompletionStatus& bidder_status =
       url_loader_monitor.WaitForRequestCompletion(bidder_url);
-  EXPECT_EQ(net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS,
+  EXPECT_EQ(net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS,
             bidder_status.error_code);
   EXPECT_THAT(bidder_status.cors_error_status,
               Optional(network::CorsErrorStatus(
-                  network::mojom::CorsError::kPreflightMissingAllowOriginHeader,
-                  network::mojom::IPAddressSpace::kLocal,
-                  network::mojom::IPAddressSpace::kUnknown)));
+                  network::mojom::CorsError::kInsecureLocalNetwork,
+                  network::mojom::IPAddressSpace::kLoopback)));
 }
 
-IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
-                       SellerOnPrivateNetwork) {
+IN_PROC_BROWSER_TEST_F(InterestGroupLocalNetworkBrowserTest,
+                       SellerOnLocalNetwork) {
   GURL seller_url = embedded_https_test_server().GetURL(
       "b.test", "/interest_group/decision_logic.js");
 
@@ -17324,7 +18602,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
                 {{{GURL("https://example.com/render"),
                    /*metadata=*/std::nullopt}}}));
 
-  EXPECT_EQ(nullptr,
+  EXPECT_EQ(base::Value(),
             RunAuctionAndWait(JsReplace(
                 R"(
 {
@@ -17345,19 +18623,19 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
 
   const network::URLLoaderCompletionStatus& seller_status =
       url_loader_monitor.WaitForRequestCompletion(seller_url);
-  EXPECT_EQ(net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS,
+  EXPECT_EQ(net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS,
             seller_status.error_code);
-  EXPECT_THAT(seller_status.cors_error_status,
-              Optional(network::CorsErrorStatus(
-                  network::mojom::CorsError::kPreflightMissingAllowOriginHeader,
-                  network::mojom::IPAddressSpace::kLocal,
-                  network::mojom::IPAddressSpace::kUnknown)));
+  EXPECT_THAT(
+      seller_status.cors_error_status,
+      Optional(network::CorsErrorStatus(
+          network::mojom::CorsError::kLocalNetworkAccessPermissionDenied,
+          network::mojom::IPAddressSpace::kLoopback)));
 }
 
 // Have the auction and worklets server from public IPs, but send reports to a
-// private network. The reports should be blocked.
-IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
-                       ReportToPrivateNetwork) {
+// local network. The reports should be blocked.
+IN_PROC_BROWSER_TEST_F(InterestGroupLocalNetworkBrowserTest,
+                       ReportToLocalNetwork) {
   // Use `remote_test_server_` exclusively with hostname "a.test" for root page
   // and script URLs.
   GURL test_url =
@@ -17425,21 +18703,19 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
     SCOPED_TRACE(report_url.spec());
     const network::URLLoaderCompletionStatus& report_status =
         url_loader_monitor.WaitForRequestCompletion(report_url);
-    EXPECT_EQ(net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS,
+    EXPECT_EQ(net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS,
               report_status.error_code);
-    EXPECT_THAT(
-        report_status.cors_error_status,
-        Optional(network::CorsErrorStatus(
-            network::mojom::CorsError::kPreflightMissingAllowOriginHeader,
-            network::mojom::IPAddressSpace::kLocal,
-            network::mojom::IPAddressSpace::kUnknown)));
+    EXPECT_THAT(report_status.cors_error_status,
+                Optional(network::CorsErrorStatus(
+                    network::mojom::CorsError::kInsecureLocalNetwork,
+                    network::mojom::IPAddressSpace::kLoopback)));
   }
 }
 
 // Have all requests for an auction served from a public network, and all
 // reports send there as well. The auction should succeed, and all reports
 // should be sent.
-IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
+IN_PROC_BROWSER_TEST_F(InterestGroupLocalNetworkBrowserTest,
                        ReportToPublicNetwork) {
   // Use `remote_test_server_` exclusively with hostname "a.test" for root page
   // and script URLs.
@@ -17455,7 +18731,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
 
   GURL seller_url = remote_test_server_.GetURL(
       "a.test", "/interest_group/decision_logic_report_to_seller_signals.js");
-  GURL ad_url = embedded_https_test_server().GetURL("c.test", "/echo");
+  GURL ad_url = remote_test_server_.GetURL("c.test", "/echo");
 
   // While reports should be made to these URLs in this test, their results
   // don't matter, so there's no need for a test server to respond to these URLs
@@ -17545,8 +18821,8 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
 // those from needing preflights. Checks the IPAddressSpace passed to the
 // network layer, though, to make sure the correct one is passed in. Have to use
 // two interest groups to avoid the delay between updates.
-IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
-                       UpdatePublicVsPrivateNetwork) {
+IN_PROC_BROWSER_TEST_F(InterestGroupLocalNetworkBrowserTest,
+                       UpdatePublicVsLocalNetwork) {
   const char kPubliclyUpdateGroupName[] = "Publicly updated group";
   const char kLocallyUpdateGroupName[] = "Locally updated group";
 
@@ -17558,7 +18834,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
       "a.test", "/interest_group/new_bidding_logic.js");
 
   // The server JSON updates biddingLogicURL only.
-  network_responder_->RegisterNetworkResponse(update_url.path(),
+  network_responder_->RegisterNetworkResponse(update_url.GetPath(),
                                               JsReplace(R"(
 {
   "biddingLogicURL": $1
@@ -17608,7 +18884,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
           request.trusted_params->client_security_state->ip_address_space);
     } else {
       EXPECT_EQ(
-          network::mojom::IPAddressSpace::kLocal,
+          network::mojom::IPAddressSpace::kLoopback,
           request.trusted_params->client_security_state->ip_address_space);
     }
     // Not the main purpose of this test, but it should be using a transient
@@ -17651,11 +18927,11 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
 }
 
 // Create three interest groups, each belonging to different origins. Update one
-// on a private network, but delay its server response. Update the second on a
+// on a local network, but delay its server response. Update the second on a
 // public network. Update the final interest group on a private interest group
 // -- it should be updated after the first two. After the server responds to the
 // first update request, all updates should proceed, and succeed.
-IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
+IN_PROC_BROWSER_TEST_F(InterestGroupLocalNetworkBrowserTest,
                        PrivateNetProtectionsApplyToSubsequentUpdates) {
   constexpr char kLocallyUpdateGroupName[] = "Locally updated group";
   constexpr char kPubliclyUpdateGroupName[] = "Publicly updated group";
@@ -17694,10 +18970,10 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
 )";
   // a.test's response is delayed until later.
   network_responder_->RegisterNetworkResponse(
-      update_url_b.path(),
+      update_url_b.GetPath(),
       JsReplace(kUpdateContentTemplate, new_bidding_url_b));
   network_responder_->RegisterNetworkResponse(
-      update_url_c.path(),
+      update_url_c.GetPath(),
       JsReplace(kUpdateContentTemplate, new_bidding_url_c));
 
   // First, create an interest group in a.test and start updating it from a
@@ -17790,14 +19066,14 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
           }));
 }
 
-// Join interest groups with local (private) update URLs, and run auctions from
-// both a a main frame loaded with public address space, and with a private
-// address space. Check that the address space of the main frame is always used
-// for the updated.
+// Join interest groups with local update URLs, and run auctions from both a a
+// main frame loaded with public address space, and with a local address space.
+// Check that the address space of the main frame is always used for the
+// updated.
 //
 // Different interest groups (with different origins) are used for the public
 // and private auction, to avoid running into update rate limits.
-IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
+IN_PROC_BROWSER_TEST_F(InterestGroupLocalNetworkBrowserTest,
                        PrivateNetProtectionsApplyToPostAuctionUpdates) {
   // Fetches for the interest group-related scripts and updates are always
   // local, it's where they're updated from that matters. Interest group A will
@@ -17878,7 +19154,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
     if (test_case.run_auction_from_public_address_space) {
       // The auction fails because the scripts get blocked; the update request
       // should still happen.
-      EXPECT_EQ(nullptr, auction_result);
+      EXPECT_EQ(base::Value(), auction_result);
     } else {
       TestFencedFrameURLMappingResultObserver observer;
       ConvertFencedFrameURNToURL(GURL(auction_result.ExtractString()),
@@ -17897,7 +19173,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupPrivateNetworkBrowserTest,
           request.trusted_params->client_security_state->ip_address_space);
     } else {
       EXPECT_EQ(
-          network::mojom::IPAddressSpace::kLocal,
+          network::mojom::IPAddressSpace::kLoopback,
           request.trusted_params->client_security_state->ip_address_space);
     }
 
@@ -18051,15 +19327,16 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
     auto* execution_target = execution_targets[i];
     url = execution_target->GetLastCommittedURL();
     origin = url::Origin::Create(url);
-    host = url.host();
+    host = url.GetHost();
     WebContentsConsoleObserver console_observer(shell()->web_contents());
     console_observer.SetPattern(WarningPermissionsPolicy("*", "*"));
     // Use a second observer to wait until the last message is received.
     WebContentsConsoleObserver last_message_console_observer(
         shell()->web_contents());
-    if (base::Contains(execution_targets_with_all_warnings, execution_target) ||
-        base::Contains(execution_targets_with_join_warnings,
-                       execution_target)) {
+    if (std::ranges::contains(execution_targets_with_all_warnings,
+                              execution_target) ||
+        std::ranges::contains(execution_targets_with_join_warnings,
+                              execution_target)) {
       last_message_console_observer.SetPattern(WarningPermissionsPolicy(
           "join-ad-interest-group", "leaveAdInterestGroup"));
     } else {
@@ -18099,7 +19376,8 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
     EXPECT_EQ("done", UpdateInterestGroupsInJS(execution_target));
     EXPECT_EQ(kSuccess, LeaveInterestGroup(origin, "cars", execution_target));
 
-    if (base::Contains(execution_targets_with_all_warnings, execution_target)) {
+    if (std::ranges::contains(execution_targets_with_all_warnings,
+                              execution_target)) {
       EXPECT_TRUE(last_message_console_observer.Wait());
       ASSERT_EQ(4u, console_observer.messages().size());
 
@@ -18114,8 +19392,8 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       EXPECT_EQ(WarningPermissionsPolicy("join-ad-interest-group",
                                          "leaveAdInterestGroup"),
                 console_observer.GetMessageAt(3));
-    } else if (base::Contains(execution_targets_with_join_warnings,
-                              execution_target)) {
+    } else if (std::ranges::contains(execution_targets_with_join_warnings,
+                                     execution_target)) {
       EXPECT_TRUE(last_message_console_observer.Wait());
       ASSERT_EQ(3u, console_observer.messages().size());
 
@@ -18128,8 +19406,9 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       EXPECT_EQ(WarningPermissionsPolicy("join-ad-interest-group",
                                          "leaveAdInterestGroup"),
                 console_observer.GetMessageAt(2));
-    } else if (base::Contains(execution_targets_with_run_auction_warnings,
-                              execution_target)) {
+    } else if (std::ranges::contains(
+                   execution_targets_with_run_auction_warnings,
+                   execution_target)) {
       EXPECT_TRUE(last_message_console_observer.Wait());
       ASSERT_EQ(1u, console_observer.messages().size());
 
@@ -18237,7 +19516,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupRestrictedPermissionsPolicyBrowserTest,
   for (auto* execution_target : execution_targets) {
     url = execution_target->GetLastCommittedURL();
     origin = url::Origin::Create(url);
-    host = url.host();
+    host = url.GetHost();
     WebContentsConsoleObserver console_observer(shell()->web_contents());
     console_observer.SetPattern(WarningPermissionsPolicy("*", "*"));
 
@@ -18284,6 +19563,155 @@ IN_PROC_BROWSER_TEST_F(InterestGroupRestrictedPermissionsPolicyBrowserTest,
 
     EXPECT_TRUE(console_observer.messages().empty());
   }
+}
+
+class ExtraJoinPermissionsInterestGroupBrowserTest
+    : public InterestGroupBrowserTest {
+ public:
+  ExtraJoinPermissionsInterestGroupBrowserTest() {
+    feature_list_.InitWithFeatures(
+        {features::kFledgeModifyInterestGroupPolicyCheckOnOwner},
+        /*disabled_features=*/{});
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// When features::kFledgeJoinAdInterestGroupExtraPolicyCheck is enabled, a
+// declared policy of (self) should prevent a x-origin owner from joining in the
+// top frame.
+IN_PROC_BROWSER_TEST_F(
+    ExtraJoinPermissionsInterestGroupBrowserTest,
+    JoinAdInterestGroupFailsForCrossOriginWithSelfDeclaredPolicy) {
+  const char kGroup[] = "aardvarks";
+  GURL join_declared_self_url = embedded_https_test_server().GetURL(
+      "b.test", "/interest_group/join_declared_self.html");
+  network_responder_->RegisterNetworkResponse(
+      join_declared_self_url.GetPath(), "", "text/html",
+      {{"Permissions-Policy", "join-ad-interest-group=(self)"}});
+
+  url::Origin allow_join_origin = url::Origin::Create(
+      GURL(embedded_https_test_server().GetURL("allow-join.a.test", "/")));
+  url::Origin allow_leave_origin =
+      embedded_https_test_server().GetOrigin("allow-leave.a.test");
+
+  // Navigate to a cross-origin URL that declares Permissions-Policy:
+  // join-ad-interest-group=(self)
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_https_test_server().GetURL(
+                                 "b.test", join_declared_self_url.GetPath())));
+
+  // Joining a group cross-origin should fail.
+  EXPECT_EQ("NotAllowedError: Permission to join interest group denied.",
+            JoinInterestGroupAndVerify(allow_join_origin, kGroup));
+
+  // Leaving a group cross-origin should fail.
+  EXPECT_EQ("NotAllowedError: Permission to leave interest group denied.",
+            LeaveInterestGroupAndVerify(allow_leave_origin, kGroup));
+
+  // Clearing a cross-origin's igs should fail.
+  EXPECT_EQ("NotAllowedError: Permission to leave interest groups denied.",
+            ClearOriginJoinedInterestGroupsAndVerify(allow_leave_origin));
+}
+
+class ExtraJoinPermissionsAndDefaultSelfInterestGroupBrowserTest
+    : public InterestGroupBrowserTest {
+ public:
+  ExtraJoinPermissionsAndDefaultSelfInterestGroupBrowserTest() {
+    feature_list_.InitWithFeatures(
+        {features::kFledgeModifyInterestGroupPolicyCheckOnOwner,
+         network::features::kAdInterestGroupAPIRestrictedPolicyByDefault},
+        /*disabled_features=*/{});
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// When default self and features::kFledgeJoinAdInterestGroupExtraPolicyCheck
+// are enabled, a x-origin join should be possible from the top-frame.
+IN_PROC_BROWSER_TEST_F(
+    ExtraJoinPermissionsAndDefaultSelfInterestGroupBrowserTest,
+    JoinAdInterestGroupFailsForCrossOriginWithSelfDeclaredPolicy) {
+  const char kGroup[] = "aardvarks";
+  GURL join_declared_self_url = embedded_https_test_server().GetURL(
+      "b.test", "/interest_group/empty.html");
+  network_responder_->RegisterNetworkResponse(join_declared_self_url.GetPath(),
+                                              "", "text/html", {{}});
+
+  url::Origin allow_join_origin = url::Origin::Create(
+      GURL(embedded_https_test_server().GetURL("allow-join.a.test", "/")));
+  url::Origin allow_leave_origin =
+      embedded_https_test_server().GetOrigin("allow-leave.a.test");
+
+  // Navigate to a URL without a document policy.
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_https_test_server().GetURL(
+                                 "b.test", join_declared_self_url.GetPath())));
+
+  // Joining a group cross-origin should succeed.
+  EXPECT_EQ(kSuccess, JoinInterestGroupAndVerify(allow_join_origin, kGroup));
+
+  // Leaving a group cross-origin should succeed.
+  EXPECT_EQ(kSuccess, LeaveInterestGroupAndVerify(allow_leave_origin, kGroup));
+
+  // Clearing a cross-origin's igs should succeed.
+  EXPECT_EQ(kSuccess,
+            ClearOriginJoinedInterestGroupsAndVerify(allow_leave_origin));
+}
+
+// Delete this class and the test using it once
+// kFledgeJoinAdInterestGroupExtraPolicyCheck is enabled by default. It is
+// simply verifying the existing broken behavior.
+class NoExtraJoinPermissionsInterestGroupBrowserTest
+    : public InterestGroupBrowserTest {
+ public:
+  NoExtraJoinPermissionsInterestGroupBrowserTest() {
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/{},
+        /*disabled_features=*/{
+            features::kFledgeModifyInterestGroupPolicyCheckOnOwner});
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// When features::kFledgeJoinAdInterestGroupExtraPolicyCheck is disabled, a
+// declared policy of (self) won't prevent a x-origin owner from joining in the
+// top frame. Delete this test and the associated class once
+// kFledgeJoinAdInterestGroupExtraPolicyCheck is enabled by default.
+IN_PROC_BROWSER_TEST_F(
+    NoExtraJoinPermissionsInterestGroupBrowserTest,
+    JoinAdInterestGroupFailsForCrossOriginWithSelfDeclaredPolicy) {
+  const char kGroup[] = "aardvarks";
+  GURL join_declared_self_url = embedded_https_test_server().GetURL(
+      "b.test", "/interest_group/join_declared_self.html");
+  network_responder_->RegisterNetworkResponse(
+      join_declared_self_url.GetPath(), "", "text/html",
+      {{"Permissions-Policy", "join-ad-interest-group=(self)"}});
+
+  url::Origin allow_join_origin = url::Origin::Create(
+      GURL(embedded_https_test_server().GetURL("allow-join.a.test", "/")));
+  url::Origin allow_leave_origin =
+      embedded_https_test_server().GetOrigin("allow-leave.a.test");
+
+  // Navigate to a cross-origin URL that declares Permissions-Policy:
+  // join-ad-interest-group=(self)
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_https_test_server().GetURL(
+                                 "b.test", join_declared_self_url.GetPath())));
+
+  // Joining a group cross-origin should work.
+  EXPECT_EQ(kSuccess, JoinInterestGroupAndVerify(allow_join_origin, kGroup));
+
+  // Leaving a group cross-origin should work.
+  EXPECT_EQ(kSuccess, LeaveInterestGroupAndVerify(allow_leave_origin, kGroup));
+
+  // Clearing a cross-origin's igs should work.
+  EXPECT_EQ(kSuccess,
+            ClearOriginJoinedInterestGroupsAndVerify(allow_leave_origin));
 }
 
 IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
@@ -18338,7 +19766,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
   console_observer.SetPattern(
       "Worklet error: https://a.test:*/hung perBuyerCumulativeTimeout "
       "exceeded during bid generation.");
-  EXPECT_EQ(nullptr,
+  EXPECT_EQ(base::Value(),
             RunAuctionAndWait(JsReplace(kAuctionConfigTemplate, test_origin,
                                         decision_url, other_origin)));
   EXPECT_TRUE(console_observer.Wait());
@@ -18557,7 +19985,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, DeprecatedURNToURLValidURN) {
     auto result = RunAuctionAndWait(auction_config);
     GURL urn_url = GURL(result.ExtractString());
     EXPECT_TRUE(urn_url.is_valid());
-    EXPECT_EQ(url::kUrnScheme, urn_url.scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, urn_url.scheme());
     EXPECT_EQ(ad_url,
               ConvertFencedFrameURNToURLInJS(urn_url, test_case.send_reports));
     histogram_tester.ExpectTotalCount(
@@ -18616,7 +20044,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, ExecutionModeCompatibility) {
                 .SetExecutionMode(
                     blink::InterestGroup::ExecutionMode::kCompatibilityMode)
                 .SetBiddingUrl(embedded_https_test_server().GetURL(
-                    test_url.host(), "/interest_group/bidding_logic.js"))
+                    test_url.GetHost(), "/interest_group/bidding_logic.js"))
                 .SetAds(ads)
                 .Build()));
   }
@@ -18681,7 +20109,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, ExecutionModeGroupByOrigin) {
                 .SetExecutionMode(
                     blink::InterestGroup::ExecutionMode::kGroupedByOriginMode)
                 .SetBiddingUrl(embedded_https_test_server().GetURL(
-                    test_url.host(), "/interest_group/bidding_logic.js"))
+                    test_url.GetHost(), "/interest_group/bidding_logic.js"))
                 .SetAds(ads)
                 .Build()));
   }
@@ -18735,7 +20163,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
                     /*owner=*/test_origin,
                     /*name=*/"cars0")
                     .SetBiddingUrl(embedded_https_test_server().GetURL(
-                        test_url.host(), "/interest_group/bidding_logic.js"))
+                        test_url.GetHost(), "/interest_group/bidding_logic.js"))
                     .SetAds(ads)
                     .Build()));
 
@@ -19600,11 +21028,10 @@ interestGroupBuyers: [$1],
                   embedded_https_test_server().GetURL(
                       "a.test", "/interest_group/decision_logic.js"))));
 
-  std::optional<network::ResourceRequest> request =
+  const network::ResourceRequest& request =
       url_loader_monitor.WaitForUrl(embedded_https_test_server().GetURL(
           "b.test", "/echoall?report_win_beacon"));
-  ASSERT_TRUE(request);
-  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request->method);
+  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request.method);
 }
 
 // Runs auction like Just like
@@ -19716,11 +21143,9 @@ interestGroupBuyers: [$1],
                   embedded_https_test_server().GetURL(
                       "a.test", "/interest_group/decision_logic.js"))));
 
-  std::optional<network::ResourceRequest> request =
-      url_loader_monitor.WaitForUrl(
-          GURL("https://b.test/echo?a=value_a&b=value_b&c=${NOT_REGISTERED}"));
-  ASSERT_TRUE(request);
-  EXPECT_EQ(net::HttpRequestHeaders::kGetMethod, request->method);
+  const network::ResourceRequest& request = url_loader_monitor.WaitForUrl(
+      GURL("https://b.test/echo?a=value_a&b=value_b&c=${NOT_REGISTERED}"));
+  EXPECT_EQ(net::HttpRequestHeaders::kGetMethod, request.method);
 }
 
 // Runs an auction similar to
@@ -19772,13 +21197,13 @@ IN_PROC_BROWSER_TEST_F(InterestGroupFencedFrameBrowserTest,
   // so that it is guaranteed to detect when the private aggregation event is
   // sent.
   EXPECT_CALL(mock_callback, Run)
-      .WillRepeatedly(testing::Invoke(
+      .WillRepeatedly(
           [&](PrivateAggregationHost::ReportRequestGenerator generator,
               PrivateAggregationPendingContributions::Wrapper contributions,
               PrivateAggregationBudgetKey budget_key,
               PrivateAggregationHost::NullReportBehavior null_report_behavior) {
-            AggregatableReportRequest request = std::move(generator).Run(
-                std::move(contributions.GetContributionsVector()));
+            AggregatableReportRequest request = GenerateReportRequest(
+                std::move(generator), std::move(contributions));
             ASSERT_EQ(request.payload_contents().contributions.size(), 1u);
             EXPECT_EQ(request.payload_contents().contributions[0].bucket, 3);
             EXPECT_EQ(request.payload_contents().contributions[0].value, 5);
@@ -19790,7 +21215,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupFencedFrameBrowserTest,
                 null_report_behavior,
                 PrivateAggregationHost::NullReportBehavior::kDontSendReport);
             run_loop.Quit();
-          }));
+          });
 
   GURL ad_url = embedded_https_test_server().GetURL(
       "c.test",
@@ -19960,15 +21385,16 @@ IN_PROC_BROWSER_TEST_F(InterestGroupAuctionLimitBrowserTest,
 
   // 3rd auction -- after navigations; should fail due to hitting the auction
   // limit.
-  EXPECT_EQ(nullptr, RunAuctionAndWait(JsReplace(
-                         R"({
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
     seller: $1,
     decisionLogicURL: $2,
     interestGroupBuyers: [$1],
                 })",
-                         test_origin,
-                         embedded_https_test_server().GetURL(
-                             "a.test", "/interest_group/decision_logic.js"))));
+                test_origin,
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
 }
 
 // Create a page with a cross-origin iframe. Run an auction in the main frame,
@@ -20027,7 +21453,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupAuctionLimitBrowserTest,
   // 3rd auction -- in cross-origin iframe; should fail due to hitting the
   // auction limit.
   EXPECT_EQ(
-      nullptr,
+      base::Value(),
       RunAuctionAndWait(JsReplace(
                             R"({
     seller: $1,
@@ -20163,7 +21589,7 @@ class InterestGroupAdComponentAutomaticBeaconBrowserTest
         GetAdAuctionComponentsInJS(ad_frame, 1);
     ASSERT_TRUE(components);
     ASSERT_EQ(1u, components->size());
-    EXPECT_EQ(url::kUrnScheme, (*components)[0].scheme_piece());
+    EXPECT_EQ(url::kUrnScheme, (*components)[0].scheme());
 
     // Load the ad component.
     if (IsAdComponentLoadedInFencedFrame()) {
@@ -20716,8 +22142,7 @@ class BiddingAndAuctionServerAPIsOriginTrialBrowserTest
         std::make_unique<URLLoaderInterceptor>(base::BindLambdaForTesting(
             [&](URLLoaderInterceptor::RequestParams* params) -> bool {
               URLLoaderInterceptor::WriteResponse(
-                  base::StrCat(
-                      {kBaseDataDir, params->url_request.url.path_piece()}),
+                  base::StrCat({kBaseDataDir, params->url_request.url.path()}),
                   params->client.get());
 
               return true;
@@ -20860,17 +22285,16 @@ class InterestGroupBiddingAndAuctionServerBrowserTest
                   0xa5, 0x8b, 0x01, 0x68, 0x3e, 0x60, 0x05, 0x2d,
               };
 
-              base::Value::Dict key;
+              base::DictValue key;
               key.Set("key", base::Base64Encode(kTestPublicKey));
               key.Set("id", "12345678-9abc-def0-1234-56789abcdef0");
-              base::Value::List keys;
+              base::ListValue keys;
               keys.Append(std::move(key));
-              base::Value::Dict outer;
+              base::DictValue outer;
               outer.Set("keys", std::move(keys));
 
-              std::string json_output;
-              JSONStringValueSerializer serializer(&json_output);
-              serializer.Serialize(outer);
+              std::string json_output =
+                  base::WriteJson(outer).value_or(std::string());
               URLLoaderInterceptor::WriteResponse(headers, json_output,
                                                   params->client.get());
               return true;
@@ -21142,161 +22566,6 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBiddingAndAuctionServerBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(InterestGroupBiddingAndAuctionServerBrowserTest,
-                       Preconnects) {
-  GURL test_url = embedded_https_test_server().GetURL(
-      "a.test", "/interest_group/empty.html");
-  url::Origin test_origin = url::Origin::Create(test_url);
-  GURL ad_url =
-      embedded_https_test_server().GetURL("c.test", "/echo?render_cars");
-  ProvideKeys();
-  ASSERT_TRUE(NavigateToURL(shell(), test_url));
-  EXPECT_EQ(
-      kSuccess,
-      JoinInterestGroupAndVerify(
-          blink::TestInterestGroupBuilder(/*owner=*/test_origin,
-                                          /*name=*/"cars")
-              .SetBiddingUrl(embedded_https_test_server().GetURL(
-                  "a.test", "/interest_group/bidding_logic.js"))
-              .SetAds(
-                  {{{ad_url, /*metadata=*/std::nullopt,
-                     /*size_group=*/std::nullopt,
-                     /*buyer_reporting_id=*/std::nullopt,
-                     /*buyer_and_seller_reporting_id=*/std::nullopt,
-                     /*selectable_buyer_and_seller_reporting_ids=*/std::nullopt,
-                     /*ad_render_id=*/"buyCars"}}})
-              .Build()));
-
-  class PreconnectCheckingNetworkContext : public network::TestNetworkContext {
-   public:
-    explicit PreconnectCheckingNetworkContext(GURL expected_url)
-        : expected_url_(std::move(expected_url)) {}
-    ~PreconnectCheckingNetworkContext() override = default;
-
-    void PreconnectSockets(
-        uint32_t num_streams,
-        const GURL& url,
-        network::mojom::CredentialsMode credentials_mode,
-        const net::NetworkAnonymizationKey& network_anonymization_key,
-        const net::MutableNetworkTrafficAnnotationTag& traffic_annotation)
-        override {
-      EXPECT_EQ(1u, num_streams);
-      EXPECT_EQ(expected_url_, url);
-      EXPECT_EQ(credentials_mode, network::mojom::CredentialsMode::kInclude);
-      run_loop_.Quit();
-    }
-
-    base::RunLoop& run_loop() { return run_loop_; }
-
-   private:
-    base::RunLoop run_loop_;
-    const GURL expected_url_;
-  };
-
-  mojo::PendingRemote<network::mojom::NetworkContext> pending_remote;
-  auto preconnect_check = mojo::MakeSelfOwnedReceiver(
-      std::make_unique<PreconnectCheckingNetworkContext>(test_origin.GetURL()),
-      pending_remote.InitWithNewPipeAndPassReceiver());
-
-  shell()
-      ->web_contents()
-      ->GetBrowserContext()
-      ->GetDefaultStoragePartition()
-      ->SetNetworkContextForTesting(std::move(pending_remote));
-
-  std::ignore = GetInterestGroupAdAuctionData(test_origin, std::nullopt);
-
-  static_cast<PreconnectCheckingNetworkContext*>(preconnect_check->impl())
-      ->run_loop()
-      .Run();
-}
-
-IN_PROC_BROWSER_TEST_F(InterestGroupBiddingAndAuctionServerBrowserTest,
-                       UsesRequestSize) {
-  GURL test_url = embedded_https_test_server().GetURL(
-      "a.test", "/interest_group/empty.html");
-  url::Origin test_origin = url::Origin::Create(test_url);
-  url::Origin test_origin2 = embedded_https_test_server().GetOrigin("b.test");
-  const unsigned int kRequestSize = 1024;
-  GURL ad_url =
-      embedded_https_test_server().GetURL("c.test", "/echo?render_cars");
-  ProvideKeys();
-  ASSERT_TRUE(NavigateToURL(shell(), test_url));
-  EXPECT_EQ(
-      kSuccess,
-      JoinInterestGroupAndVerify(
-          blink::TestInterestGroupBuilder(/*owner=*/test_origin,
-                                          /*name=*/"cars")
-              .SetBiddingUrl(embedded_https_test_server().GetURL(
-                  "a.test", "/interest_group/bidding_logic.js"))
-              .SetAds(
-                  {{{ad_url, /*metadata=*/std::nullopt,
-                     /*size_group=*/std::nullopt,
-                     /*buyer_reporting_id=*/std::nullopt,
-                     /*buyer_and_seller_reporting_id=*/std::nullopt,
-                     /*selectable_buyer_and_seller_reporting_ids=*/std::nullopt,
-                     /*ad_render_id=*/"buyCars"}}})
-              .Build()));
-
-  blink::mojom::AuctionDataConfig config;
-  config.request_size = kRequestSize;
-  config.per_buyer_configs.emplace(test_origin,
-                                   blink::mojom::AuctionDataBuyerConfig::New());
-  config.per_buyer_configs.emplace(
-      test_origin2, blink::mojom::AuctionDataBuyerConfig::New(kRequestSize));
-  std::string result = GetInterestGroupAdAuctionData(
-      test_origin, std::nullopt, /*sellers=*/std::nullopt, &config);
-
-  const unsigned int kCharsInUUID = 36;
-  const unsigned int kCharsInSeparator = 1;
-  const unsigned int kRequestBase64SizeChars =
-      std::ceil(kRequestSize / 3.0) * 4;
-  EXPECT_EQ(kRequestBase64SizeChars + kCharsInSeparator + kCharsInUUID,
-            result.size());
-}
-
-IN_PROC_BROWSER_TEST_F(InterestGroupBiddingAndAuctionServerBrowserTest,
-                       UsesImplicitRequestSize) {
-  GURL test_url = embedded_https_test_server().GetURL(
-      "a.test", "/interest_group/empty.html");
-  url::Origin test_origin = url::Origin::Create(test_url);
-  url::Origin test_origin2 = embedded_https_test_server().GetOrigin("b.test");
-  const unsigned int kRequestSize = 1024;
-  GURL ad_url =
-      embedded_https_test_server().GetURL("c.test", "/echo?render_cars");
-  ProvideKeys();
-  ASSERT_TRUE(NavigateToURL(shell(), test_url));
-  EXPECT_EQ(
-      kSuccess,
-      JoinInterestGroupAndVerify(
-          blink::TestInterestGroupBuilder(/*owner=*/test_origin,
-                                          /*name=*/"cars")
-              .SetBiddingUrl(embedded_https_test_server().GetURL(
-                  "a.test", "/interest_group/bidding_logic.js"))
-              .SetAds(
-                  {{{ad_url, /*metadata=*/std::nullopt,
-                     /*size_group=*/std::nullopt,
-                     /*buyer_reporting_id=*/std::nullopt,
-                     /*buyer_and_seller_reporting_id=*/std::nullopt,
-                     /*selectable_buyer_and_seller_reporting_ids=*/std::nullopt,
-                     /*ad_render_id=*/"buyCars"}}})
-              .Build()));
-
-  blink::mojom::AuctionDataConfig config;
-  config.per_buyer_configs.emplace(
-      test_origin,
-      blink::mojom::AuctionDataBuyerConfig::New(/*target_size=*/kRequestSize));
-  std::string result = GetInterestGroupAdAuctionData(
-      test_origin, std::nullopt, /*sellers=*/std::nullopt, &config);
-
-  const unsigned int kCharsInUUID = 36;
-  const unsigned int kCharsInSeparator = 1;
-  const unsigned int kRequestBase64SizeChars =
-      std::ceil(kRequestSize / 3.0) * 4;
-  EXPECT_EQ(kRequestBase64SizeChars + kCharsInSeparator + kCharsInUUID,
-            result.size());
-}
-
-IN_PROC_BROWSER_TEST_F(InterestGroupBiddingAndAuctionServerBrowserTest,
                        TestInvalidCoordinator) {
   GURL test_url = embedded_https_test_server().GetURL(
       "a.test", "/interest_group/empty.html");
@@ -21386,7 +22655,8 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBiddingAndAuctionServerBrowserTest,
     RenderFrameHost* execution_targets_with_message[] = {
         cross_origin_iframe, inner_cross_origin_iframe,
         same_origin_iframe_in_cross_origin_iframe};
-    if (base::Contains(execution_targets_with_message, execution_target)) {
+    if (std::ranges::contains(execution_targets_with_message,
+                              execution_target)) {
       EXPECT_TRUE(console_observer.Wait());
       EXPECT_EQ(WarningPermissionsPolicy("run-ad-auction",
                                          "getInterestGroupAdAuctionData"),
@@ -21416,7 +22686,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBiddingAndAuctionServerBrowserTest,
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
 
   base::HistogramTester histogram_tester;
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
   content::FetchHistogramsFromChildProcesses();
   // Make sure the right histogram was logged (not the on-device histogram).
   histogram_tester.ExpectTotalCount(
@@ -21487,7 +22757,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBiddingAndAuctionServerBrowserTest,
 
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 }
 
 class InterestGroupBiddingAndAuctionMultiSellerServerDisabledBrowserTest
@@ -21647,7 +22917,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       "Invalid AuctionConfig. The config provided an auctionNonce value "
       "that was _not_ created by a previous call to createAuctionNonce.");
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 
   // Verify the expected error is logged to the console.
   ASSERT_TRUE(console_observer.Wait());
@@ -21695,7 +22965,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       "Invalid AuctionConfig. The config provided an auctionNonce value "
       "that was _not_ created by a previous call to createAuctionNonce.");
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 
   // Verify the expected error is logged to the console.
   ASSERT_TRUE(console_observer.Wait());
@@ -21770,6 +23040,148 @@ class InterestGroupChangeMaxLifetimeMsBrowserTest
 
   base::test::ScopedFeatureList scoped_feature_list_;
 };
+
+IN_PROC_BROWSER_TEST_F(InterestGroupChangeMaxLifetimeMsBrowserTest,
+                       Clickiness_CaptureView) {
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test", "/attribution_reporting/page_with_impression_creator.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"view\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(ExecJs(web_contents(), JsReplace("createAttributionSrcImg($1);",
+                                               record_event_url)));
+
+  // This join should succeed. Register a no-op update URL to use
+  // WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating().
+  RegisterNoOpUpdate();
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetViewAndClickCountsProviders(
+                        {{url::Origin::Create(record_event_url)}})
+                    .SetUpdateUrl(embedded_https_test_server().GetURL(
+                        "a.test", kNoOpUpdatePath))
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating(
+      test_origin_a,
+      base::BindLambdaForTesting(
+          [](scoped_refptr<StorageInterestGroups> groups) {
+            EXPECT_EQ(groups->size(), 1u);
+            const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+            const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+                group.bidding_browser_signals->view_and_click_counts;
+            EXPECT_EQ(group.interest_group.name, "cars");
+            return view_and_click_counts->view_counts->past_hour == 1 &&
+                   view_and_click_counts->click_counts->past_hour == 0;
+          }));
+
+  ValidateViewClickCountsInGenerateBid(
+      /*expected_view_counts=*/{.past_hour = 1,
+                                .past_day = 1,
+                                .past_week = 1,
+                                .past_30_days = 1,
+                                .past_90_days = 1},
+      /*expected_click_counts=*/{.past_hour = 0,
+                                 .past_day = 0,
+                                 .past_week = 0,
+                                 .past_30_days = 0,
+                                 .past_90_days = 0});
+}
+
+IN_PROC_BROWSER_TEST_F(InterestGroupChangeMaxLifetimeMsBrowserTest,
+                       Clickiness_CaptureClick) {
+  constexpr char kRecordViewClickPath[] =
+      "/interest_group/record_view_click_event.html";
+
+  GURL test_url_a = embedded_https_test_server().GetURL(
+      "a.test", "/attribution_reporting/page_with_impression_creator.html");
+  url::Origin test_origin_a = url::Origin::Create(test_url_a);
+  ASSERT_TRUE(test_url_a.SchemeIs(url::kHttpsScheme));
+  ASSERT_TRUE(NavigateToURL(shell(), test_url_a));
+
+  const std::string record_event_response = base::StringPrintf(
+      "type=\"click\", eligible-origins=(\"%s\")", test_origin_a.Serialize());
+
+  network_responder_->RegisterNetworkResponse(
+      kRecordViewClickPath, "Throwaway response", "image/jpeg",
+      /*extra_response_headers=*/
+      {{"Ad-Auction-Record-Event", record_event_response}});
+
+  GURL record_event_url =
+      embedded_https_test_server().GetURL("c.test", kRecordViewClickPath);
+
+  EXPECT_TRUE(
+      ExecJs(web_contents(),
+             JsReplace(R"(
+    createAttributionSrcAnchor({id: 'link',
+                        url: $1,
+                        attributionsrc: $2,
+                        target: $3});)",
+                       embedded_https_test_server().GetURL("a.test", "/echo"),
+                       record_event_url, "_top")));
+  TestNavigationObserver observer(web_contents());
+  EXPECT_TRUE(ExecJs(web_contents(), "simulateClick('link');"));
+  observer.Wait();
+
+  // This join should succeed. Register a no-op update URL to use
+  // WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating().
+  RegisterNoOpUpdate();
+  EXPECT_EQ(kSuccess,
+            JoinInterestGroupAndVerify(
+                blink::TestInterestGroupBuilder(test_origin_a, "cars")
+                    .SetViewAndClickCountsProviders(
+                        {{url::Origin::Create(record_event_url)}})
+                    .SetUpdateUrl(embedded_https_test_server().GetURL(
+                        "a.test", kNoOpUpdatePath))
+                    .SetBiddingUrl(embedded_https_test_server().GetURL(
+                        "a.test", kValidateViewClickBiddingLogicPath))
+                    .SetAds({{{GURL(kAdURL), /*metadata=*/std::nullopt}}})
+                    .Build()));
+
+  WaitForInterestGroupsSatisfyingInvalidatingCacheByUpdating(
+      test_origin_a,
+      base::BindLambdaForTesting(
+          [](scoped_refptr<StorageInterestGroups> groups) {
+            EXPECT_EQ(groups->size(), 1u);
+            const StorageInterestGroup& group = *groups->GetInterestGroups()[0];
+            const blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+                group.bidding_browser_signals->view_and_click_counts;
+            EXPECT_EQ(group.interest_group.name, "cars");
+            return view_and_click_counts->view_counts->past_hour == 0 &&
+                   view_and_click_counts->click_counts->past_hour == 1;
+          }));
+
+  ValidateViewClickCountsInGenerateBid(
+      /*expected_view_counts=*/{.past_hour = 0,
+                                .past_day = 0,
+                                .past_week = 0,
+                                .past_30_days = 0,
+                                .past_90_days = 0},
+      /*expected_click_counts=*/{.past_hour = 1,
+                                 .past_day = 1,
+                                 .past_week = 1,
+                                 .past_30_days = 1,
+                                 .past_90_days = 1});
+}
 
 IN_PROC_BROWSER_TEST_F(InterestGroupChangeMaxLifetimeMsBrowserTest,
                        FeatureDetection) {
@@ -21858,7 +23270,7 @@ IN_PROC_BROWSER_TEST_F(
   return navigator.deprecatedRunAdAuctionEnforcesKAnonymity;
 })())";
 
-  EXPECT_EQ(nullptr, EvalJs(shell(), script));
+  EXPECT_EQ(base::Value(), EvalJs(shell(), script));
 }
 
 class InterestGroupBiddingAndAuctionServerRestrictedPermissionsPolicyBrowserTest
@@ -21918,7 +23330,8 @@ IN_PROC_BROWSER_TEST_F(
         cross_origin_iframe, inner_cross_origin_iframe,
         same_origin_iframe_in_cross_origin_iframe,
         same_origin_iframe_in_cross_origin_iframe2};
-    if (base::Contains(execution_targets_with_message, execution_target)) {
+    if (std::ranges::contains(execution_targets_with_message,
+                              execution_target)) {
       EXPECT_EQ(
           "NotAllowedError: Failed to execute 'getInterestGroupAdAuctionData' "
           "on 'Navigator': "
@@ -22487,7 +23900,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest,
       auction_nonce, additional_bid_ad_url, additional_bid_logic_url,
       url::Origin::Create(additional_bid_logic_url));
 
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 }
 
 // Basic negative IG test: one negative IG specified in the additional bid,
@@ -24057,7 +25470,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, DetachedFramePromiseResolve) {
              JsReplace(kFrameScriptTemplate, url::Origin::Create(test_url),
                        embedded_https_test_server().GetURL(
                            kTestOrigin, "/interest_group/decision_logic.js"))));
-  EXPECT_EQ(nullptr, EvalJs(shell(), kTopLevelScript));
+  EXPECT_EQ(base::Value(), EvalJs(shell(), kTopLevelScript));
 }
 
 IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, FeatureDetection) {
@@ -24132,8 +25545,9 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, FeatureDetection) {
   EXPECT_EQ(kDefaultMaxGroupLifetimeMs,
             EvalJs(shell(), kQueryMaxGroupLifetimeMs));
   auto all_result = EvalJs(shell(), kQueryAll);
-  EXPECT_THAT(all_result.value, base::test::IsJson(base::StringPrintf(
-                                    R"({
+  EXPECT_THAT(all_result,
+              EvalJsResult::IsOkAndHolds(base::test::IsJson(base::StringPrintf(
+                  R"({
    "adComponentsLimit": 40,
    "deprecatedRenderURLReplacements": true,
    "permitCrossOriginTrustedSignals": true,
@@ -24144,8 +25558,8 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, FeatureDetection) {
    "trustedSignalsKVv2": true,
    "maxGroupLifetimeMs": %f
 })",
-                                    kDefaultMaxGroupLifetimeMs)))
-      << all_result.error;
+                  kDefaultMaxGroupLifetimeMs))))
+      << all_result;
 }
 
 // Worklet handling of zero seller timeout.
@@ -24181,7 +25595,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, ZeroSellerTimeout) {
       JsReplace(kConfigTemplate, test_origin,
                 embedded_https_test_server().GetURL(
                     "a.test", "/interest_group/decision_logic.js"));
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 
   ASSERT_TRUE(console_observer.Wait());
   // We should get a nice error, not a worklet crash.
@@ -24222,7 +25636,7 @@ IN_PROC_BROWSER_TEST_F(InterestGroupBrowserTest, ZeroBuyerTimeout) {
       JsReplace(kConfigTemplate, test_origin,
                 embedded_https_test_server().GetURL(
                     "a.test", "/interest_group/decision_logic.js"));
-  EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 
   ASSERT_TRUE(console_observer.Wait());
   // We should get a nice warning, not a worklet crash.
@@ -24633,7 +26047,7 @@ IN_PROC_BROWSER_TEST_F(UsesAnticipatoryProcessesTest,
   {
     base::HistogramTester histogram_tester;
     auto result = RunAuctionAndWait(auction_config);
-    histogram_tester.ExpectUniqueSample("Ads.InterestGroup.Auction.Result",
+    histogram_tester.ExpectUniqueSample("Ads.InterestGroup.Auction.Result2",
                                         AuctionResult::kNoBids, 1);
     histogram_tester.ExpectUniqueSample(
         "Ads.InterestGroup.Auction.Seller.RequestWorkletServiceOutcome",
@@ -24664,7 +26078,7 @@ IN_PROC_BROWSER_TEST_F(UsesAnticipatoryProcessesTest,
   {
     base::HistogramTester histogram_tester;
     auto result = RunAuctionAndWait(auction_config);
-    histogram_tester.ExpectUniqueSample("Ads.InterestGroup.Auction.Result",
+    histogram_tester.ExpectUniqueSample("Ads.InterestGroup.Auction.Result2",
                                         AuctionResult::kNoBids, 1);
     histogram_tester.ExpectUniqueSample(
         "Ads.InterestGroup.Auction.Seller.RequestWorkletServiceOutcome",
@@ -24779,8 +26193,16 @@ class InterestGroupOOPIFBrowserTest : public InterestGroupBrowserTest {
 
 // Test to make sure we don't crash when Page changes with DFSS ad slot pending.
 // https://crbug.com/326085515
+// TODO(crbug.com/446756531): Re-enable this test.
+#if BUILDFLAG(IS_FUCHSIA)
+#define MAYBE_PageImplChangeDirectFromSellerSignals \
+  DISABLED_PageImplChangeDirectFromSellerSignals
+#else
+#define MAYBE_PageImplChangeDirectFromSellerSignals \
+  PageImplChangeDirectFromSellerSignals
+#endif
 IN_PROC_BROWSER_TEST_F(InterestGroupOOPIFBrowserTest,
-                       PageImplChangeDirectFromSellerSignals) {
+                       MAYBE_PageImplChangeDirectFromSellerSignals) {
   GURL initial_url(embedded_https_test_server().GetURL(
       "a.test",
       "/cross_site_iframe_factory.html?a.test(b.test{allow-join-ad-interest-"
@@ -24801,7 +26223,8 @@ IN_PROC_BROWSER_TEST_F(InterestGroupOOPIFBrowserTest,
   blink::InterestGroup interest_group =
       blink::TestInterestGroupBuilder(frame_origin, "cars")
           .SetBiddingUrl(embedded_https_test_server().GetURL(
-              frame_origin.GetURL().host(), "/interest_group/bidding_logic.js"))
+              frame_origin.GetURL().GetHost(),
+              "/interest_group/bidding_logic.js"))
           .SetAds({{{GURL("https://example.com/render"), "null"}}})
           .Build();
   EXPECT_EQ(kSuccess, JoinInterestGroupAndVerify(interest_group, child_rfh));
@@ -24809,9 +26232,13 @@ IN_PROC_BROWSER_TEST_F(InterestGroupOOPIFBrowserTest,
   // 2) Act as if there was an infinite unload handler in the OOPIF.
   child_rfh->DoNotDeleteForTesting();
 
-  // Set an arbitrarily long timeout to ensure the subframe unload timer doesn't
-  // fire before we call OnDetach().
+  // Ensure the subframe unload timer and the unload timers don't fire before
+  // we call OnDetach().
+  DisableUnloadTimerForTesting(child_rfh);
   child_rfh->SetSubframeUnloadTimeoutForTesting(base::Seconds(30));
+
+  // ...and also for main.
+  DisableUnloadTimerForTesting(root_ftn->current_frame_host());
 
   // With BackForwardCache, old document doesn't fire unload handlers as the
   // page is stored in BackForwardCache on navigation.
@@ -24861,7 +26288,8 @@ IN_PROC_BROWSER_TEST_F(InterestGroupOOPIFBrowserTest,
       blink::mojom::AuctionAdConfigAuctionId::NewMainAuction(0), "adSlot1");
 
   run_loop.Run();
-  if (SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault()) {
+  if (SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault(
+          shell()->web_contents()->GetBrowserContext())) {
     // With Origin Isolation enabled, the cross-origin, same-site navigation
     // ends up being cross-process, so a config value is expected.
     EXPECT_TRUE(maybe_config.has_value());
@@ -24990,7 +26418,7 @@ void InterestGroupCrossOriginTrustedSignalsBrowserTest::
   )";
 
   network_responder_->RegisterNetworkResponse(
-      seller_logic_url.path(),
+      seller_logic_url.GetPath(),
       JsReplace(kSellerScriptTemplate, url::Origin::Create(seller_signals_url)),
       "application/javascript", std::move(extra_js_headers));
 
@@ -25004,7 +26432,7 @@ void InterestGroupCrossOriginTrustedSignalsBrowserTest::
         url::Origin::Create(seller_logic_url).Serialize());
   }
   network_responder_->RegisterNetworkResponse(
-      seller_signals_url.path(),
+      seller_signals_url.GetPath(),
       base::StringPrintf(R"({"renderUrls": {"%s": "foo"}})",
                          ad_url.spec().c_str()),
       "application/json", std::move(extra_json_headers));
@@ -25023,7 +26451,7 @@ void InterestGroupCrossOriginTrustedSignalsBrowserTest::
   if (expect_success) {
     EXPECT_EQ(ad_url, RunAuctionAndWaitForUrl(config));
   } else {
-    EXPECT_EQ(nullptr, RunAuctionAndWait(config));
+    EXPECT_EQ(base::Value(), RunAuctionAndWait(config));
   }
 
   if (!attest_signals_origin) {
@@ -25123,7 +26551,7 @@ void InterestGroupCrossOriginTrustedSignalsBrowserTest::
     })";
 
   network_responder_->RegisterNetworkResponse(
-      bidder_script_url.path(),
+      bidder_script_url.GetPath(),
       JsReplace(kBidScriptTemplate, url::Origin::Create(bidder_signals_url)),
       "application/javascript");
 
@@ -25143,8 +26571,8 @@ void InterestGroupCrossOriginTrustedSignalsBrowserTest::
         std::string("Access-Control-Allow-Origin"),
         url::Origin::Create(bidder_script_url).Serialize());
   }
-  network_responder_->RegisterNetworkResponse(bidder_signals_url.path(), kJson,
-                                              "application/json",
+  network_responder_->RegisterNetworkResponse(bidder_signals_url.GetPath(),
+                                              kJson, "application/json",
                                               std::move(extra_json_headers));
 
   GURL seller_logic_url = embedded_https_test_server().GetURL(
@@ -25161,7 +26589,7 @@ void InterestGroupCrossOriginTrustedSignalsBrowserTest::
   if (expect_success) {
     EXPECT_EQ(ad_url, RunAuctionAndWaitForUrl(config));
   } else {
-    EXPECT_EQ(nullptr, RunAuctionAndWait(config));
+    EXPECT_EQ(base::Value(), RunAuctionAndWait(config));
   }
 }
 
@@ -25213,8 +26641,9 @@ IN_PROC_BROWSER_TEST_F(InterestGroupCrossOriginTrustedSignalsBrowserTest,
   EXPECT_EQ(true, EvalJs(shell(), kTestExpression));
 
   auto all_result = EvalJs(shell(), kQueryAll);
-  EXPECT_THAT(all_result.value, base::test::IsJson(base::StringPrintf(
-                                    R"({
+  EXPECT_THAT(all_result,
+              EvalJsResult::IsOkAndHolds(base::test::IsJson(base::StringPrintf(
+                  R"({
    "adComponentsLimit": 40,
    "deprecatedRenderURLReplacements": true,
    "permitCrossOriginTrustedSignals": true,
@@ -25225,8 +26654,8 @@ IN_PROC_BROWSER_TEST_F(InterestGroupCrossOriginTrustedSignalsBrowserTest,
    "trustedSignalsKVv2": true,
    "maxGroupLifetimeMs": %f
 })",
-                                    kDefaultMaxGroupLifetimeMs)))
-      << all_result.error;
+                  kDefaultMaxGroupLifetimeMs))))
+      << all_result;
 }
 
 IN_PROC_BROWSER_TEST_F(InterestGroupCrossOriginTrustedSignalsBrowserTest,
@@ -25402,13 +26831,12 @@ IN_PROC_BROWSER_TEST_F(FledgeEnableUserAgentOverrideBrowserTest,
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_request.url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_request.url);
-    ASSERT_TRUE(request);
     EXPECT_EQ(expected_report_request.request_initiator,
-              request->request_initiator);
-    EXPECT_FALSE(request->headers.IsEmpty());
-    EXPECT_THAT(request->headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
+              request.request_initiator);
+    EXPECT_FALSE(request.headers.IsEmpty());
+    EXPECT_THAT(request.headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
                 "overridden-user-agent");
   }
 }
@@ -25643,13 +27071,12 @@ IN_PROC_BROWSER_TEST_F(FledgeEnableUserAgentOverrideBrowserTest,
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_url);
-    ASSERT_TRUE(request);
-    EXPECT_EQ(test_origin, request->request_initiator);
+    EXPECT_EQ(test_origin, request.request_initiator);
 
-    EXPECT_FALSE(request->headers.IsEmpty());
-    EXPECT_THAT(request->headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
+    EXPECT_FALSE(request.headers.IsEmpty());
+    EXPECT_THAT(request.headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
                 "overridden-user-agent");
   }
 }
@@ -25884,12 +27311,11 @@ IN_PROC_BROWSER_TEST_F(FledgeEnableUserAgentOverrideDisabledBrowserTest,
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_request.url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_request.url);
-    ASSERT_TRUE(request);
     EXPECT_EQ(expected_report_request.request_initiator,
-              request->request_initiator);
-    EXPECT_TRUE(request->headers.IsEmpty());
+              request.request_initiator);
+    EXPECT_TRUE(request.headers.IsEmpty());
   }
 }
 
@@ -26045,12 +27471,11 @@ IN_PROC_BROWSER_TEST_F(FledgeEnableUserAgentOverrideDisabledBrowserTest,
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_url);
-    ASSERT_TRUE(request);
-    EXPECT_EQ(test_origin, request->request_initiator);
+    EXPECT_EQ(test_origin, request.request_initiator);
 
-    EXPECT_TRUE(request->headers.IsEmpty());
+    EXPECT_TRUE(request.headers.IsEmpty());
   }
 }
 
@@ -26139,11 +27564,10 @@ IN_PROC_BROWSER_TEST_F(RealTimeReportingAndUserAgentOverrideEnabledTest,
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_url);
-    ASSERT_TRUE(request);
-    EXPECT_FALSE(request->headers.IsEmpty());
-    EXPECT_THAT(request->headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
+    EXPECT_FALSE(request.headers.IsEmpty());
+    EXPECT_THAT(request.headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
                 "overridden-user-agent");
   }
 }
@@ -26232,11 +27656,10 @@ IN_PROC_BROWSER_TEST_F(RealTimeReportingEnabledAndUserAgentOverrideDisabledTest,
     // Make sure the report URL was actually fetched over the network.
     WaitForUrl(expected_report_url);
 
-    std::optional<network::ResourceRequest> request =
+    const network::ResourceRequest& request =
         url_loader_monitor.WaitForUrl(expected_report_url);
-    ASSERT_TRUE(request);
-    EXPECT_FALSE(request->headers.IsEmpty());
-    EXPECT_NE(request->headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
+    EXPECT_FALSE(request.headers.IsEmpty());
+    EXPECT_NE(request.headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
               "overridden-user-agent");
   }
 }
@@ -26313,27 +27736,26 @@ IN_PROC_BROWSER_TEST_F(RealTimeReportingEnabledTest, RealTimeReporting) {
       "a.test", "/.well-known/interest-group/real-time-report");
 
   WaitForUrl(expected_report_url);
-  std::optional<network::ResourceRequest> request =
+  const network::ResourceRequest& request =
       url_loader_monitor.WaitForUrl(expected_report_url);
-  ASSERT_TRUE(request);
-  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request->method);
-  EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request->credentials_mode);
-  EXPECT_EQ(network::mojom::RedirectMode::kError, request->redirect_mode);
-  EXPECT_EQ(test_origin, request->request_initiator);
+  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request.method);
+  EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request.credentials_mode);
+  EXPECT_EQ(network::mojom::RedirectMode::kError, request.redirect_mode);
+  EXPECT_EQ(test_origin, request.request_initiator);
 
-  EXPECT_THAT(request->headers.GetHeader(net::HttpRequestHeaders::kContentType),
+  EXPECT_THAT(request.headers.GetHeader(net::HttpRequestHeaders::kContentType),
               testing::Optional(std::string("application/cbor")));
 
-  ASSERT_TRUE(request->trusted_params);
+  ASSERT_TRUE(request.trusted_params);
   const net::IsolationInfo& isolation_info =
-      request->trusted_params->isolation_info;
+      request.trusted_params->isolation_info;
   EXPECT_EQ(net::IsolationInfo::RequestType::kOther,
             isolation_info.request_type());
   EXPECT_TRUE(isolation_info.network_isolation_key().IsTransient());
   EXPECT_TRUE(isolation_info.site_for_cookies().IsNull());
 
   // Check the request body, which is the real time report in cbor.
-  std::string body = network::GetUploadData(*request);
+  std::string body = network::GetUploadData(request);
   const auto maybe_map = cbor::Reader::Read(base::as_byte_span(body));
   ASSERT_TRUE(maybe_map && maybe_map->is_map());
   const auto& map = maybe_map->GetMap();
@@ -26413,19 +27835,18 @@ IN_PROC_BROWSER_TEST_F(RealTimeReportingEnabledTest,
       "b.test", "/.well-known/interest-group/real-time-report");
 
   WaitForUrl(expected_report_url);
-  std::optional<network::ResourceRequest> request =
+  const network::ResourceRequest& request =
       url_loader_monitor.WaitForUrl(expected_report_url);
-  ASSERT_TRUE(request);
-  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request->method);
-  EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request->credentials_mode);
-  EXPECT_EQ(network::mojom::RedirectMode::kError, request->redirect_mode);
-  EXPECT_EQ(test_origin, request->request_initiator);
+  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request.method);
+  EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request.credentials_mode);
+  EXPECT_EQ(network::mojom::RedirectMode::kError, request.redirect_mode);
+  EXPECT_EQ(test_origin, request.request_initiator);
 
-  EXPECT_THAT(request->headers.GetHeader(net::HttpRequestHeaders::kContentType),
+  EXPECT_THAT(request.headers.GetHeader(net::HttpRequestHeaders::kContentType),
               testing::Optional(std::string("application/cbor")));
-  ASSERT_TRUE(request->trusted_params);
+  ASSERT_TRUE(request.trusted_params);
   const net::IsolationInfo& isolation_info =
-      request->trusted_params->isolation_info;
+      request.trusted_params->isolation_info;
   EXPECT_EQ(net::IsolationInfo::RequestType::kOther,
             isolation_info.request_type());
   EXPECT_TRUE(isolation_info.network_isolation_key().IsTransient());
@@ -26487,10 +27908,9 @@ IN_PROC_BROWSER_TEST_F(RealTimeReportingEnabledTest,
       "a.test", "/.well-known/interest-group/real-time-report");
 
   WaitForUrl(expected_report_url);
-  std::optional<network::ResourceRequest> request =
+  const network::ResourceRequest& request =
       url_loader_monitor.WaitForUrl(expected_report_url);
-  ASSERT_TRUE(request);
-  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request->method);
+  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request.method);
 }
 
 IN_PROC_BROWSER_TEST_F(RealTimeReportingEnabledTest,
@@ -26642,8 +28062,9 @@ IN_PROC_BROWSER_TEST_F(RealTimeReportingEnabledTest, FeatureDetection) {
   EXPECT_EQ(true, EvalJs(shell(), kQueryRealTimeReporting));
 
   auto all_result = EvalJs(shell(), kQueryAll);
-  EXPECT_THAT(all_result.value, base::test::IsJson(base::StringPrintf(
-                                    R"({
+  EXPECT_THAT(all_result,
+              EvalJsResult::IsOkAndHolds(base::test::IsJson(base::StringPrintf(
+                  R"({
    "adComponentsLimit": 40,
    "deprecatedRenderURLReplacements": true,
    "permitCrossOriginTrustedSignals": true,
@@ -26654,8 +28075,8 @@ IN_PROC_BROWSER_TEST_F(RealTimeReportingEnabledTest, FeatureDetection) {
    "trustedSignalsKVv2": true,
    "maxGroupLifetimeMs": %f
 })",
-                                    kDefaultMaxGroupLifetimeMs)))
-      << all_result.error;
+                  kDefaultMaxGroupLifetimeMs))))
+      << all_result;
 }
 
 class FledgeUnNoisedRealTimeReportEnabledTest
@@ -26728,27 +28149,26 @@ IN_PROC_BROWSER_TEST_F(FledgeUnNoisedRealTimeReportEnabledTest,
       "a.test", "/.well-known/interest-group/real-time-report");
 
   WaitForUrl(expected_report_url);
-  std::optional<network::ResourceRequest> request =
+  const network::ResourceRequest& request =
       url_loader_monitor.WaitForUrl(expected_report_url);
-  ASSERT_TRUE(request);
-  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request->method);
-  EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request->credentials_mode);
-  EXPECT_EQ(network::mojom::RedirectMode::kError, request->redirect_mode);
-  EXPECT_EQ(test_origin, request->request_initiator);
+  EXPECT_EQ(net::HttpRequestHeaders::kPostMethod, request.method);
+  EXPECT_EQ(network::mojom::CredentialsMode::kOmit, request.credentials_mode);
+  EXPECT_EQ(network::mojom::RedirectMode::kError, request.redirect_mode);
+  EXPECT_EQ(test_origin, request.request_initiator);
 
-  EXPECT_THAT(request->headers.GetHeader(net::HttpRequestHeaders::kContentType),
+  EXPECT_THAT(request.headers.GetHeader(net::HttpRequestHeaders::kContentType),
               testing::Optional(std::string("application/cbor")));
 
-  ASSERT_TRUE(request->trusted_params);
+  ASSERT_TRUE(request.trusted_params);
   const net::IsolationInfo& isolation_info =
-      request->trusted_params->isolation_info;
+      request.trusted_params->isolation_info;
   EXPECT_EQ(net::IsolationInfo::RequestType::kOther,
             isolation_info.request_type());
   EXPECT_TRUE(isolation_info.network_isolation_key().IsTransient());
   EXPECT_TRUE(isolation_info.site_for_cookies().IsNull());
 
   // Check the request body, which is the real time report in cbor.
-  std::string body = network::GetUploadData(*request);
+  std::string body = network::GetUploadData(request);
   cbor::Reader::Config config;
   config.allow_floating_point = true;
   const auto maybe_map = cbor::Reader::Read(base::as_byte_span(body), config);
@@ -26994,7 +28414,7 @@ IN_PROC_BROWSER_TEST_P(InterestGroupPreconnectOwnerAndSignalsOriginsTest,
   // We have no interest groups & nothing cached at this point.
   base::HistogramTester histogram_tester;
   auto result1 = RunAuctionAndWait(auction_config);
-  histogram_tester.ExpectUniqueSample("Ads.InterestGroup.Auction.Result",
+  histogram_tester.ExpectUniqueSample("Ads.InterestGroup.Auction.Result2",
                                       AuctionResult::kNoInterestGroups, 1);
   histogram_tester.ExpectUniqueSample(
       "Ads.InterestGroup.Auction.NumOwnerOriginsCachedForPreconnect", 0, 1);
@@ -27029,7 +28449,7 @@ IN_PROC_BROWSER_TEST_P(InterestGroupPreconnectOwnerAndSignalsOriginsTest,
   EXPECT_EQ(cached_signals_origin, signals_origin);
 
   auto result2 = RunAuctionAndWait(auction_config);
-  histogram_tester.ExpectUniqueSample("Ads.InterestGroup.Auction.Result",
+  histogram_tester.ExpectUniqueSample("Ads.InterestGroup.Auction.Result2",
                                       AuctionResult::kNoInterestGroups, 2);
   histogram_tester.ExpectBucketCount(
       "Ads.InterestGroup.Auction.NumOwnerOriginsCachedForPreconnect", 1, 1);
@@ -27049,8 +28469,8 @@ IN_PROC_BROWSER_TEST_P(InterestGroupPreconnectOwnerAndSignalsOriginsTest,
                           interest_group.owner, "interest_group"}});
 
   auto result3 = RunAuctionAndWait(auction_config);
-  histogram_tester.ExpectTotalCount("Ads.InterestGroup.Auction.Result", 3);
-  histogram_tester.ExpectBucketCount("Ads.InterestGroup.Auction.Result",
+  histogram_tester.ExpectTotalCount("Ads.InterestGroup.Auction.Result2", 3);
+  histogram_tester.ExpectBucketCount("Ads.InterestGroup.Auction.Result2",
                                      AuctionResult::kNoInterestGroups, 2);
   histogram_tester.ExpectBucketCount(
       "Ads.InterestGroup.Auction.NumOwnerOriginsCachedForPreconnect", 1, 2);
@@ -27184,10 +28604,10 @@ IN_PROC_BROWSER_TEST_F(InterestGroupTrustedSignalsKVv2DisabledTest,
 
 // The test parameter indicates whether the browser process's
 // TrustedSignalsCache should be enabled. Inherit from
-// InterestGroupPrivateNetworkBrowserTest to enable testing the KVv2 paths
+// InterestGroupLocalNetworkBrowserTest to enable testing the KVv2 paths
 // correctly implement local network protections.
 class InterestGroupTrustedSignalsKVv2BrowserTest
-    : public InterestGroupPrivateNetworkBrowserTest,
+    : public InterestGroupLocalNetworkBrowserTest,
       public testing::WithParamInterface<bool> {
  public:
   InterestGroupTrustedSignalsKVv2BrowserTest() {
@@ -27215,22 +28635,16 @@ class InterestGroupTrustedSignalsKVv2BrowserTest
         &InterestGroupTrustedSignalsKVv2BrowserTest::HandleTrustedKVv2Signals,
         base::Unretained(this)));
 
-    InterestGroupPrivateNetworkBrowserTest::SetUpOnMainThread();
+    InterestGroupLocalNetworkBrowserTest::SetUpOnMainThread();
+  }
 
-    // Insert the coordinator key in the database directly, to avoid having to
-    // inject a network response to a fetch from the coordinator.
-    const uint8_t kTestPublicKey[] = {
-        0xa1, 0x5f, 0x40, 0x65, 0x86, 0xfa, 0xc4, 0x7b, 0x99, 0x59, 0x70,
-        0xf1, 0x85, 0xd9, 0xd8, 0x91, 0xc7, 0x4d, 0xcf, 0x1e, 0xb9, 0x1a,
-        0x7d, 0x50, 0xa5, 0x8b, 0x01, 0x68, 0x3e, 0x60, 0x05, 0x2d,
-    };
-    BiddingAndAuctionKeySet keyset({BiddingAndAuctionServerKey{
-        std::string(reinterpret_cast<const char*>(kTestPublicKey),
-                    sizeof(kTestPublicKey)),
-        kKeyIdStr}});
-    manager_->SetBiddingAndAuctionServerKeys(
-        kCoordinatorOrigin, keyset.AsBinaryProto(),
-        /*expiration=*/base::Time::Now() + base::Days(1));
+  // Sets up default public keys for `signals_origins` using
+  // `kCoordinatorOrigin`. May only be called once per test.
+  void ConfigureSignalsServerKeys(
+      base::span<const url::Origin> signals_origins) {
+    ConfigureTestPrivacySandboxCoordinatorKeys(
+        manager_, InterestGroupManager::TrustedServerAPIType::kTrustedKeyValue,
+        kCoordinatorOrigin, signals_origins);
   }
 
   // These test helps set up an auction on simulated public servers with signals
@@ -27239,9 +28653,8 @@ class InterestGroupTrustedSignalsKVv2BrowserTest
   // `expect_success` indicates whether the signals URL is expected to be
   // successfully fetched.
   //
-  // `add_access_control_allow_origin_header` and `add_private_network_header`
-  // control whether the corresponding CORS headers are sent in response to an
-  // OPTIONS request.
+  // `add_access_control_allow_origin_header` controls whether the corresponding
+  // Access-Control-Allow-Origin header is included in responses.
   //
   // `signals_on_private_origin` controls whether the signals are servers from a
   // private origin or on another public one.
@@ -27258,14 +28671,12 @@ class InterestGroupTrustedSignalsKVv2BrowserTest
       bool expect_success,
       bool add_access_control_allow_origin_header,
       bool signals_on_private_origin,
-      bool add_private_network_header,
       bool attest_signals_origin);
   void TestTrustedKVv2ScoringSignalsCrossOrigin(
       bool expect_success,
       bool add_access_control_allow_origin_header,
       bool add_script_header,
       bool signals_on_private_origin,
-      bool add_private_network_header,
       bool attest_signals_origin);
 
  protected:
@@ -27277,6 +28688,9 @@ class InterestGroupTrustedSignalsKVv2BrowserTest
                           "/trusted_kvv2_scoring_signals")) {
       return nullptr;
     }
+
+    // Only posts should be sent to the KVv2 serer - no GETs or OPTIONs.
+    EXPECT_EQ(request.method, net::test_server::METHOD_POST);
 
     const char kBiddingBase[] =
         R"([
@@ -27344,42 +28758,18 @@ class InterestGroupTrustedSignalsKVv2BrowserTest
           }
         ])";
 
-    const auto kTestPrivateKey = std::to_array<uint8_t>({
-        0xff, 0x1f, 0x47, 0xb1, 0x68, 0xb6, 0xb9, 0xea, 0x65, 0xf7, 0x97,
-        0x4f, 0xf2, 0x2e, 0xf2, 0x36, 0x94, 0xe2, 0xf6, 0xb6, 0x8d, 0x66,
-        0xf3, 0xa7, 0x64, 0x14, 0x28, 0xd4, 0x45, 0x35, 0x01, 0x8f,
-    });
-
     base::AutoLock auto_lock(lock_);
-
-    // Handle CORS preflight request.
-    if (request.method == net::test_server::METHOD_OPTIONS) {
-      auto response = std::make_unique<net::test_server::BasicHttpResponse>();
-      response->set_code(net::HTTP_OK);
-      response->AddCustomHeader("Access-Control-Allow-Origin",
-                                access_control_allow_origin_header_);
-      response->AddCustomHeader("Access-Control-Allow-Methods", "POST");
-      response->AddCustomHeader("Access-Control-Allow-Headers", "*");
-      if (send_access_control_allow_origin_header_) {
-        response->AddCustomHeader("Access-Control-Allow-Private-Network",
-                                  "true");
-      }
-
-      return response;
-    }
 
     // Decrypt the request.
     auto response_key_config = quiche::ObliviousHttpHeaderKeyConfig::Create(
-        kKeyId, EVP_HPKE_DHKEM_X25519_HKDF_SHA256, EVP_HPKE_HKDF_SHA256,
-        EVP_HPKE_AES_256_GCM);
+        kTestPrivacySandboxCoordinatorId, EVP_HPKE_DHKEM_X25519_HKDF_SHA256,
+        EVP_HPKE_HKDF_SHA256, EVP_HPKE_AES_256_GCM);
     CHECK(response_key_config.ok()) << response_key_config.status();
 
-    auto ohttp_gateway =
-        quiche::ObliviousHttpGateway::Create(
-            std::string(reinterpret_cast<const char*>(&kTestPrivateKey[0]),
-                        sizeof(kTestPrivateKey)),
-            response_key_config.value())
-            .value();
+    auto ohttp_gateway = quiche::ObliviousHttpGateway::Create(
+                             GetTestPrivacySandboxCoordinatorPrivateKey(),
+                             response_key_config.value())
+                             .value();
 
     auto received_request = ohttp_gateway.DecryptObliviousHttpRequest(
         request.content, "message/ad-auction-trusted-signals-request");
@@ -27441,21 +28831,13 @@ class InterestGroupTrustedSignalsKVv2BrowserTest
     access_control_allow_origin_header_ = header;
   }
 
-  void SendAccessControlAllowPrivateNetworkHeader() {
-    base::AutoLock auto_lock(lock_);
-    send_access_control_allow_origin_header_ = true;
-  }
-
-  static constexpr int kKeyId = 170;
-  static constexpr char kKeyIdStr[] = "AA";
   base::test::ScopedFeatureList feature_list_;
 
-  const url::Origin kCoordinatorOrigin = url::Origin::Create(
-      GURL("https://publickeyservice.gcp.privacysandboxservices.com"));
+  const url::Origin kCoordinatorOrigin =
+      url::Origin::Create(GURL("https://coordinator.test"));
 
   base::Lock lock_;
   std::string access_control_allow_origin_header_ GUARDED_BY(lock_);
-  bool send_access_control_allow_origin_header_ GUARDED_BY(lock_) = false;
 };
 
 void InterestGroupTrustedSignalsKVv2BrowserTest::
@@ -27463,7 +28845,6 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
         bool expect_success,
         bool add_access_control_allow_origin_header,
         bool signals_on_private_origin,
-        bool add_private_network_header,
         bool attest_signals_origin) {
   const char kPublisher[] = "a.test";
   const char kBidder[] = "b.test";
@@ -27486,16 +28867,14 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
   GURL seller_script_url =
       remote_test_server_.GetURL(kSeller, "/interest_group/decision_logic.js");
 
+  ConfigureSignalsServerKeys({url::Origin::Create(bidder_signals_url)});
+
   url::Origin bidder_origin = url::Origin::Create(bidder_script_url);
   url::Origin seller_origin = url::Origin::Create(seller_script_url);
 
   if (add_access_control_allow_origin_header) {
     SetAccessControlAllowOriginHeader(
         url::Origin::Create(bidder_script_url).Serialize());
-  }
-
-  if (add_private_network_header) {
-    SendAccessControlAllowPrivateNetworkHeader();
   }
 
   if (attest_signals_origin) {
@@ -27523,8 +28902,8 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
           .SetTrustedBiddingSignalsUrl(bidder_signals_url)
           .SetTrustedBiddingSignalsKeys({{"key1", "key2"}})
           .SetAds(/*ads=*/{{{ad_url, R"({"ad":"metadata","here":[1,2]})"}}})
-          .SetTrustedBiddingSignalsCoordinator(url::Origin::Create(
-              GURL("https://publickeyservice.gcp.privacysandboxservices.com")))
+          .SetTrustedBiddingSignalsCoordinator(
+              url::Origin::Create(GURL("https://coordinator.test")))
           .SetExecutionMode(
               blink::InterestGroup::ExecutionMode::kGroupedByOriginMode)
           .Build();
@@ -27572,7 +28951,7 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
     })";
 
   network_responder_->RegisterNetworkResponse(
-      bidder_script_url.path(),
+      bidder_script_url.GetPath(),
       JsReplace(kBidScriptTemplate, url::Origin::Create(bidder_signals_url)),
       "application/javascript");
 
@@ -27592,7 +28971,7 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
   if (expect_success) {
     EXPECT_EQ(ad_url, RunAuctionAndWaitForUrl(auction_config));
   } else {
-    EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+    EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
   }
 }
 
@@ -27602,7 +28981,6 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
         bool add_access_control_allow_origin_header,
         bool add_script_header,
         bool signals_on_private_origin,
-        bool add_private_network_header,
         bool attest_signals_origin) {
   const char kPublisher[] = "a.test";
   const char kBidder[] = "b.test";
@@ -27626,16 +29004,14 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
                                  : remote_test_server_)
           .GetURL(kSellerSignals, "/trusted_kvv2_scoring_signals");
 
+  ConfigureSignalsServerKeys({url::Origin::Create(seller_signals_url)});
+
   url::Origin bidder_origin = url::Origin::Create(bidder_script_url);
   url::Origin seller_origin = url::Origin::Create(seller_script_url);
 
   if (add_access_control_allow_origin_header) {
     SetAccessControlAllowOriginHeader(
         url::Origin::Create(seller_script_url).Serialize());
-  }
-
-  if (add_private_network_header) {
-    SendAccessControlAllowPrivateNetworkHeader();
   }
 
   if (attest_signals_origin) {
@@ -27672,7 +29048,7 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
     })";
 
   network_responder_->RegisterNetworkResponse(
-      bidder_script_url.path(), kBidderScript, "application/javascript");
+      bidder_script_url.GetPath(), kBidderScript, "application/javascript");
 
   // Navigate to publisher.
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
@@ -27726,7 +29102,7 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
   }
 
   network_responder_->RegisterNetworkResponse(
-      seller_script_url.path(),
+      seller_script_url.GetPath(),
       JsReplace(kSellerScriptTemplate, url::Origin::Create(seller_signals_url)),
       "application/javascript", std::move(extra_js_headers));
 
@@ -27735,8 +29111,7 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
     decisionLogicURL: $2,
     trustedScoringSignalsURL: $3,
     interestGroupBuyers: [$4],
-    trustedScoringSignalsCoordinator:
-      "https://publickeyservice.gcp.privacysandboxservices.com"
+    trustedScoringSignalsCoordinator: "https://coordinator.test"
   })",
                                          seller_origin, seller_script_url,
                                          seller_signals_url, bidder_origin);
@@ -27744,7 +29119,7 @@ void InterestGroupTrustedSignalsKVv2BrowserTest::
   if (expect_success) {
     EXPECT_EQ(ad_url, RunAuctionAndWaitForUrl(auction_config));
   } else {
-    EXPECT_EQ(nullptr, RunAuctionAndWait(auction_config));
+    EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
   }
 
   if (!attest_signals_origin) {
@@ -27775,6 +29150,8 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
   GURL seller_script_url = embedded_https_test_server().GetURL(
       kSeller, "/interest_group/decision_logic.js");
 
+  ConfigureSignalsServerKeys({url::Origin::Create(bidder_signals_url)});
+
   url::Origin bidder_origin = url::Origin::Create(bidder_script_url);
   url::Origin seller_origin = url::Origin::Create(seller_script_url);
 
@@ -27790,8 +29167,8 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
               .SetTrustedBiddingSignalsUrl(bidder_signals_url)
               .SetTrustedBiddingSignalsKeys({{"key1", "key2"}})
               .SetAds(/*ads=*/{{{ad_url, R"({"ad":"metadata","here":[1,2]})"}}})
-              .SetTrustedBiddingSignalsCoordinator(url::Origin::Create(GURL(
-                  "https://publickeyservice.gcp.privacysandboxservices.com")))
+              .SetTrustedBiddingSignalsCoordinator(
+                  url::Origin::Create(GURL("https://coordinator.test")))
               .SetExecutionMode(
                   blink::InterestGroup::ExecutionMode::kGroupedByOriginMode)
               .Build()));
@@ -27828,7 +29205,7 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
     })";
 
   network_responder_->RegisterNetworkResponse(
-      bidder_script_url.path(), kBidderScript, "application/javascript");
+      bidder_script_url.GetPath(), kBidderScript, "application/javascript");
 
   // Navigate to publisher.
   ASSERT_TRUE(
@@ -27865,6 +29242,8 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
   GURL seller_signals_url = embedded_https_test_server().GetURL(
       kSellerSignals, "/trusted_kvv2_scoring_signals");
 
+  ConfigureSignalsServerKeys({url::Origin::Create(seller_signals_url)});
+
   url::Origin bidder_origin = url::Origin::Create(bidder_script_url);
   url::Origin seller_origin = url::Origin::Create(seller_script_url);
 
@@ -27897,7 +29276,7 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
     })";
 
   network_responder_->RegisterNetworkResponse(
-      bidder_script_url.path(), kBidderScript, "application/javascript");
+      bidder_script_url.GetPath(), kBidderScript, "application/javascript");
 
   // Navigate to publisher.
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
@@ -27931,15 +29310,14 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
   )";
 
   network_responder_->RegisterNetworkResponse(
-      seller_script_url.path(), kSellerScript, "application/javascript");
+      seller_script_url.GetPath(), kSellerScript, "application/javascript");
 
   std::string auction_config = JsReplace(R"({
     seller: $1,
     decisionLogicURL: $2,
     trustedScoringSignalsURL: $3,
     interestGroupBuyers: [$4],
-    trustedScoringSignalsCoordinator:
-      "https://publickeyservice.gcp.privacysandboxservices.com"
+    trustedScoringSignalsCoordinator: "https://coordinator.test"
   })",
                                          seller_origin, seller_script_url,
                                          seller_signals_url, bidder_origin);
@@ -27953,7 +29331,6 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
       /*expect_success=*/true,
       /*add_access_control_allow_origin_header=*/true,
       /*signals_on_private_origin=*/false,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/true);
 }
 
@@ -27963,7 +29340,6 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
       /*expect_success=*/false,
       /*add_access_control_allow_origin_header=*/false,
       /*signals_on_private_origin=*/false,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/true);
 }
 
@@ -27973,29 +29349,16 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
       /*expect_success=*/false,
       /*add_access_control_allow_origin_header=*/true,
       /*signals_on_private_origin=*/false,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/false);
 }
 
 IN_PROC_BROWSER_TEST_P(
     InterestGroupTrustedSignalsKVv2BrowserTest,
-    TrustedKVv2BiddingSignalsCrossOriginPrivateNetworkSuccess) {
-  TestTrustedKVv2BiddingSignalsCrossOrigin(
-      /*expect_success=*/true,
-      /*add_access_control_allow_origin_header=*/true,
-      /*signals_on_private_origin=*/true,
-      /*add_private_network_header=*/true,
-      /*attest_signals_origin=*/true);
-}
-
-IN_PROC_BROWSER_TEST_P(
-    InterestGroupTrustedSignalsKVv2BrowserTest,
-    TrustedKVv2BiddingSignalsCrossOriginPrivateNetworkNoPrivateNetworkHeader) {
+    TrustedKVv2BiddingSignalsCrossOriginLocalNetworkLocalNetworkFailure) {
   TestTrustedKVv2BiddingSignalsCrossOrigin(
       /*expect_success=*/false,
       /*add_access_control_allow_origin_header=*/true,
       /*signals_on_private_origin=*/true,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/true);
 }
 
@@ -28006,7 +29369,6 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
       /*add_access_control_allow_origin_header=*/true,
       /*add_script_header=*/true,
       /*signals_on_private_origin=*/false,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/true);
 }
 
@@ -28017,7 +29379,6 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
       /*add_access_control_allow_origin_header=*/false,
       /*add_script_header=*/true,
       /*signals_on_private_origin=*/false,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/true);
 }
 
@@ -28028,7 +29389,6 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
       /*add_access_control_allow_origin_header=*/true,
       /*add_script_header=*/false,
       /*signals_on_private_origin=*/false,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/true);
 }
 
@@ -28039,31 +29399,17 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
       /*add_access_control_allow_origin_header=*/true,
       /*add_script_header=*/true,
       /*signals_on_private_origin=*/false,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/false);
 }
 
 IN_PROC_BROWSER_TEST_P(
     InterestGroupTrustedSignalsKVv2BrowserTest,
-    TrustedKVv2ScoringSignalsCrossOriginPrivateNetworkSuccess) {
-  TestTrustedKVv2ScoringSignalsCrossOrigin(
-      /*expect_success=*/true,
-      /*add_access_control_allow_origin_header=*/true,
-      /*add_script_header=*/true,
-      /*signals_on_private_origin=*/true,
-      /*add_private_network_header=*/true,
-      /*attest_signals_origin=*/true);
-}
-
-IN_PROC_BROWSER_TEST_P(
-    InterestGroupTrustedSignalsKVv2BrowserTest,
-    TrustedKVv2ScoringSignalsCrossOriginPrivateNetworkNoPrivateNetworkHeader) {
+    TrustedKVv2ScoringSignalsCrossOriginLocalNetworkLocalNetworkFailure) {
   TestTrustedKVv2ScoringSignalsCrossOrigin(
       /*expect_success=*/false,
       /*add_access_control_allow_origin_header=*/true,
       /*add_script_header=*/true,
       /*signals_on_private_origin=*/true,
-      /*add_private_network_header=*/false,
       /*attest_signals_origin=*/true);
 }
 
@@ -28088,6 +29434,8 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
       "/interest_group/decision_logic_trusted_kvv2_scoring_signals.js");
   GURL seller_signals_url = embedded_https_test_server().GetURL(
       kSellerSignals, "/trusted_kvv2_scoring_signals");
+
+  ConfigureSignalsServerKeys({url::Origin::Create(seller_signals_url)});
 
   url::Origin bidder_origin = url::Origin::Create(bidder_script_url);
   url::Origin seller_origin = url::Origin::Create(seller_script_url);
@@ -28125,7 +29473,7 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
     })";
 
   network_responder_->RegisterNetworkResponse(
-      bidder_script_url.path(), kBidderScript, "application/javascript");
+      bidder_script_url.GetPath(), kBidderScript, "application/javascript");
 
   // Navigate to publisher.
   ASSERT_TRUE(NavigateToURL(shell(), test_url));
@@ -28162,7 +29510,7 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
   )";
 
   network_responder_->RegisterNetworkResponse(
-      seller_script_url.path(), kSellerScript, "application/javascript");
+      seller_script_url.GetPath(), kSellerScript, "application/javascript");
 
   std::string auction_config = JsReplace(R"({
     seller: $1,
@@ -28170,13 +29518,625 @@ IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2BrowserTest,
     trustedScoringSignalsURL: $3,
     interestGroupBuyers: [$4],
     sendCreativeScanningMetadata: true,
-    trustedScoringSignalsCoordinator:
-      "https://publickeyservice.gcp.privacysandboxservices.com"
+    trustedScoringSignalsCoordinator: "https://coordinator.test"
   })",
                                          seller_origin, seller_script_url,
                                          seller_signals_url, bidder_origin);
 
   EXPECT_EQ(ad_url, RunAuctionAndWaitForUrl(auction_config));
+}
+
+class InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest
+    : public InterestGroupTrustedSignalsKVv2BrowserTest {
+ public:
+  void SetUpOnMainThread() override {
+    embedded_https_test_server().RegisterRequestHandler(
+        base::BindRepeating(&HandleTrustedKVv2Signals));
+
+    InterestGroupLocalNetworkBrowserTest::SetUpOnMainThread();
+  }
+
+  void TestPerBuyerTKVSignals(const std::string& expected_bidding_key,
+                              const std::string& buyer_tkv_signals) {
+    const char kPublisher[] = "a.test";
+    const char kBidder[] = "b.test";
+    const char kSeller[] = "c.test";
+
+    GURL test_url = embedded_https_test_server().GetURL(
+        kPublisher, "/page_with_iframe.html");
+    GURL ad_url =
+        embedded_https_test_server().GetURL(kBidder, "/echo?render_cars");
+    GURL bidder_url = embedded_https_test_server().GetURL(kBidder, "/echo");
+    GURL bidder_script_url = embedded_https_test_server().GetURL(
+        kBidder,
+        "/interest_group/bidding_logic_trusted_kvv2_bidding_signals.js");
+    GURL bidder_signals_url = embedded_https_test_server().GetURL(
+        kBidder, "/trusted_kvv2_bidding_signals");
+    GURL seller_script_url = embedded_https_test_server().GetURL(
+        kSeller, "/interest_group/decision_logic.js");
+
+    ConfigureSignalsServerKeys({url::Origin::Create(bidder_signals_url)});
+
+    url::Origin bidder_origin = url::Origin::Create(bidder_script_url);
+    url::Origin seller_origin = url::Origin::Create(seller_script_url);
+
+    // Navigate to bidder site, and add an interest group.
+    ASSERT_TRUE(NavigateToURL(shell(), bidder_url));
+    EXPECT_EQ(
+        kSuccess,
+        JoinInterestGroupAndVerify(
+            blink::TestInterestGroupBuilder(
+                /*owner=*/bidder_origin,
+                /*name=*/"group")
+                .SetBiddingUrl(bidder_script_url)
+                .SetTrustedBiddingSignalsUrl(bidder_signals_url)
+                .SetTrustedBiddingSignalsKeys({{"bidderTKVSignals"}})
+                .SetAds(
+                    /*ads=*/{{{ad_url, /*metadata=*/std::nullopt}}})
+                .SetTrustedBiddingSignalsCoordinator(
+                    url::Origin::Create(GURL("https://coordinator.test")))
+                .SetExecutionMode(
+                    blink::InterestGroup::ExecutionMode::kGroupedByOriginMode)
+                .Build()));
+
+    // Register a bidder script that only bids if `trustedBiddingSignals` is
+    // successfully fetched.
+    const char kBidderScript[] = R"(
+    function generateBid(
+        interestGroup, auctionSignals, perBuyerSignals, trustedBiddingSignals,
+        browserSignals, directFromSellerSignals,
+        crossOriginTrustedBiddingSignals) {
+      if ('crossOriginDataVersion' in browserSignals) {
+        throw 'Unexpected crossOriginDataVersion in browserSignals.';
+      }
+
+      if (crossOriginTrustedBiddingSignals !== null) {
+        throw 'Unexpected crossOriginTrustedBiddingSignals found.';
+      }
+
+      if (trustedBiddingSignals.bidderTKVSignals !== %s) {
+        throw 'Unexpected trustedBiddingSignals: ' +
+          JSON.stringify(trustedBiddingSignals);
+      }
+
+      return {
+        bid: 1,
+        render: interestGroup.ads[0].renderURL,
+      };
+    })";
+
+    network_responder_->RegisterNetworkResponse(
+        bidder_script_url.GetPath(),
+        base::StringPrintf(kBidderScript, expected_bidding_key.c_str()),
+        "application/javascript");
+
+    // Navigate to publisher.
+    ASSERT_TRUE(
+        NavigateToURL(shell(), embedded_https_test_server().GetURL(
+                                   kPublisher, "/page_with_iframe.html")));
+
+    const char kAuctionConfig[] =
+        R"({
+              seller: "%s",
+              decisionLogicURL: "%s",
+              interestGroupBuyers: ["%s"],
+              perBuyerTKVSignals: {"%s": %s},
+            })";
+
+    std::string auction_config = base::StringPrintf(
+        kAuctionConfig, seller_origin.Serialize().c_str(),
+        seller_script_url.spec().c_str(), bidder_origin.Serialize().c_str(),
+        bidder_origin.Serialize().c_str(), buyer_tkv_signals.c_str());
+
+    EXPECT_EQ(ad_url, RunAuctionAndWaitForUrl(auction_config));
+  }
+
+  void TestSellerTKVSignals(const std::string& expected_render_url_value,
+                            const std::string& seller_tkv_signals) {
+    const char kPublisher[] = "a.test";
+    const char kBidder[] = "b.test";
+    const char kSeller[] = "c.test";
+
+    GURL test_url = embedded_https_test_server().GetURL(
+        kPublisher, "/page_with_iframe.html");
+    GURL ad_url = GURL("https://bar.test/");
+    GURL bidder_url = embedded_https_test_server().GetURL(kBidder, "/echo");
+    GURL bidder_script_url = embedded_https_test_server().GetURL(
+        kBidder, "/interest_group/bidding_logic.js");
+    GURL seller_script_url = embedded_https_test_server().GetURL(
+        kSeller,
+        "/interest_group/decision_logic_trusted_kvv2_scoring_signals.js");
+    GURL seller_signals_url = embedded_https_test_server().GetURL(
+        kSeller, "/trusted_kvv2_scoring_signals");
+
+    ConfigureSignalsServerKeys({url::Origin::Create(seller_signals_url)});
+
+    url::Origin bidder_origin = url::Origin::Create(bidder_script_url);
+    url::Origin seller_origin = url::Origin::Create(seller_script_url);
+
+    // Navigate to bidder site, and add an interest group.
+    ASSERT_TRUE(NavigateToURL(shell(), bidder_url));
+    EXPECT_EQ(kSuccess, JoinInterestGroupAndVerify(
+                            blink::TestInterestGroupBuilder(
+                                /*owner=*/bidder_origin,
+                                /*name=*/"group")
+                                .SetBiddingUrl(bidder_script_url)
+                                .SetAds({{{ad_url, /*metadata=*/std::nullopt}}})
+                                .Build()));
+
+    // Navigate to publisher.
+    ASSERT_TRUE(NavigateToURL(shell(), test_url));
+
+    // Register a seller script that only scores if `trustedScoringSignals` is
+    // successfully fetched.
+    const char kSellerScript[] = R"(
+        function scoreAd(
+            adMetadata, bid, auctionConfig, trustedScoringSignals, browserSignals,
+            directFromSellerSignals, crossOriginTrustedScoringSignals) {
+          if ('crossOriginDataVersion' in browserSignals) {
+            throw 'Unexpected crossOriginDataVersion in browserSignals.';
+          }
+
+          if (crossOriginTrustedScoringSignals !== null) {
+            throw 'Unexpected crossOriginTrustedScoringSignals found.';
+          }
+
+          if (trustedScoringSignals.renderURL[browserSignals.renderURL] !== %s) {
+            throw 'Unexpected trustedScoringSignals: ' + JSON.stringify(trustedScoringSignals);
+          }
+
+          return bid;
+        })";
+
+    network_responder_->RegisterNetworkResponse(
+        seller_script_url.GetPath(),
+        base::StringPrintf(kSellerScript, expected_render_url_value.c_str()),
+        "application/javascript");
+
+    const char kAuctionConfig[] =
+        R"({
+            seller: "%s",
+            decisionLogicURL: "%s",
+            trustedScoringSignalsURL: "%s",
+            interestGroupBuyers: ["%s"],
+            trustedScoringSignalsCoordinator: "https://coordinator.test",
+            sellerTKVSignals: %s
+          })";
+
+    std::string auction_config = base::StringPrintf(
+        kAuctionConfig, seller_origin.Serialize().c_str(),
+        seller_script_url.spec().c_str(), seller_signals_url.spec().c_str(),
+        bidder_origin.Serialize().c_str(), seller_tkv_signals.c_str());
+
+    EXPECT_EQ(ad_url, RunAuctionAndWaitForUrl(auction_config));
+  }
+
+ protected:
+  static std::unique_ptr<net::test_server::HttpResponse>
+  HandleTrustedKVv2Signals(const net::test_server::HttpRequest& request) {
+    if (!base::StartsWith(request.relative_url,
+                          "/trusted_kvv2_bidding_signals") &&
+        !base::StartsWith(request.relative_url,
+                          "/trusted_kvv2_scoring_signals")) {
+      return nullptr;
+    }
+
+    // Only posts should be sent to the KVv2 serer - no GETs or OPTIONs.
+    EXPECT_EQ(request.method, net::test_server::METHOD_POST);
+
+    constexpr char kBiddingBase[] =
+        R"([
+          {
+            "id": 0,
+            "keyGroupOutputs": [
+              {
+                "tags": [
+                  "keys"
+                ],
+                "keyValues": {
+                  "bidderTKVSignals": {
+                    "value": "%s"
+                  }
+                }
+              }
+            ]
+          }
+        ])";
+
+    constexpr char kScoringBase[] =
+        R"([
+          {
+            "id": 0,
+            "keyGroupOutputs": [
+              {
+                "tags": [
+                  "renderURLs"
+                ],
+                "keyValues": {
+                  "https://bar.test/": {
+                    "value": "%s"
+                  }
+                }
+              }
+            ]
+          }
+        ])";
+
+    // Decrypt the request.
+    auto response_key_config = quiche::ObliviousHttpHeaderKeyConfig::Create(
+        kTestPrivacySandboxCoordinatorId, EVP_HPKE_DHKEM_X25519_HKDF_SHA256,
+        EVP_HPKE_HKDF_SHA256, EVP_HPKE_AES_256_GCM);
+    CHECK(response_key_config.ok()) << response_key_config.status();
+
+    auto ohttp_gateway = quiche::ObliviousHttpGateway::Create(
+                             GetTestPrivacySandboxCoordinatorPrivateKey(),
+                             response_key_config.value())
+                             .value();
+
+    auto received_request = ohttp_gateway.DecryptObliviousHttpRequest(
+        request.content, "message/ad-auction-trusted-signals-request");
+    CHECK(received_request.ok()) << received_request.status();
+
+    // Get the request body as a CBOR value.
+    base::span<const uint8_t> body_span =
+        base::as_byte_span(received_request->GetPlaintextData());
+    base::SpanReader reader(body_span);
+    // Skip the first 1 byte since the request is always uncompressed.
+    reader.Skip(1u);
+    uint32_t length;
+    reader.ReadU32BigEndian(length);
+    std::optional<base::span<const uint8_t>> cbor_bytes = reader.Read(length);
+    CHECK(cbor_bytes);
+    std::optional<cbor::Value> request_body =
+        cbor::Reader::Read(base::span(cbor_bytes.value()));
+    CHECK(request_body);
+
+    // Extract the `contextualData` from the request body.
+    std::string contextual_data = kNoContextualDataValue;
+    const cbor::Value::MapValue& request_map = request_body->GetMap();
+
+    auto per_partition_metadata_it =
+        request_map.find(cbor::Value("perPartitionMetadata"));
+    if (per_partition_metadata_it != request_map.end()) {
+      const cbor::Value::ArrayValue& contextual_data_array =
+          per_partition_metadata_it->second.GetMap()
+              .at(cbor::Value("contextualData"))
+              .GetArray();
+
+      // With current browser test framework setup, there should only be one
+      // contextual data entry.
+      CHECK(contextual_data_array.size() == 1u);
+      contextual_data = contextual_data_array[0]
+                            .GetMap()
+                            .at(cbor::Value("value"))
+                            .GetString();
+    }
+
+    // Construct the response body.
+    std::string escaped_contextual_data;
+    CHECK(base::EscapeJSONString(contextual_data,
+                                 /*put_in_quotes=*/false,
+                                 &escaped_contextual_data));
+    std::string content;
+
+    if (base::StartsWith(request.relative_url,
+                         "/trusted_kvv2_bidding_signals")) {
+      content =
+          base::StringPrintf(kBiddingBase, escaped_contextual_data.c_str());
+    } else {
+      content =
+          base::StringPrintf(kScoringBase, escaped_contextual_data.c_str());
+    }
+
+    cbor::Value::MapValue compression_group;
+    compression_group.try_emplace(cbor::Value("compressionGroupId"),
+                                  cbor::Value(0));
+    compression_group.try_emplace(
+        cbor::Value("content"),
+        cbor::Value(auction_worklet::test::ToCborVector(content)));
+
+    cbor::Value::ArrayValue compression_groups;
+    compression_groups.emplace_back(std::move(compression_group));
+
+    cbor::Value::MapValue body_map;
+    body_map.try_emplace(cbor::Value("compressionGroups"),
+                         cbor::Value(std::move(compression_groups)));
+
+    cbor::Value body_value(std::move(body_map));
+    std::optional<std::vector<uint8_t>> maybe_body_bytes =
+        cbor::Writer::Write(body_value);
+
+    std::string response_body = auction_worklet::test::CreateKVv2ResponseBody(
+        base::as_string_view(maybe_body_bytes.value()));
+    auto response_context =
+        std::move(received_request).value().ReleaseContext();
+
+    // Encrypt the response body.
+    auto maybe_response = ohttp_gateway.CreateObliviousHttpResponse(
+        std::move(response_body), response_context,
+        "message/ad-auction-trusted-signals-response");
+    EXPECT_TRUE(maybe_response.ok()) << maybe_response.status();
+
+    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+    response->set_content_type("message/ad-auction-trusted-signals-response");
+    response->set_content(maybe_response->EncapsulateAndSerialize());
+    response->AddCustomHeader("Ad-Auction-Allowed", "true");
+
+    return response;
+  }
+
+  const url::Origin kCoordinatorOrigin =
+      url::Origin::Create(GURL("https://coordinator.test"));
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+    testing::Values(true));
+
+// Test that providing an invalid `buyer_tkv_signals` value for a buyer results
+// in the auction still running, but providing no contextual data.
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       BuyerTkvSignalsRunAdAuctionBadPerBuyerData) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/kNoContextualDataValue,
+                         /*buyer_tkv_signals=*/"function(){}");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       PerBuyerTKVSignalsIsUndefined) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/kNoContextualDataValue,
+                         /*buyer_tkv_signals=*/"undefined");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       PerBuyerTKVSignalsIsInteger) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/"100",
+                         /*buyer_tkv_signals=*/"100");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       PerBuyerTKVSignalsIsString) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/"\"contextual data\"",
+                         /*buyer_tkv_signals=*/"\"contextual data\"");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       PerBuyerTKVSignalsIsArray) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/"\"[1, 2, 3]\"",
+                         /*buyer_tkv_signals=*/"\"[1, 2, 3]\"");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       PerBuyerTKVSignalsIsNull) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/"null",
+                         /*buyer_tkv_signals=*/"null");
+}
+
+// Passing in a rejected promise as a `perBuyerTKVSignals` should result in no
+// signals being sent, but the auction still being run to completion.
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       PerBuyerTKVSignalsAlreadyRejectedPromise) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/kNoContextualDataValue,
+                         /*buyer_tkv_signals=*/
+                         R"(new Promise((resolve, reject) => { reject(); }))");
+}
+
+// Rejecting a promise passed in as a `perBuyerTKVSignals` should result in no
+// signals being sent, but the auction still being run to completion.
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       BuyerTkvSignalsRunAdAuctionAndThenRejectPromise) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/kNoContextualDataValue,
+                         /*buyer_tkv_signals=*/
+                         R"(new Promise((resolve, reject) => {
+                             setTimeout(() => { reject(); }, 100);
+                         }))");
+}
+
+// Test that providing an invalid `buyer_tkv_signals` value for a buyer via a
+// promise that's resolved while an auction is ongoing results in the auction
+// still running, but providing no contextual data.
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       BuyerTkvSignalsRunAdAuctionWithPromiseWithBadData) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/kNoContextualDataValue,
+                         /*buyer_tkv_signals=*/
+                         R"(new Promise((resolve, reject) => {
+                             setTimeout(() => { resolve(function(){}); },
+                                        100);
+                         }))");
+}
+
+// Test the case of providing a valid `buyer_tkv_signals` value after the
+// auction starts.
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       BuyerTkvSignalsRunAdAuctionWithPromise) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/"\"contextual data\"",
+                         /*buyer_tkv_signals=*/
+                         R"(new Promise((resolve, reject) => {
+                             setTimeout(
+                                 () => { resolve("contextual data"); },
+                                 100);
+                         }))");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       SellerTKVSignalsIsInteger) {
+  TestSellerTKVSignals(/*expected_render_url_value=*/"100",
+                       /*seller_tkv_signals=*/"100");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       SellerTKVSignalsIsString) {
+  TestSellerTKVSignals(/*expected_render_url_value=*/"\"contextual data\"",
+                       /*seller_tkv_signals=*/"\"contextual data\"");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       SellerTKVSignalsIsArray) {
+  TestSellerTKVSignals(/*expected_render_url_value=*/"\"[1, 2, 3]\"",
+                       /*seller_tkv_signals=*/"\"[1, 2, 3]\"");
+}
+
+// For "null" test case, `sellerTKVSignals` behaves differently than
+// `perBuyerTKVSignals` in that it uses IDL to convert from renderer side config
+// to mojom promise value. It seems there is a special handling for "null" in
+// the IDL code, which will result an empty promise value in the end.
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       SellerTKVSignalsIsNull) {
+  TestSellerTKVSignals(/*expected_render_url_value=*/kNoContextualDataValue,
+                       /*seller_tkv_signals=*/"null");
+}
+
+// Same as "null" test case, "undefined" also results an empty promise value.
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       SellerTKVSignalsIsUndefined) {
+  TestSellerTKVSignals(/*expected_render_url_value=*/kNoContextualDataValue,
+                       /*seller_tkv_signals=*/"undefined");
+}
+
+IN_PROC_BROWSER_TEST_P(InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest,
+                       SellerTKVSignalsRunAdAuctionWithPromise) {
+  TestSellerTKVSignals(/*expected_render_url_value=*/"\"contextual data\"",
+                       /*seller_tkv_signals=*/
+                       R"(new Promise((resolve, reject) => {
+                            setTimeout(
+                                () => { resolve("contextual data"); },
+                                100);
+                       }))");
+}
+
+class DisableKVv2ContextualDataBrowserTest
+    : public InterestGroupTrustedSignalsKVv2ContextualDataBrowserTest {
+ public:
+  DisableKVv2ContextualDataBrowserTest() {
+    feature_list_.InitAndDisableFeature(
+        blink::features::kFledgeTrustedSignalsKVv2ContextualData);
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         DisableKVv2ContextualDataBrowserTest,
+                         testing::Values(true));
+
+IN_PROC_BROWSER_TEST_P(DisableKVv2ContextualDataBrowserTest,
+                       PerBuyerTKVSignalsWithDisabledFeature) {
+  TestPerBuyerTKVSignals(/*expected_bidding_key=*/kNoContextualDataValue,
+                         /*buyer_tkv_signals=*/"\"contextual data\"");
+}
+
+IN_PROC_BROWSER_TEST_P(DisableKVv2ContextualDataBrowserTest,
+                       SellerTKVSignalsWithDisabledFeature) {
+  TestSellerTKVSignals(/*expected_render_url_value=*/kNoContextualDataValue,
+                       /*seller_tkv_signals=*/"\"contextual data\"");
+}
+
+class DisableLocalAuctionInterestGroupBrowserTest
+    : public InterestGroupBrowserTest {
+ public:
+  DisableLocalAuctionInterestGroupBrowserTest() {
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/
+        {blink::features::kFledgeDisableLocalAdsAuctions},
+        /*disabled_features=*/
+        {});
+  }
+
+  ~DisableLocalAuctionInterestGroupBrowserTest() override {
+    content_browser_client_.reset();
+  }
+
+  void SetUpTestWithOneInterestGroup() {
+    test_url_ =
+        embedded_https_test_server().GetURL("a.test", "/page_with_iframe.html");
+    ASSERT_TRUE(NavigateToURL(shell(), test_url_));
+    test_origin_ = url::Origin::Create(test_url_);
+
+    ad_url_ = embedded_https_test_server().GetURL(
+        "c.test", "/set-header?Supports-Loading-Mode: fenced-frame");
+    EXPECT_EQ(
+        kSuccess,
+        JoinInterestGroupAndVerify(
+            blink::TestInterestGroupBuilder(
+                /*owner=*/test_origin_,
+                /*name=*/"cars")
+                .SetBiddingUrl(embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/bidding_logic.js"))
+                .SetTrustedBiddingSignalsUrl(
+                    embedded_https_test_server().GetURL(
+                        "a.test",
+                        "/interest_group/trusted_bidding_signals.json"))
+                .SetTrustedBiddingSignalsKeys({{"key1"}})
+                .SetAds({{{ad_url_, R"({"ad":"metadata","here":[1,2]})"}}})
+                .SetAllSellersCapabilities(
+                    {blink::SellerCapabilities::kInterestGroupCounts,
+                     blink::SellerCapabilities::kLatencyStats})
+                .Build()));
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+  GURL test_url_;
+  url::Origin test_origin_;
+  GURL ad_url_;
+};
+
+IN_PROC_BROWSER_TEST_F(DisableLocalAuctionInterestGroupBrowserTest,
+                       DisableLocalAuctions) {
+  SetUpTestWithOneInterestGroup();
+  // If local auctions are disable via kFledgeDisableLocalAdsAuctions and
+  // there's no "serverResponse" key in the auctionConfig, runAdAuction will
+  // not throw an error. It will return nullptr, which matches what happens
+  // when there is no auction winner.
+  EXPECT_EQ(base::Value(),
+            RunAuctionAndWait(JsReplace(
+                R"({
+    seller: $1,
+    decisionLogicURL: $2,
+    interestGroupBuyers: [$1],
+    auctionReportBuyerKeys: [1n],
+    auctionReportBuyers: {
+      bidCount: { bucket: 100n, scale: 10 },
+    }})",
+                test_origin_,
+                embedded_https_test_server().GetURL(
+                    "a.test", "/interest_group/decision_logic.js"))));
+}
+
+IN_PROC_BROWSER_TEST_F(DisableLocalAuctionInterestGroupBrowserTest,
+                       DisableLocalComponentAuctions) {
+  SetUpTestWithOneInterestGroup();
+
+  // Even if the top-level auction has a server response, verify that the
+  // component auctions are also not locally hosted.
+  std::string auction_config = JsReplace(
+      R"({
+        seller: $1,
+        decisionLogicURL: $2,
+        serverResponse: "serverResponse",
+        auctionSignals: "bidderAllowsComponentAuction,"+
+                        "sellerAllowsComponentAuction",
+        componentAuctions:
+            [{
+              seller: $1,
+              decisionLogicURL: $2,
+              interestGroupBuyers: [$1],
+              auctionSignals: "bidderAllowsComponentAuction,"+
+                              "sellerAllowsComponentAuction"
+            },
+            {
+              seller: $1,
+              decisionLogicURL: $2,
+              interestGroupBuyers: [$1],
+              auctionSignals: "bidderAllowsComponentAuction,"+
+                              "sellerAllowsComponentAuction"
+            }]
+      })",
+      test_origin_,
+      embedded_https_test_server().GetURL(test_origin_.host(),
+                                          "/interest_group/decision_logic.js"));
+  EXPECT_EQ(base::Value(), RunAuctionAndWait(auction_config));
 }
 
 }  // namespace

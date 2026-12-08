@@ -62,6 +62,7 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
   void DetachLayoutTree(bool performing_reattach) override;
 
   HTMLFormElement* formOwner() const final;
+  HTMLElement* formForBinding() const final;
 
   bool IsDisabledFormControl() const override;
 
@@ -111,7 +112,7 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
     return PopoverTriggerSupport::kNone;
   }
 
-  Element* interestTargetElement() override;
+  bool IsValidInterestInvoker(Element& target) const override;
 
   void DefaultEventHandler(Event&) override;
 
@@ -130,6 +131,8 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
     return autofill_state_ == WebAutofillState::kPreviewed;
   }
   void SetAutofillState(WebAutofillState = WebAutofillState::kAutofilled);
+
+  bool MatchesToolSubmitActivePseudoClass() const;
 
   bool IsAutocompleteEmailUrlOrPassword() const;
 
@@ -151,6 +154,8 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
   int32_t GetAxId() const;
 
   bool MatchesValidityPseudoClasses() const override;
+
+  String GetWebMCPParameterName() const;
 
  protected:
   HTMLFormControlElement(const QualifiedName& tag_name, Document&);
@@ -181,6 +186,9 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
 
   void HandlePopoverTriggering(HTMLElement* popover,
                                PopoverTriggerAction action);
+  // Checks if the element exists, is a valid Popover element, and supports
+  // popover triggering.
+  bool IsValidPopoverTrigger();
 
   enum WebAutofillState autofill_state_;
 

@@ -14,18 +14,17 @@
 #include "base/no_destructor.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "components/policy/core/common/policy_pref_names.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
 #include "components/signin/public/identity_manager/tribool.h"
+#include "components/supervised_user/core/browser/family_link_settings_service.h"
 #include "components/supervised_user/core/browser/family_link_user_capabilities.h"
 #include "components/supervised_user/core/browser/list_family_members_service.h"
 #include "components/supervised_user/core/browser/proto/families_common.pb.h"
 #include "components/supervised_user/core/browser/proto_fetcher.h"
 #include "components/supervised_user/core/browser/supervised_user_preferences.h"
-#include "components/supervised_user/core/browser/supervised_user_settings_service.h"
 #include "components/supervised_user/core/common/features.h"
 #include "components/supervised_user/core/common/pref_names.h"
 #include "components/supervised_user/core/common/supervised_user_constants.h"
@@ -169,10 +168,9 @@ void ChildAccountService::OnPrimaryAccountChanged(
 }
 
 void ChildAccountService::UpdateForceGoogleSafeSearch() {
-  if (!base::FeatureList::IsEnabled(
-          supervised_user::kForceSafeSearchForUnauthenticatedSupervisedUsers)) {
-    return;
-  }
+// On platforms without web sign-out (where the primary account is always
+// authenticated), there's no need to force SafeSearch.
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
   bool is_subject_to_parental_controls =
       IsPrimaryAccountSubjectToParentalControls(identity_manager_) ==
       signin::Tribool::kTrue;
@@ -185,8 +183,9 @@ void ChildAccountService::UpdateForceGoogleSafeSearch() {
   bool should_force_google_safe_search =
       (is_subject_to_parental_controls &&
        GetGoogleAuthState() != AuthState::AUTHENTICATED);
-  user_prefs_->SetBoolean(policy::policy_prefs::kForceGoogleSafeSearch,
-                          should_force_google_safe_search);
+  SetGoogleSafeSearch(*user_prefs_, static_cast<GoogleSafeSearchStateStatus>(
+                                        should_force_google_safe_search));
+#endif
 }
 
 void ChildAccountService::OnExtendedAccountInfoUpdated(
@@ -202,7 +201,7 @@ void ChildAccountService::OnExtendedAccountInfoUpdated(
     return;
   }
 
-  SetSupervisionStatusAndNotifyObservers(info.is_child_account ==
+  SetSupervisionStatusAndNotifyObservers(info.IsChildAccount() ==
                                          signin::Tribool::kTrue);
   OnAuthStateUpdated();
 }

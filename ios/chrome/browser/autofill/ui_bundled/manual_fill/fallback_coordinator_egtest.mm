@@ -35,27 +35,18 @@ id<GREYMatcher> KeyboardAccessoryExpandButton() {
 }
 
 // Returns a matcher for a button in the ProfileTableView. Currently it returns
-// the company one.
+// the City one.
 id<GREYMatcher> ProfileTableViewButtonMatcher() {
-  // The company name for autofill::test::GetFullProfile() is "Underworld".
-  return grey_buttonTitle(@"Underworld");
+  // The city name for autofill::test::GetFullProfile() is "Elysium".
+  return grey_buttonTitle(@"Elysium");
 }
 
 // Opens the address manual fill view and verifies that the address view
 // controller is visible afterwards.
 void OpenAddressManualFillView() {
-  id<GREYMatcher> button_to_tap;
-  if ([AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    button_to_tap = KeyboardAccessoryExpandButton();
-  } else {
-    [[EarlGrey
-        selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
-        performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-    button_to_tap = manual_fill::ProfilesIconMatcher();
-  }
-
   // Tap the button that'll open the address manual fill view.
-  [[EarlGrey selectElementWithMatcher:button_to_tap] performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
+      performAction:grey_tap()];
 
   // Verify the address table view controller is visible.
   [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesTableViewMatcher()]
@@ -165,11 +156,9 @@ void OpenAddressManualFillView() {
   [ChromeEarlGrey waitForNotSufficientlyVisibleElementWithMatcher:
                       manual_fill::ProfilesTableViewMatcher()];
 
-  // Verify icons are not present now that the selected field is a picker.
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  // Verify icon is not present now that the selected field is a picker.
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_notVisible()];
-  [[EarlGrey selectElementWithMatcher:manual_fill::KeyboardIconMatcher()]
-      assertWithMatcher:grey_not(grey_sufficientlyVisible())];
 }
 
 // Tests that the input accessory view continues working after a picker is
@@ -225,18 +214,14 @@ void OpenAddressManualFillView() {
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
       performAction:chrome_test_util::TapWebElementWithId(kFormElementCity)];
 
-  // Verify the profiles icon is visible, and therefore also the input accessory
-  // bar.
-  [[EarlGrey selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
-      performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-  // Verify the status of the icons.
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  // Verify the manual fill icon is visible, and therefore also the input
+  // accessory bar.
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  // Verify the status of the icon.
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_userInteractionEnabled()];
-  [[EarlGrey selectElementWithMatcher:manual_fill::KeyboardIconMatcher()]
-      assertWithMatcher:grey_not(grey_sufficientlyVisible())];
 }
 
 // Tests that the manual fallback view is present in incognito.
@@ -257,34 +242,33 @@ void OpenAddressManualFillView() {
       performAction:chrome_test_util::TapWebElementWithId(kFormElementCity)];
 
   // Verify that the manual fill button is visible.
-  if ([AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
-        assertWithMatcher:grey_sufficientlyVisible()];
-  } else {
-    [[EarlGrey
-        selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
-        performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-    [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
-        assertWithMatcher:grey_sufficientlyVisible()];
-  }
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
+      assertWithMatcher:grey_sufficientlyVisible()];
 }
 
 // Tests the mediator stops observing objects when the incognito BVC is
 // destroyed. Waiting for dealloc was causing a race condition with the
 // autorelease pool, and some times a DCHECK will be hit.
-// TODO(crbug.com/40776865) Flaky test.
-- (void)DISABLED_testOpeningIncognitoTabsDoNotLeak {
-  const GURL URL = self.testServer->GetURL(kFormHTMLFile);
-  std::string webViewText("Profile form");
+// TODO(crbug.com/40776865): Test fails on Simulator.
+#if TARGET_OS_SIMULATOR
+#define MAYBE_testOpeningIncognitoTabsDoNotLeak DISABLED_testOpeningIncognitoTabsDoNotLeak
+#else
+#define MAYBE_testOpeningIncognitoTabsDoNotLeak testOpeningIncognitoTabsDoNotLeak
+#endif  // TARGET_OS_SIMULATOR
+- (void)MAYBE_testOpeningIncognitoTabsDoNotLeak {
   [AutofillAppInterface saveExampleProfile];
 
+  const GURL URL = self.testServer->GetURL(kFormHTMLFile);
+  std::string webViewText("Profile form");
+
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormElementCity)];
+      performAction:chrome_test_util::TapWebElementUnverified([ElementSelector
+                        selectorWithElementID:kFormElementCity])];
 
   // Verify the profiles icon is visible.
   [[EarlGrey selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
       performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
   // Open a tab in incognito.
@@ -293,12 +277,13 @@ void OpenAddressManualFillView() {
   [ChromeEarlGrey waitForWebStateContainingText:webViewText];
 
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormElementCity)];
+      performAction:chrome_test_util::TapWebElementUnverified([ElementSelector
+                        selectorWithElementID:kFormElementCity])];
 
   // Verify the profiles icon is visible.
   [[EarlGrey selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
       performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
   [ChromeEarlGrey closeCurrentTab];
@@ -309,12 +294,13 @@ void OpenAddressManualFillView() {
   // Bring up the keyboard by tapping the city, which is the element before the
   // picker.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormElementCity)];
+      performAction:chrome_test_util::TapWebElementUnverified([ElementSelector
+                        selectorWithElementID:kFormElementCity])];
 
   // Verify the profiles icon is visible.
   [[EarlGrey selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
       performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
   // Open a tab in incognito.
@@ -325,7 +311,8 @@ void OpenAddressManualFillView() {
   // Bring up the keyboard by tapping the city, which is the element before the
   // picker.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormElementCity)];
+      performAction:chrome_test_util::TapWebElementUnverified([ElementSelector
+                        selectorWithElementID:kFormElementCity])];
 
   // Open a  regular tab.
   [ChromeEarlGrey openNewTab];
@@ -335,12 +322,13 @@ void OpenAddressManualFillView() {
   // Bring up the keyboard by tapping the city, which is the element before the
   // picker.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormElementCity)];
+      performAction:chrome_test_util::TapWebElementUnverified([ElementSelector
+                        selectorWithElementID:kFormElementCity])];
 
   // This will fail if there is more than one profiles icon in the hierarchy.
   [[EarlGrey selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
       performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
@@ -358,7 +346,7 @@ void OpenAddressManualFillView() {
   // Verify the profiles icon is visible.
   [[EarlGrey selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
       performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
   // Open a tab in incognito.
@@ -385,7 +373,7 @@ void OpenAddressManualFillView() {
   // This will fail if there is more than one profiles icon in the hierarchy.
   [[EarlGrey selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
       performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-  [[EarlGrey selectElementWithMatcher:manual_fill::ProfilesIconMatcher()]
+  [[EarlGrey selectElementWithMatcher:KeyboardAccessoryExpandButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 

@@ -7,6 +7,7 @@
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "ui/views/window/dialog_client_view.h"
@@ -23,15 +24,31 @@ class EditAddressProfileDialogControllerImplTest
     : public InteractiveBrowserTest {
  protected:
   EditAddressProfileDialogControllerImplTest() {
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/
+        {features::kAutofillSupportLastNamePrefix,
+         features::kAutofillSupportSplitZipCode},
+        /*disabled_features=*/{});
     local_profile_ = std::make_unique<AutofillProfile>(
         AutofillProfile::RecordType::kLocalOrSyncable,
         AddressCountryCode("US"));
     local_profile_->SetRawInfoWithVerificationStatus(
         NAME_FULL, u"Mona J. Liza", VerificationStatus::kUserVerified);
-    test::SetProfileInfo(local_profile_.get(), "", "", "", "email@example.com",
-                         "Company Inc.", "33 Narrow Street", "Apt 42",
-                         "Playa Vista", "LA", "12345", "US", "13105551234",
-                         /*finalize=*/true, VerificationStatus::kUserVerified);
+    test::SetProfileInfo(
+        local_profile_.get(),
+        test::SetProfileInfoOptionsBuilder()
+            .with_email("email@example.com")
+            .with_company("Company Inc.")
+            .with_address1("33 Narrow Street")
+            .with_address2("Apt 42")
+            .with_city("Playa Vista")
+            .with_state("LA")
+            .with_zipcode("12345")
+            .with_country("US")
+            .with_phone("13105551234")
+            .with_status(VerificationStatus::kUserVerified)
+            .Build(),
+        /*finalize=*/true);
     local_profile_->set_language_code("en");
   }
 
@@ -89,6 +106,7 @@ class EditAddressProfileDialogControllerImplTest
   }
 
  private:
+  base::test::ScopedFeatureList feature_list_;
   // The latest user decisive interaction with the editor, e.g. Save or Cancel
   // the editor, it is set in the AddressProfileSavePromptCallback passed to the
   // prompt.

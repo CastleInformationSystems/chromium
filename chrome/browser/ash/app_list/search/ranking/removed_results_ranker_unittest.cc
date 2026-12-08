@@ -12,6 +12,7 @@
 #include "chrome/browser/ash/file_suggest/file_suggest_keyed_service_factory.h"
 #include "chrome/browser/ash/file_suggest/file_suggest_test_util.h"
 #include "chrome/browser/ash/file_suggest/mock_file_suggest_keyed_service.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "content/public/test/browser_task_environment.h"
@@ -53,6 +54,9 @@ class RemovedResultsRankerTest : public testing::Test {
             ash::FileSuggestKeyedServiceFactory::GetInstance(),
             base::BindRepeating(&ash::MockFileSuggestKeyedService::
                                     BuildMockFileSuggestKeyedService,
+                                TestingBrowserProcess::GetGlobal()
+                                    ->GetFeatures()
+                                    ->application_locale_storage(),
                                 temp_dir_.GetPath().Append("proto"))}});
     ranker_ = std::make_unique<RemovedResultsRanker>(profile_);
   }
@@ -94,10 +98,6 @@ TEST_F(RemovedResultsRankerTest, UpdateResultRanks) {
   EXPECT_FALSE(results_map[ResultType::kInstalledApp][1]->scoring().filtered());
 
   // Omnibox: The 0th result ("C") is marked to be filtered.
-  //
-  // TODO(crbug.com/1272361): Ranking here should not affect Omnibox results,
-  // after support is added to the autocomplete controller for removal of
-  // non-zero state Omnibox results.
   ranker_->UpdateResultRanks(results_map, ResultType::kOmnibox);
   EXPECT_TRUE(results_map[ResultType::kOmnibox][0]->scoring().filtered());
 }

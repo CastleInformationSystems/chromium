@@ -528,58 +528,43 @@ bool OriginTrialContext::CanEnableTrialFromName(const StringView& trial_name) {
         network::features::kInterestGroupStorage);
   }
 
-  if (trial_name == "SpeculationRulesPrefetchFuture") {
-    return base::FeatureList::IsEnabled(
-        features::kSpeculationRulesPrefetchFuture);
-  }
-
   if (trial_name == "BackForwardCacheSendNotRestoredReasons") {
     return base::FeatureList::IsEnabled(
         features::kBackForwardCacheSendNotRestoredReasons);
-  }
-
-  if (trial_name == "CompressionDictionaryTransport") {
-    return base::FeatureList::IsEnabled(
-        network::features::kCompressionDictionaryTransportBackend);
   }
 
   if (trial_name == "SoftNavigationHeuristics") {
     return base::FeatureList::IsEnabled(features::kSoftNavigationDetection);
   }
 
-  if (trial_name == "FoldableAPIs") {
-    return base::FeatureList::IsEnabled(features::kViewportSegments);
+  if (trial_name == "UserMediaElement") {
+    return base::FeatureList::IsEnabled(blink::features::kUserMediaElement);
   }
 
-  if (trial_name == "PermissionElement") {
-    return base::FeatureList::IsEnabled(blink::features::kPermissionElement);
+  if (trial_name == "AIRewriterAPI") {
+    return base::FeatureList::IsEnabled(features::kAIRewriterAPI);
   }
 
-  // TODO(crbug.com/362675965): remove after origin trial.
-  if (trial_name == "AISummarizationAPI") {
-    return base::FeatureList::IsEnabled(features::kAISummarizationAPI);
+  if (trial_name == "AIWriterAPI") {
+    return base::FeatureList::IsEnabled(features::kAIWriterAPI);
   }
 
-  if (trial_name == "LanguageDetectionAPI") {
-    return base::FeatureList::IsEnabled(features::kLanguageDetectionAPI);
+  if (trial_name == "AIPromptAPIMultimodalInput") {
+    return base::FeatureList::IsEnabled(features::kAIPromptAPIMultimodalInput);
   }
 
-  if (trial_name == "AIPromptAPIForExtension") {
-    return base::FeatureList::IsEnabled(features::kAIPromptAPIForExtension);
+  if (trial_name == "AIProofreaderAPI") {
+    return base::FeatureList::IsEnabled(features::kAIProofreadingAPI);
   }
 
-  if (trial_name == "SpeculationRulesTargetHint") {
-    return base::FeatureList::IsEnabled(features::kPrerender2InNewTab);
-  }
-
-  if (trial_name == "TranslationAPI") {
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-    return base::FeatureList::IsEnabled(features::kTranslationAPI);
+  if (trial_name == "WebAppInstallation") {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+    return base::FeatureList::IsEnabled(blink::features::kWebAppInstallation);
 #else
     return false;
 #endif
   }
-
   return true;
 }
 
@@ -638,7 +623,7 @@ bool OriginTrialContext::EnableTrialFromToken(
     const Vector<OriginInfo>* script_origins) {
   DCHECK(!token.empty());
   OriginTrialStatus trial_status = OriginTrialStatus::kValidTokenNotProvided;
-  StringUTF8Adaptor token_string(token);
+  StringUtf8Adaptor token_string(token);
   // TODO(https://crbug.com/1153336): Remove explicit validator.
   // Since |blink::SecurityOrigin::IsPotentiallyTrustworthy| is the source of
   // security information in this context, use that explicitly, instead of

@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "third_party/blink/renderer/platform/wtf/text/base64.h"
 
@@ -18,7 +14,7 @@
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
-namespace WTF {
+namespace blink {
 
 TEST(Base64Test, Encode) {
   struct {
@@ -38,6 +34,42 @@ TEST(Base64Test, Encode) {
 
     String out_str = Base64Encode(in);
     EXPECT_EQ(out_str, String(test.expected_out));
+  }
+}
+
+TEST(Base64Test, EncodeUrl) {
+  // 62 (0b00111110, '+') and 63 (0b00111111, '/') should be encoded as '-' and
+  // '_' respectively.
+  const struct {
+    Vector<uint8_t> in;
+    std::string_view expected_padded;
+    std::string_view expected_unpadded;
+  } kTestCases[] = {
+      {{}, {}, {}},
+      // Code 62 (+ maps to -)
+      {{0xfb}, "-w==", "-w"},
+      {{0xfb, 0xef}, "--8=", "--8"},
+      {{0xfb, 0xef, 0xbe}, "----", "----"},
+      // Code 63 (/ maps to _)
+      {{0xff}, "_w==", "_w"},
+      {{0xff, 0xff}, "__8=", "__8"},
+      {{0xff, 0xff, 0xff}, "____", "____"},
+      // Mixed
+      {{0xff, 0xef}, "_-8=", "_-8"},
+      {{0xff, 0xef, 0xfe}, "_-_-", "_-_-"},
+      {{0xff, 0xef, 0xfe, 0xff}, "_-_-_w==", "_-_-_w"},
+  };
+
+  for (const auto& test : kTestCases) {
+    String out_str;
+
+    // Has padding.
+    out_str = Base64UrlEncode(test.in, Base64UrlEncodePolicy::kIncludePadding);
+    EXPECT_EQ(out_str, String(test.expected_padded));
+
+    // No padding.
+    out_str = Base64UrlEncode(test.in, Base64UrlEncodePolicy::kOmitPadding);
+    EXPECT_EQ(out_str, String(test.expected_unpadded));
   }
 }
 
@@ -80,10 +112,10 @@ TEST(Base64Test, DecodeNoPaddingValidation) {
 
   for (const auto& test : kTestCases) {
     SCOPED_TRACE(::testing::Message() << test.in);
-    Vector<char> out;
+    Vector<uint8_t> out;
     String in = String(test.in);
     bool expected_success = test.expected_out != nullptr;
-    Vector<char> expected_out;
+    Vector<uint8_t> expected_out;
     if (expected_success) {
       expected_out.insert(0, test.expected_out, strlen(test.expected_out));
     }
@@ -142,10 +174,10 @@ TEST(Base64Test, ForgivingBase64Decode) {
 
   for (const auto& test : kTestCases) {
     SCOPED_TRACE(::testing::Message() << test.in);
-    Vector<char> out;
+    Vector<uint8_t> out;
     String in = String(test.in);
     bool expected_success = test.expected_out != nullptr;
-    Vector<char> expected_out;
+    Vector<uint8_t> expected_out;
     if (expected_success) {
       expected_out.insert(0, test.expected_out, strlen(test.expected_out));
     }
@@ -165,4 +197,4 @@ TEST(Base64Test, ForgivingBase64Decode) {
   }
 }
 
-}  // namespace WTF
+}  // namespace blink

@@ -6,6 +6,7 @@
 
 #include "base/test/metrics/user_action_tester.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/compose/chrome_compose_client.h"
 #include "chrome/browser/compose/compose_enabling.h"
 #include "chrome/browser/compose/compose_session.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
@@ -18,6 +19,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/compose/core/browser/compose_features.h"
+#include "components/feature_engagement/public/feature_constants.h"
 #include "components/feature_engagement/test/scoped_iph_feature_list.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/prefs/pref_service.h"
@@ -68,7 +70,7 @@ IN_PROC_BROWSER_TEST_F(ComposeSessionBrowserTest, LifetimeOfBubbleWrapper) {
   auto* client = ChromeComposeClient::FromWebContents(web_contents);
   client->ShowComposeDialog(
       autofill::AutofillComposeDelegate::UiEntryPoint::kAutofillPopup,
-      field_data, std::nullopt, base::NullCallback());
+      field_data, base::NullCallback());
 
   // close window right away
   browser()->tab_strip_model()->CloseWebContentsAt(0,
@@ -100,7 +102,7 @@ IN_PROC_BROWSER_TEST_F(ComposeSessionBrowserTest, OpenFeedbackPage) {
   auto* client = ChromeComposeClient::FromWebContents(web_contents);
   client->ShowComposeDialog(
       autofill::AutofillComposeDelegate::UiEntryPoint::kAutofillPopup,
-      field_data, std::nullopt, base::NullCallback());
+      field_data, base::NullCallback());
 
   client->OpenFeedbackPageForTest("test_id");
 
@@ -125,7 +127,7 @@ IN_PROC_BROWSER_TEST_F(ComposeSessionBrowserTest,
 
   client->ShowComposeDialog(
       autofill::AutofillComposeDelegate::UiEntryPoint::kAutofillPopup,
-      field_data, std::nullopt, base::NullCallback());
+      field_data, base::NullCallback());
 
   EXPECT_TRUE(client->IsDialogShowing());
 
@@ -154,7 +156,7 @@ IN_PROC_BROWSER_TEST_F(ComposeSessionBrowserTest, SettingsLaunchedTest) {
   auto* client = ChromeComposeClient::FromWebContents(web_contents);
   client->ShowComposeDialog(
       autofill::AutofillComposeDelegate::UiEntryPoint::kAutofillPopup,
-      field_data, std::nullopt, base::NullCallback());
+      field_data, base::NullCallback());
 
   client->OpenComposeSettings();
 

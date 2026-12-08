@@ -2,17 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
 
 #include <algorithm>
 #include <memory>
 #include <utility>
 
+#include "base/compiler_specific.h"
+#include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/logging.h"
 #include "cc/base/features.h"
@@ -108,6 +105,17 @@ void PaintArtifactCompositor::SetTracksRasterInvalidations(bool should_track) {
   }
 }
 
+std::optional<CanvasChildPaintRecord>
+PaintArtifactCompositor::GetCanvasChildPaintRecord(DOMNodeId child_id) const {
+  auto it = canvas_child_layer_map_.find(child_id);
+  if (it == canvas_child_layer_map_.end()) {
+    return std::nullopt;
+  }
+  auto& pending_layer =
+      pending_layers_[canvas_child_layer_map_.find(child_id)->value];
+  return pending_layer.GetCanvasChildPaintRecord();
+}
+
 void PaintArtifactCompositor::WillBeRemovedFromFrame() {
   root_layer_->RemoveAllChildren();
 }
@@ -119,6 +127,14 @@ void PaintArtifactCompositor::SetLCDTextPreference(
   }
   SetNeedsUpdate();
   lcd_text_preference_ = preference;
+}
+
+void PaintArtifactCompositor::SetDevicePixelRatio(float ratio) {
+  if (device_pixel_ratio_ == ratio) {
+    return;
+  }
+  SetNeedsUpdate();
+  device_pixel_ratio_ = ratio;
 }
 
 std::unique_ptr<JSONArray> PaintArtifactCompositor::GetPendingLayersAsJSON()
@@ -198,6 +214,11 @@ bool PaintArtifactCompositor::NeedsCompositedScrolling(
     // have an opaque background and composited, not compositing the negative
     // z-index contents won't cause any problem because they (with possible
     // wrong rendering) are obscured by the opaque background.
+    if (RuntimeEnabledFeatures::CanvasDrawElementEnabled() &&
+        scroll_translation.ScrollNode()->GetCompositedScrollingPreference() ==
+            CompositedScrollingPreference::kNotPreferred) {
+      return false;
+    }
     return lcd_text_preference_ != LCDTextPreference::kStronglyPreferred;
   }
   return it->value.is_composited;
@@ -243,8 +264,8 @@ bool PaintArtifactCompositor::ComputeNeedsCompositedScrolling(
   // the opaqueness of the scrolling contents. If it has an opaque rect
   // covering the whole scrolling contents, we can use composited scrolling
   // without losing LCD text.
-  for (auto next = chunk_cursor + 1; next != artifact.GetPaintChunks().end();
-       ++next) {
+  for (auto next = UNSAFE_TODO(chunk_cursor + 1);
+       next != artifact.GetPaintChunks().end(); UNSAFE_TODO(++next)) {
     if (&next->properties.Transform() ==
         &chunk_cursor->properties.Transform()) {
       // Skip scroll controls that are painted in the same transform space
@@ -300,7 +321,8 @@ void PaintArtifactCompositor::UpdatePaintedScrollTranslationsBeforeLayerization(
          // HitTestData of these types induce touch action regions.
          chunk.id.type == DisplayItem::Type::kScrollbarHitTest ||
          chunk.id.type == DisplayItem::Type::kResizerScrollHitTest)) ||
-       chunk.region_capture_data || chunk.layer_selection_data)) {
+       chunk.region_capture_data || chunk.tracked_element_data ||
+       chunk.layer_selection_data)) {
     const auto& transform = chunk.properties.Transform().Unalias();
     // Mark all non-composited scroll ancestors within the same direct
     // compositing boundary (ideally we should check for both direct and
@@ -342,7 +364,8 @@ PendingLayer::CompositingType PaintArtifactCompositor::ChunkCompositingType(
     return PendingLayer::kScrollHitTestLayer;
   }
   if (chunk.size() == 1) {
-    const auto& item = artifact.GetDisplayItemList()[chunk.begin_index];
+    const auto& item =
+        UNSAFE_TODO(artifact.GetDisplayItemList()[chunk.begin_index]);
     if (item.IsForeignLayer()) {
       return PendingLayer::kForeignLayer;
     }
@@ -365,9 +388,42 @@ cc::Layer* ForeignLayer(const PaintChunk& chunk,
   if (chunk.size() != 1)
     return nullptr;
   const auto& first_display_item =
-      artifact.GetDisplayItemList()[chunk.begin_index];
+      UNSAFE_TODO(artifact.GetDisplayItemList()[chunk.begin_index]);
   auto* foreign_layer = DynamicTo<ForeignLayerDisplayItem>(first_display_item);
   return foreign_layer ? foreign_layer->GetLayer() : nullptr;
+}
+
+void DumpWithDifferingPaintPropertiesIncluded(const PaintChunk& previous,
+                                              const PaintChunk& repainted) {
+  SCOPED_CRASH_KEY_STRING1024(
+      "PrevTransform", "json",
+      previous.properties.Transform().ToJSON()->ToJSONString().Utf8());
+  SCOPED_CRASH_KEY_STRING1024(
+      "PrevClip", "json",
+      previous.properties.Clip().ToJSON()->ToJSONString().Utf8());
+  SCOPED_CRASH_KEY_STRING1024(
+      "PrevEffect", "json",
+      previous.properties.Effect().ToJSON()->ToJSONString().Utf8());
+  SCOPED_CRASH_KEY_STRING1024(
+      "RepaintTransform", "json",
+      repainted.properties.Transform().ToJSON()->ToJSONString().Utf8());
+  SCOPED_CRASH_KEY_STRING1024(
+      "RepaintClip", "json",
+      repainted.properties.Clip().ToJSON()->ToJSONString().Utf8());
+  SCOPED_CRASH_KEY_STRING1024(
+      "RepaintEffect", "json",
+      repainted.properties.Effect().ToJSON()->ToJSONString().Utf8());
+
+  // This id is not useful on its own, but can be correlated to objects
+  // in a heap dump.
+  SCOPED_CRASH_KEY_STRING32("ChunkId", "id", previous.id.ToString().Utf8());
+
+  base::debug::DumpWithoutCrashing();
+
+  // DCHECK added to facilitate detection by ClusterFuzz.
+  DCHECK(false) << "Paint Property Tree State differs for Paint Chunk: "
+                << "Missing call to PaintArtifactCompositor::"
+                << "SetNeedsUpdate?";
 }
 
 // True if the paint chunk change affects the result of |Update|, such as the
@@ -396,7 +452,7 @@ bool NeedsFullUpdateAfterPaintingChunk(
     // properties are changed, which would indicate a missing call to
     // SetNeedsUpdate.
     if (previous.properties != repainted.properties) {
-      base::debug::DumpWithoutCrashing();
+      DumpWithDifferingPaintPropertiesIncluded(previous, repainted);
       return true;
     }
 
@@ -465,11 +521,23 @@ bool NeedsFullUpdateAfterPaintingChunk(
   // properties are changed, which would indicate a missing call to
   // SetNeedsUpdate.
   if (previous.properties != repainted.properties) {
-    base::debug::DumpWithoutCrashing();
+    DumpWithDifferingPaintPropertiesIncluded(previous, repainted);
     return true;
   }
 
   return false;
+}
+
+// When a child element of <canvas> is rendered via drawElementImage, its paint
+// must be recorded using the canvas element's content clip and effect state.
+PropertyTreeState GetPropertyTreeStateForPaint(
+    const PropertyTreeState& layer_state) {
+  PropertyTreeState result = layer_state;
+  if (layer_state.Effect().HasCanvasChildState()) {
+    result.SetClip(layer_state.Effect().CanvasChildContentClip());
+    result.SetEffect(layer_state.Effect().CanvasChildContentEffect());
+  }
+  return result;
 }
 
 }  // namespace
@@ -703,7 +771,7 @@ void PaintArtifactCompositor::Layerizer::LayerizeGroup(
       pending_layers_.emplace_back(
           artifact_, *chunk_cursor_,
           compositor_.ChunkCompositingType(artifact_, *chunk_cursor_));
-      ++chunk_cursor_;
+      UNSAFE_TODO(++chunk_cursor_);
       // force_draws_content doesn't apply to pending layers that require own
       // layer, specifically scrollbar layers, foreign layers, scroll hit
       // testing layers.
@@ -767,6 +835,7 @@ void PaintArtifactCompositor::Layerizer::LayerizeGroup(
       --candidate_index;
       PendingLayer& candidate_layer = pending_layers_[candidate_index];
       if (candidate_layer.Merge(new_layer, compositor_.lcd_text_preference_,
+                                compositor_.device_pixel_ratio_,
                                 is_composited_scroll)) {
         pending_layers_.pop_back();
         break;
@@ -875,7 +944,7 @@ SynthesizedClip& PaintArtifactCompositor::CreateOrReuseSynthesizedClipLayer(
   if (entry == synthesized_clip_cache_.end()) {
     synthesized_clip_cache_.push_back(SynthesizedClipEntry{
         &clip, std::make_unique<SynthesizedClip>(), false});
-    entry = synthesized_clip_cache_.end() - 1;
+    entry = UNSAFE_TODO(synthesized_clip_cache_.end() - 1);
   }
 
   entry->in_use = true;
@@ -980,6 +1049,7 @@ void PaintArtifactCompositor::Update(
 
   wtf_size_t old_size = pending_layers_.size();
   OldPendingLayerMatcher old_pending_layer_matcher(std::move(pending_layers_));
+  canvas_child_layer_map_.clear();
   CHECK(painted_scroll_translations_.empty());
 
   // Make compositing decisions, storing the result in |pending_layers_|.
@@ -1016,13 +1086,20 @@ void PaintArtifactCompositor::Update(
   }
 
   cc::LayerSelection layer_selection;
-  for (auto& pending_layer : pending_layers_) {
+  HashSet<int> layers_having_text;
+  HashSet<int> layers_having_video;
+  for (wtf_size_t i = 0; i < pending_layers_.size(); i++) {
+    auto& pending_layer = pending_layers_[i];
+    const auto& property_state = pending_layer.GetPropertyTreeState();
+    PropertyTreeState property_state_for_paint =
+        GetPropertyTreeStateForPaint(property_state);
+
     pending_layer.UpdateCompositedLayer(
-        old_pending_layer_matcher.Find(pending_layer), layer_selection,
-        tracks_raster_invalidations_, root_layer_->layer_tree_host());
+        old_pending_layer_matcher.Find(pending_layer), property_state_for_paint,
+        layer_selection, tracks_raster_invalidations_,
+        root_layer_->layer_tree_host());
 
     cc::Layer& layer = pending_layer.CcLayer();
-    const auto& property_state = pending_layer.GetPropertyTreeState();
     const auto& transform = property_state.Transform();
     const auto& clip = property_state.Clip();
     const auto& effect = property_state.Effect();
@@ -1040,8 +1117,21 @@ void PaintArtifactCompositor::Update(
       layer.SetElementId(effect.GetCompositorElementId());
       auto& effect_tree = host->property_trees()->effect_tree_mutable();
       auto* cc_node = effect_tree.Node(effect_id);
-      effect_tree.Node(cc_node->parent_id)->backdrop_mask_element_id =
-          effect.GetCompositorElementId();
+      auto* parent_node = effect_tree.Node(cc_node->parent_id);
+
+      // Only set backdrop_mask_element_id if the parent has backdrop_filters.
+      // When synthetic nodes are created for clipping (e.g., overflow:hidden +
+      // border-radius), the backdrop properties are transferred to the
+      // synthetic node, leaving the parent scope node without backdrop_filters.
+      // Setting the mask there causes double-masking. See crbug.com/40778541.
+      if (!parent_node->backdrop_filters.IsEmpty()) {
+        parent_node->backdrop_mask_element_id = effect.GetCompositorElementId();
+      }
+    } else if (pending_layer.GetContentLayerClient() &&
+               !effect.RequiresCompositingForBackdropFilterMask() &&
+               static_cast<cc::PictureLayer&>(layer)
+                   .is_backdrop_filter_mask()) {
+      static_cast<cc::PictureLayer&>(layer).SetIsBackdropFilterMask(false);
     }
 
     int scroll_id =
@@ -1049,6 +1139,12 @@ void PaintArtifactCompositor::Update(
             ScrollTranslationStateForLayer(pending_layer));
 
     layer_list_builder.Add(&layer);
+    if (pending_layer.HasText()) {
+      layers_having_text.insert(layer.id());
+    }
+    if (pending_layer.HasVideo()) {
+      layers_having_video.insert(layer.id());
+    }
 
     layer.set_property_tree_sequence_number(
         root_layer_->property_tree_sequence_number());
@@ -1058,6 +1154,11 @@ void PaintArtifactCompositor::Update(
     layer.SetEffectTreeIndex(effect_id);
     bool backface_hidden = transform.IsBackfaceHidden();
     layer.SetShouldCheckBackfaceVisibility(backface_hidden);
+    if (effect.CanvasChildId()) {
+      canvas_child_layer_map_.Set(effect.CanvasChildId(), i);
+      layer.SetCanvasChildId(
+          CompositorElementIdFromDOMNodeId(effect.CanvasChildId()));
+    }
 
     if (layer.subtree_property_changed())
       root_layer_->SetNeedsCommit();
@@ -1080,8 +1181,16 @@ void PaintArtifactCompositor::Update(
       g_s_property_tree_sequence_number);
 
   auto layers = layer_list_builder.Finalize();
-  property_tree_manager.UpdateConditionalRenderSurfaceReasons(layers);
+  property_tree_manager.UpdateConditionalRenderSurfaceReasons(
+      layers, layers_having_text, layers_having_video);
   root_layer_->SetChildLayerList(std::move(layers));
+
+  // In rare cases, we can have painted anchored elements with unpainted
+  // anchor-position adjustment containers. Ensure compositor scroll and
+  // transform nodes to ensure correct positioning of such anchored elements.
+  property_tree_manager
+      .EnsureCompositorNodesForAnchorPositionAdjustmentContainers(
+          scroll_translation_nodes);
 
   // Mark the property trees as having been rebuilt.
   host->property_trees()->set_needs_rebuild(false);
@@ -1120,7 +1229,7 @@ bool PaintArtifactCompositor::TryFastPathUpdate(
       // If this fires, a property tree value has changed but we are missing a
       // call to |PaintArtifactCompositor::SetNeedsUpdate|.
       DCHECK(!chunk.properties.Unalias().ChangedToRoot(
-          PaintPropertyChangeType::kChangedOnlyNonRerasterValues));
+          PaintPropertyChangeType::kChangedOnlySimpleValues));
     }
   }
 #endif
@@ -1137,8 +1246,10 @@ bool PaintArtifactCompositor::TryFastPathUpdate(
     case UpdateType::kRepaint: {
       cc::LayerSelection layer_selection;
       for (auto& pending_layer : pending_layers_) {
-        pending_layer.UpdateCompositedLayerForRepaint(repainted_artifact,
-                                                      layer_selection);
+        PropertyTreeState property_state_for_paint =
+            GetPropertyTreeStateForPaint(pending_layer.GetPropertyTreeState());
+        pending_layer.UpdateCompositedLayerForRepaint(
+            repainted_artifact, property_state_for_paint, layer_selection);
       }
       root_layer_->layer_tree_host()->RegisterSelection(layer_selection);
       UpdateDebugInfo();
@@ -1322,6 +1433,7 @@ void PaintArtifactCompositor::UpdateDebugInfo() const {
       tracking->AddToLayerDebugInfo(debug_info);
       tracking->ClearInvalidations();
     }
+
     previous_layer_state = pending_layer.GetPropertyTreeState();
   }
 }

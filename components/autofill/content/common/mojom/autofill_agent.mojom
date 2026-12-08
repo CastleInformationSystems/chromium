@@ -10,11 +10,17 @@ import "mojo/public/mojom/base/string16.mojom";
 // There is one instance of this interface per render frame in the render
 // process. All methods are called by browser on renderer.
 interface AutofillAgent {
-  // Triggers form re-extraction the new forms. This is done when a form is seen
-  // in a subframe and it is not known which form is its parent.
+  // Scrolls the page to make sure that the element corresponding to `field_id`
+  // is visible on the user's display. This will be used by Autofill to bring a
+  // field into display before showing suggestions to fill that field.
+  ScrollFieldIntoView(FieldRendererId field_id);
+
+  // Triggers extraction of new or updated forms. This is called when a form is
+  // seen in a subframe and it is not known yet which form in the parent frame
+  // contains the form in the subframe.
   TriggerFormExtraction();
 
-  // Triggers form re-extraction the new forms and notifies the caller when
+  // Triggers extraction of new or updated forms and notifies the caller when
   // it's done.
   // If `success == false`, TriggerFormExtractionWithResponse() was triggered
   // while another TriggerFormExtractionWithResponse() was ongoing.
@@ -23,9 +29,20 @@ interface AutofillAgent {
   // Fills or previews the form identified by `form` with the data of its
   // fields. `action_type` denotes if the action is a Fill or Undo.
   // `action_persistence` denotes if the operation is a Fill or Preview.
+  //
+  // `fill_id` uniquely identifies the fill operation. It does *not* uniquely
+  // identify this ApplyFormAction() call. See `FillId` for details.
+  //
+  // Only if `supports_refill` is true, the renderer may request a refill via
+  // a subsequent AutofillDriver::RequestRefill() call. It is still at the
+  // discretion of the browser process whether to honor the request. For
+  // example, the browser process ignores refill requests after a certain
+  // timeout.
   ApplyFieldsAction(FormActionType action_type,
                     ActionPersistence action_persistence,
-                    array<FormFieldData_FillData> fields);
+                    array<FormFieldData_FillData> fields,
+                    FillId fill_id,
+                    bool supports_refill);
 
   // Fills or previews the field identified by `field` with `value`.
   // `action_persistence` denotes if the operation is a Fill or Preview.
@@ -40,9 +57,9 @@ interface AutofillAgent {
                    FieldRendererId field,
                    mojo_base.mojom.String16 value);
 
-  // Extracts the given form and responds with the FormData if that form can
-  // be found and extracted.
-  ExtractForm(FormRendererId form) => (FormData? form);
+  // Extracts the form that contains the given field and responds with the
+  // FormData, if that form can be found and extracted.
+  ExtractFormWithField(FieldRendererId field_id) => (FormData? form);
 
   // Tries to extract the node value from the DOM and returns the extracted
   // value back to the browser process. The response string contains the
@@ -57,8 +74,17 @@ interface AutofillAgent {
   // Sends the heuristic and server field type predictions to the renderer.
   FieldTypePredictionsAvailable(array<FormDataPredictions> forms);
 
+  // For all elements the DOM Node ID will be exposed on the DOM
+  // as attribute "dom-node-id". This is done for data collection purposes.
+  ExposeDomNodeIds();
+
   // Tells the renderer that the Autofill previewed form should be cleared.
   ClearPreviewedForm();
+
+  // Finds potential "Sign in with Google" buttons in the DOM and returns their
+  // relevant data. The renderer should perform minimal filtering and leave the
+  // decision to the browser.
+  FindPotentialSiwgButtons() => (array<SiwgButtonData> siwg_button_data);
 
   // Tells the renderer to trigger Autofill suggestions on the `field`, as if
   // triggered through the provided `trigger_source`.
@@ -99,6 +125,11 @@ interface AutofillAgent {
   // merchant website.
   GetPotentialLastFourCombinationsForStandaloneCvc()
       => (array<string> potential_matches);
+
+  // Asks the renderer to dispatch a custom DOM event on a specific field.
+  // The event will be of type VerifiedEvent.
+  DispatchEmailVerifiedEvent(
+      FieldRendererId field_id, string presentation_token);
 };
 
 // There is one instance of this interface per render frame in the render
@@ -108,7 +139,7 @@ interface PasswordAutofillAgent {
   // prepare field autocomplete for multiple matching logins. Lets the renderer
   // know if it should disable the popup because the browser process will own
   // the popup UI.
-  SetPasswordFillData(PasswordFormFillData form_data);
+  ApplyFillDataOnParsingCompletion(PasswordFormFillData form_data);
 
   // Fills the username and password with with given values.
   FillPasswordSuggestion(
@@ -134,8 +165,10 @@ interface PasswordAutofillAgent {
                                 mojo_base.mojom.String16 password);
 
   // Informs that there are no saved credentials for filling.
-  // This is the "no results" equivalent of SetPasswordFillData.
-  InformNoSavedCredentials();
+  // This is the "no results" equivalent of ApplyFillDataOnParsingCompletion. In
+  // certain cases the password manager shows popups (e.g. promo UIs) even if
+  // there are no saved credentials.
+ InformNoSavedCredentials(bool should_show_popup_without_passwords);
 
   // Fills the given `credential` into the last focused text input.
   FillIntoFocusedField(
@@ -145,23 +178,22 @@ interface PasswordAutofillAgent {
   PreviewField(FieldRendererId field_id, mojo_base.mojom.String16 value);
 
   // Fills the given `value` into the field identified by `field_id`.
-  // `suggestion_source` specified how the user has interacted with
-  // PWM suggestions, such as manual fallback. Used to update the
-  // `FieldPropertiesMask` of the filled fields.
+  // `field_properties` will be used to update the field data map with
+  // metadata about filling. See `FieldPropertiesFlags` for potential
+  // values.
   FillField(FieldRendererId field_id, mojo_base.mojom.String16 value,
-    AutofillSuggestionTriggerSource suggestion_source);
+    uint32 field_properties) => (bool success);
 
-  // Fills and submits a given change password form, specifically
-  // `password_element_id` with `old_password` and `new_password_element_id`,
-  // `confirm_password_element_id` with `new_password`. Upon completion
-  // asynchronously returns `form_data` with filled values. Submission
-  // happens by simulating Enter on the last input field.
-  SubmitChangePasswordForm(FieldRendererId password_element_id,
+  // Fills a given change password form, specifically `password_element_id` with
+  // `old_password` and `new_password_element_id`, `confirm_password_element_id`
+  // with `new_password`. Upon completion asynchronously returns `form_data`
+  // with filled values if the form was successfully filled.
+  FillChangePasswordForm(FieldRendererId password_element_id,
                          FieldRendererId new_password_element_id,
                          FieldRendererId confirm_password_element_id,
                          mojo_base.mojom.String16 old_password,
                          mojo_base.mojom.String16 new_password)
-      => (FormData form_data);
+      => (FormData? form_data);
 
   // Notification to start (`active` == true) or stop (`active` == false)
   // logging the decisions made about saving the password.
@@ -174,6 +206,10 @@ interface PasswordAutofillAgent {
   // Annotate password related (username, password) DOM input elements with
   // corresponding HTML attributes. It is used only for debugging.
   AnnotateFieldsWithParsingResult(ParsingResult parsing_result);
+
+  // Scrolls to the element if needed and checks if the view area of the field
+  // is visible.
+  CheckViewAreaVisible(FieldRendererId field_id) => (bool is_visible);
 };
 
 // There is one instance of this interface per render frame in the render

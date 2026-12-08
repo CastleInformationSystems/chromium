@@ -14,7 +14,7 @@ import static org.mockito.Mockito.when;
 
 import android.view.DragEvent;
 import android.view.View.DragShadowBuilder;
-import java.util.concurrent.TimeUnit;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -25,20 +25,22 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.shadows.ShadowSystemClock;
 
-import org.chromium.ui.dragdrop.DragDropGlobalState.TrackerToken;
+import org.chromium.base.Token;
+
+import java.util.concurrent.TimeUnit;
 
 @RunWith(org.chromium.base.test.BaseRobolectricTestRunner.class)
 public final class DragDropGlobalStateTest {
     private static final int INSTANCE_ID = 1;
     private static final int INVALID_INSTANCE_ID = -1;
-    private final String mText = "text";
+    private static final String M_TEXT = "text";
     @Rule public MockitoRule mMockitoProcessorRule = MockitoJUnit.rule();
     private DropDataAndroid mDropData;
-    private TrackerToken mToken;
+    private Token mToken;
 
     @Before
     public void setup() {
-        mDropData = DropDataAndroid.create(mText, null, null, null, null);
+        mDropData = DropDataAndroid.create(M_TEXT, null, null, null, null);
     }
 
     @Test
@@ -50,7 +52,7 @@ public final class DragDropGlobalStateTest {
         DragDropGlobalState instance = DragDropGlobalState.getState(mToken);
         assertNotNull("Instance get should not be null", instance);
         assertTrue("SourceInstanceId should match.", instance.isDragSourceInstance(INSTANCE_ID));
-        assertEquals("Text being dragged should match.", mText, mDropData.text);
+        assertEquals("Text being dragged should match.", M_TEXT, mDropData.text);
 
         // Assert release token.
         DragDropGlobalState.clear(mToken);
@@ -69,7 +71,7 @@ public final class DragDropGlobalStateTest {
         DragDropGlobalState instance = DragDropGlobalState.getState(dropEvent);
         assertNotNull("Instance get should not be null", instance);
         assertTrue("SourceInstanceId should match.", instance.isDragSourceInstance(INSTANCE_ID));
-        assertEquals("Text being dragged should match.", mText, mDropData.text);
+        assertEquals("Text being dragged should match.", M_TEXT, mDropData.text);
         assertTrue("Instance should still exists.", DragDropGlobalState.hasValue());
 
         // Assert release token - no-op.
@@ -82,14 +84,14 @@ public final class DragDropGlobalStateTest {
         mToken = DragDropGlobalState.store(INVALID_INSTANCE_ID, null, null);
 
         ShadowSystemClock.advanceBy(100, TimeUnit.SECONDS);
-        TrackerToken newToken = DragDropGlobalState.store(INSTANCE_ID, mDropData, null);
+        Token newToken = DragDropGlobalState.store(INSTANCE_ID, mDropData, null);
         try {
             DragDropGlobalState.clear(mToken);
         } catch (AssertionError error) {
             DragDropGlobalState.clear(newToken);
             return;
         }
-        Assert.fail("Clear with invalid token should throughs assertion error.");
+        Assert.fail("Clear with invalid token should through assertion error.");
     }
 
     @Test
@@ -118,5 +120,41 @@ public final class DragDropGlobalStateTest {
         assertNull(
                 "Drag shadow builder is removed after clear.",
                 DragDropGlobalState.getDragShadowBuilder());
+    }
+
+    @Test
+    public void testDidChromeHandleDrop() {
+        DragShadowBuilder builder = mock(DragShadowBuilder.class);
+        mToken = DragDropGlobalState.store(INSTANCE_ID, mDropData, builder);
+
+        // Verify false by default.
+        assertFalse(
+                "Expected that Chrome is not marked as having handled the drop event.",
+                DragDropGlobalState.didChromeHandleDrop());
+
+        // Attempt to notify with incorrect DragEvent type and expect AssertionError
+        try {
+            DragEvent dropEvent = Mockito.mock(DragEvent.class);
+            when(dropEvent.getAction()).thenReturn(DragEvent.ACTION_DRAG_ENDED);
+            DragDropGlobalState.notifyChromeHandledDrop(dropEvent);
+            throw new Error("Expected AssertionError, since the wrong DragEvent action passed.");
+        } catch (AssertionError ignored) {
+        }
+
+        // Notify that Chrome handled the drop event and verify true.
+        DragEvent dropEvent = Mockito.mock(DragEvent.class);
+        when(dropEvent.getAction()).thenReturn(DragEvent.ACTION_DROP);
+        DragDropGlobalState.notifyChromeHandledDrop(dropEvent);
+        assertTrue(
+                "Expected that Chrome is marked as having handled the drop event.",
+                DragDropGlobalState.didChromeHandleDrop());
+
+        // Clear state and expect AssertionError.
+        DragDropGlobalState.clear(mToken);
+        try {
+            DragDropGlobalState.didChromeHandleDrop();
+            throw new Error("Expected AssertionError, since the global state is not set.");
+        } catch (AssertionError ignored) {
+        }
     }
 }

@@ -13,24 +13,42 @@ export class TestMetricsBrowserProxy extends TestBrowserProxy implements
   constructor() {
     super([
       'incrementMetricCount',
+      'recordEmptyState',
+      'recordExtensionState',
       'recordHighlightOff',
       'recordHighlightOn',
       'recordHighlightGranularity',
       'recordLanguage',
+      'recordLineFocusSession',
+      'recordLineFocusToggled',
       'recordNewPage',
       'recordNewPageWithSpeech',
       'recordSpeechError',
       'recordSpeechPlaybackLength',
       'recordSpeechSettingsChange',
+      'recordSpeechStopSource',
       'recordTextSettingsChange',
       'recordTime',
       'recordVoiceSpeed',
       'recordVoiceType',
+      'recordCount',
     ]);
   }
 
   incrementMetricCount(umaName: string) {
     this.methodCalled('incrementMetricCount', umaName);
+  }
+
+  recordEmptyState() {
+    this.methodCalled('recordEmptyState');
+  }
+
+  recordLineFocusSession() {
+    this.methodCalled('recordLineFocusSession');
+  }
+
+  recordLineFocusToggled(enabled: boolean) {
+    this.methodCalled('recordLineFocusToggled', enabled);
   }
 
   recordNewPage() {
@@ -69,6 +87,10 @@ export class TestMetricsBrowserProxy extends TestBrowserProxy implements
     this.methodCalled('recordSpeechSettingsChange', settingsChange);
   }
 
+  recordSpeechStopSource(source: number) {
+    this.methodCalled('recordSpeechStopSource', source);
+  }
+
   recordVoiceSpeed(index: number) {
     this.methodCalled('recordVoiceSpeed', index);
   }
@@ -83,5 +105,13 @@ export class TestMetricsBrowserProxy extends TestBrowserProxy implements
 
   recordSpeechPlaybackLength(time: number) {
     this.methodCalled('recordSpeechPlaybackLength', time);
+  }
+
+  recordExtensionState() {
+    this.methodCalled('recordExtensionState');
+  }
+
+  recordCount(umaName: string, count: number) {
+    this.methodCalled('recordCount', umaName, count);
   }
 }

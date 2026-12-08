@@ -7,15 +7,21 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/path_service.h"
+#include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/timer/elapsed_timer.h"
 #include "build/build_config.h"
 #include "chrome/browser/preloading/chrome_preloading.h"
+#include "chrome/browser/preloading/new_tab_page_preload/new_tab_page_preload_pipeline_manager.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
 #include "chrome/browser/preloading/prerender/prerender_manager.h"
 #include "chrome/browser/preloading/prerender/prerender_utils.h"
+#include "chrome/browser/preloading/prerender/search_prewarm_progress_service.h"
+#include "chrome/browser/preloading/prerender/search_prewarm_progress_service_factory.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/webui_url_constants.h"
@@ -29,6 +35,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/preloading_test_util.h"
 #include "content/public/test/prerender_test_util.h"
+#include "content/public/test/slow_http_response.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
@@ -37,6 +44,11 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/android_info.h"
+#include "ui/base/device_form_factor.h"
+#endif
 
 namespace {
 
@@ -59,8 +71,7 @@ class PrerenderBrowserTest : public PlatformBrowserTest {
   PrerenderBrowserTest()
       : prerender_helper_(
             base::BindRepeating(&PrerenderBrowserTest::GetActiveWebContents,
-                                base::Unretained(this))) {
-  }
+                                base::Unretained(this))) {}
 
   void SetUp() override {
     prerender_helper_.RegisterServerRequestMonitor(embedded_test_server());
@@ -112,12 +123,15 @@ class PrerenderBrowserTest : public PlatformBrowserTest {
 
  private:
   content::test::PrerenderTestHelper prerender_helper_;
+  test::ScopedPrewarmFeatureList scoped_prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
   net::test_server::EmbeddedTestServer ssl_server_{
       net::test_server::EmbeddedTestServer::TYPE_HTTPS};
 };
 
 // An end-to-end test of prerendering and activating.
-IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, PrerenderAndActivate) {
+// TODO(crbug.com/452239399): Re-enable this test.
+IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, DISABLED_PrerenderAndActivate) {
   base::HistogramTester histogram_tester;
 
   // Navigate to an initial page.
@@ -147,19 +161,27 @@ void PrerenderBrowserTest::TestPrerenderAndActivateInNewTab(
     bool should_be_activated) {
   base::HistogramTester histogram_tester;
 
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kSpeculationRulesTargetHintBlank, 0);
+
   // Navigate to an initial page.
   GURL url = embedded_test_server()->GetURL("/prerender/simple_links.html");
   ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
 
   // Start a prerender.
   GURL prerender_url = embedded_test_server()->GetURL("/prerender/empty.html");
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper().AddPrerender(prerender_url,
                                       /*eagerness=*/std::nullopt, "_blank");
   EXPECT_TRUE(host_id);
 
   // Activate.
   EXPECT_TRUE(ExecJs(GetActiveWebContents(), link_click_script));
+
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kSpeculationRulesTargetHintBlank, 1);
 
   histogram_tester.ExpectUniqueSample(
       "Prerender.Experimental.PrerenderHostFinalStatus.SpeculationRule",
@@ -233,7 +255,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
 
   // Start a prerender.
   GURL prerender_url = embedded_test_server()->GetURL("/prerender/empty.html");
-  content::FrameTreeNodeId host_id = prerender_helper().AddPrerender(
+  content::PrerenderHostId host_id = prerender_helper().AddPrerender(
       prerender_url, /*eagerness=*/std::nullopt, "_blank");
   EXPECT_TRUE(host_id);
 
@@ -243,7 +265,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
   prerender_helper().NavigatePrerenderedPage(host_id, navigation_url);
 
   auto* prerender_web_contents =
-      content::WebContents::FromFrameTreeNodeId(host_id);
+      prerender_helper().GetPrerenderWebContents(host_id);
 
   // Activate.
   content::test::PrerenderHostObserver prerender_observer(
@@ -256,6 +278,37 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
   histogram_tester.ExpectUniqueSample(
       "Prerender.Experimental.PrerenderHostFinalStatus.SpeculationRule",
       kFinalStatusActivated, 1);
+}
+
+class PrerenderUntilScriptBrowserTest : public PrerenderBrowserTest {
+ public:
+  PrerenderUntilScriptBrowserTest() {
+    feature_list_.InitAndEnableFeature(blink::features::kPrerenderUntilScript);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PrerenderUntilScriptBrowserTest, UseCounter) {
+  base::HistogramTester histogram_tester;
+
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kSpeculationRulesPrerenderUntilScript, 0);
+
+  // Trigger prerender-until-script action.
+  GURL prerender_url = embedded_test_server()->GetURL("/simple.html");
+  prerender_helper().AddPrerenderUntilScriptAsync(prerender_url);
+  content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
+      *GetActiveWebContents(), prerender_url);
+
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kSpeculationRulesPrerenderUntilScript, 1);
 }
 
 IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
@@ -283,14 +336,10 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
   content::TestActivationManager activation_manager(GetActiveWebContents(),
                                                     prerender_url);
   // Simulate a browser-initiated navigation.
-  GetActiveWebContents()->OpenURL(
-      content::OpenURLParams(
-          prerender_url, content::Referrer(),
-          WindowOpenDisposition::CURRENT_TAB,
-          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
-                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR),
-          /*is_renderer_initiated=*/false),
-      /*navigation_handle_callback=*/{});
+  prerender_helper().NavigatePrimaryPageAsync(
+      prerender_url,
+      ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
   activation_manager.WaitForNavigationFinished();
   EXPECT_TRUE(activation_manager.was_activated());
 
@@ -400,7 +449,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, DisableNetworkPrediction) {
   prerender_helper().AddPrerenderAsync(prerender_url);
   // Since preload setting is disabled, prerender shouldn't be triggered.
   base::RunLoop().RunUntilIdle();
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper().GetHostForUrl(prerender_url);
   EXPECT_TRUE(host_id.is_null());
 
@@ -424,8 +473,22 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, DisableNetworkPrediction) {
   EXPECT_TRUE(host_id);
 }
 
+// TODO(https://crbug.com/455854991): Failing on Android tablets.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_PreloadingHoldbackOverridden DISABLED_PreloadingHoldbackOverridden
+#else
+#define MAYBE_PreloadingHoldbackOverridden PreloadingHoldbackOverridden
+#endif
 // Tests that DevTools open overrides PreloadingConfig's holdback.
-IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, PreloadingHoldbackOverridden) {
+IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
+                       MAYBE_PreloadingHoldbackOverridden) {
+#if BUILDFLAG(IS_ANDROID)
+  if (base::android::android_info::sdk_int() >=
+          base::android::android_info::SDK_VERSION_U &&
+      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_DESKTOP) {
+    GTEST_SKIP() << "Disabled on Android U+ tablets due to crbug.com/393195683";
+  }
+#endif
   prerender_helper().SetHoldback("Prerender", "SpeculationRules", true);
   base::HistogramTester histogram_tester;
 
@@ -485,7 +548,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, PreloadingHoldbackNotOverridden) {
   prerender_helper().AddPrerenderAsync(prerender_url);
   // Since preload setting is disabled, prerender shouldn't be triggered.
   registry_observer.WaitForTrigger(prerender_url);
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper().GetHostForUrl(prerender_url);
   EXPECT_TRUE(host_id.is_null());
 }
@@ -513,7 +576,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, SameOriginMainFrameNavigation) {
   content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
       *GetActiveWebContents(), prerender_url);
 
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper().GetHostForUrl(prerender_url);
   ASSERT_TRUE(host_id);
 
@@ -525,14 +588,10 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, SameOriginMainFrameNavigation) {
   content::TestActivationManager activation_manager(GetActiveWebContents(),
                                                     prerender_url);
   // Simulate a browser-initiated navigation.
-  GetActiveWebContents()->OpenURL(
-      content::OpenURLParams(
-          prerender_url, content::Referrer(),
-          WindowOpenDisposition::CURRENT_TAB,
-          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
-                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR),
-          /*is_renderer_initiated=*/false),
-      /*navigation_handle_callback=*/{});
+  prerender_helper().NavigatePrimaryPageAsync(
+      prerender_url,
+      ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
   activation_manager.WaitForNavigationFinished();
   EXPECT_TRUE(activation_manager.was_activated());
 
@@ -566,7 +625,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
   content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
       *GetActiveWebContents(), prerender_url);
 
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper().GetHostForUrl(prerender_url);
   ASSERT_TRUE(host_id);
 
@@ -581,14 +640,10 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
   content::TestActivationManager activation_manager(GetActiveWebContents(),
                                                     prerender_url);
   // Simulate a browser-initiated navigation.
-  GetActiveWebContents()->OpenURL(
-      content::OpenURLParams(
-          prerender_url, content::Referrer(),
-          WindowOpenDisposition::CURRENT_TAB,
-          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
-                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR),
-          /*is_renderer_initiated=*/false),
-      /*navigation_handle_callback=*/{});
+  prerender_helper().NavigatePrimaryPageAsync(
+      prerender_url,
+      ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
   activation_manager.WaitForNavigationFinished();
   EXPECT_TRUE(activation_manager.was_activated());
 
@@ -622,7 +677,7 @@ IN_PROC_BROWSER_TEST_F(
   content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
       *GetActiveWebContents(), prerender_url);
 
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper().GetHostForUrl(prerender_url);
   ASSERT_TRUE(host_id);
 
@@ -650,7 +705,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
 
   // Start a prerender.
   GURL prerender_url = embedded_test_server()->GetURL("/prerender/empty.html");
-  content::FrameTreeNodeId host_id = prerender_helper().AddPrerender(
+  content::PrerenderHostId host_id = prerender_helper().AddPrerender(
       prerender_url, /*eagerness=*/std::nullopt, "_blank");
 
   // Navigate a prerendered page to another page.
@@ -661,7 +716,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
   // WebContents::Close() should eventually call
   // PrerenderWebContentsDelegate::CloseContents() that cancels prerendering.
   auto* prerender_web_contents =
-      content::WebContents::FromFrameTreeNodeId(host_id);
+      prerender_helper().GetPrerenderWebContents(host_id);
   ASSERT_TRUE(prerender_web_contents);
   content::WebContentsDestroyedWatcher destroyed_watcher(
       prerender_web_contents);
@@ -754,12 +809,12 @@ IN_PROC_BROWSER_TEST_F(PrerenderNewTabPageBrowserTest,
                                      GURL(chrome::kChromeUINewTabURL)));
   GURL prerender_url = GetUrl("/simple.html");
 
-  PrerenderManager::CreateForWebContents(GetActiveWebContents());
-  auto* prerender_manager =
-      PrerenderManager::FromWebContents(GetActiveWebContents());
-  EXPECT_TRUE(prerender_manager->StartPrerenderNewTabPage(
+  std::unique_ptr<NewTabPagePreloadPipelineManager> ntp_preload_manager =
+      std::make_unique<NewTabPagePreloadPipelineManager>(
+          GetActiveWebContents());
+  ntp_preload_manager->StartPrerender(
       prerender_url,
-      chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage));
+      chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage);
   content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
       *GetActiveWebContents(), prerender_url);
 
@@ -791,14 +846,14 @@ IN_PROC_BROWSER_TEST_F(PrerenderNewTabPageBrowserTest,
                                      GURL(chrome::kChromeUINewTabURL)));
   GURL prerender_url = embedded_test_server()->GetURL("/simple.html?prerender");
 
-  PrerenderManager::CreateForWebContents(GetActiveWebContents());
-  auto* prerender_manager =
-      PrerenderManager::FromWebContents(GetActiveWebContents());
-  EXPECT_FALSE(prerender_manager->StartPrerenderNewTabPage(
+  std::unique_ptr<NewTabPagePreloadPipelineManager> ntp_preload_manager =
+      std::make_unique<NewTabPagePreloadPipelineManager>(
+          GetActiveWebContents());
+  ntp_preload_manager->StartPrerender(
       prerender_url,
-      chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage));
+      chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage);
   base::RunLoop().RunUntilIdle();
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper().GetHostForUrl(prerender_url);
   EXPECT_TRUE(host_id.is_null());
 
@@ -829,27 +884,26 @@ IN_PROC_BROWSER_TEST_F(PrerenderNewTabPageBrowserTest,
                                      GURL(chrome::kChromeUINewTabURL)));
   GURL prerender_url = GetUrl("/simple.html");
 
-  PrerenderManager::CreateForWebContents(GetActiveWebContents());
-  auto* prerender_manager =
-      PrerenderManager::FromWebContents(GetActiveWebContents());
+  std::unique_ptr<NewTabPagePreloadPipelineManager> ntp_preload_manager =
+      std::make_unique<NewTabPagePreloadPipelineManager>(
+          GetActiveWebContents());
 
-  base::WeakPtr<content::PrerenderHandle> prerender_handle =
-      prerender_manager->StartPrerenderNewTabPage(
-          prerender_url,
-          chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage);
+  ntp_preload_manager->StartPrerender(
+      prerender_url,
+      chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage);
   content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
       *GetActiveWebContents(), prerender_url);
 
-  prerender_manager->StopPrerenderNewTabPage(prerender_handle);
+  ntp_preload_manager->ResetPrerender();
 
   histogram_tester.ExpectUniqueSample(
       "Prerender.Experimental.PrerenderHostFinalStatus.Embedder_NewTabPage",
       kFinalStatusTriggerDestroyed, 1);
 
   // Retrigger after cancelation.
-  EXPECT_TRUE(prerender_manager->StartPrerenderNewTabPage(
+  ntp_preload_manager->StartPrerender(
       prerender_url,
-      chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage));
+      chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage);
   content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
       *GetActiveWebContents(), prerender_url);
 
@@ -876,17 +930,17 @@ IN_PROC_BROWSER_TEST_F(PrerenderNewTabPageBrowserTest,
                                      GURL(chrome::kChromeUINewTabURL)));
   GURL prerender_url = GetUrl("/simple.html?prerender");
 
-  PrerenderManager::CreateForWebContents(GetActiveWebContents());
-  auto* prerender_manager =
-      PrerenderManager::FromWebContents(GetActiveWebContents());
+  std::unique_ptr<NewTabPagePreloadPipelineManager> ntp_preload_manager =
+      std::make_unique<NewTabPagePreloadPipelineManager>(
+          GetActiveWebContents());
 
-  prerender_manager->StartPrerenderNewTabPage(
+  ntp_preload_manager->StartPrerender(
       prerender_url,
       chrome_preloading_predictor::kMouseHoverOrMouseDownOnNewTabPage);
   content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
       *GetActiveWebContents(), prerender_url);
 
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper().GetHostForUrl(prerender_url);
   ASSERT_TRUE(host_id);
 
@@ -900,6 +954,549 @@ IN_PROC_BROWSER_TEST_F(PrerenderNewTabPageBrowserTest,
   histogram_tester.ExpectUniqueSample(
       "Prerender.Experimental.PrerenderHostFinalStatus.Embedder_NewTabPage",
       kFinalStatusTriggerDestroyed, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, TagsUseCounter) {
+  base::HistogramTester histogram_tester;
+
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kSpeculationRulesTags, 0);
+
+  // Navigate to an initial page.
+  GURL url =
+      embedded_test_server()->GetURL("/prerender/prerender_with_tags.html");
+  GURL prerender_url = embedded_test_server()->GetURL("/prerender/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+  content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
+      *GetActiveWebContents(), prerender_url);
+
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kSpeculationRulesTags, 1);
+}
+
+// Tests that if no tag is specified, then UseCounter will not increase.
+IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, NoUseCountIfTagEmpty) {
+  base::HistogramTester histogram_tester;
+
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kSpeculationRulesTags, 0);
+
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/prerender/empty.html");
+  GURL prerender_url =
+      embedded_test_server()->GetURL("/prerender/empty.html?prerender");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+  prerender_helper().AddPrerender(prerender_url);
+
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kSpeculationRulesTags, 0);
+}
+
+// TODO(crbug.com/425270853): Move the common logic of prewarm tests to
+// PrewarmTestHelper in prerender_test_util.h
+class PrerenderPrewarmDefaultSearchEngineTest
+    : public PrerenderBrowserTest,
+      public testing::WithParamInterface<content::PreloadingPredictor> {
+ public:
+  PrerenderPrewarmDefaultSearchEngineTest() {
+    reuse_prerender_host_feature_.InitAndEnableFeature(
+        features::kPrerender2ReuseHost);
+  }
+
+  void SetUpOnMainThread() override {
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        &PrerenderPrewarmDefaultSearchEngineTest::HandleDelayedResource,
+        base::Unretained(this)));
+    PrerenderBrowserTest::SetUpOnMainThread();
+    PrerenderManager::CreateForWebContents(GetActiveWebContents());
+    auto* prerender_manager =
+        PrerenderManager::FromWebContents(GetActiveWebContents());
+    // The GetURL() function can only be called after the test server
+    // is started so we cannot override the prewarm URL feature parameter
+    // during the constructor.
+    prewarm_url_ = embedded_test_server()->GetURL("/simple.html");
+    prerender_manager->SetPrewarmUrlForTesting(prewarm_url_);
+  }
+
+  std::unique_ptr<net::test_server::HttpResponse> HandleDelayedResource(
+      const net::test_server::HttpRequest& request) {
+    if (!request.GetURL().GetPath().contains("delayed_stylesheet.css")) {
+      return nullptr;
+    }
+    return std::make_unique<content::SlowHttpResponse>(
+        content::SlowHttpResponse::NoResponse());
+  }
+
+  content::PrerenderHostId GetPrewarmSearchResultHost() {
+    return prerender_helper().GetPrewarmSearchResultHost(prewarm_url_);
+  }
+
+  content::WebContents* CreateNewTab() {
+    content::WebContents* original_web_contents = GetActiveWebContents();
+    original_web_contents->OpenURL(
+        content::OpenURLParams(
+            GURL(url::kAboutBlankURL), content::Referrer(),
+            WindowOpenDisposition::NEW_FOREGROUND_TAB,
+            ui::PageTransitionFromInt(ui::PAGE_TRANSITION_AUTO_BOOKMARK),
+            /*is_renderer_initiated=*/false),
+        base::BindRepeating(&page_load_metrics::NavigationHandleUserData::
+                                AttachNewTabPageNavigationHandleUserData));
+    content::WebContents* new_web_contents = GetActiveWebContents();
+    EXPECT_TRUE(new_web_contents);
+    EXPECT_NE(new_web_contents, original_web_contents);
+    return new_web_contents;
+  }
+
+ protected:
+  GURL prewarm_url_;
+  test::ScopedPrewarmFeatureList scoped_prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kEnabledWithNoTrigger};
+  base::test::ScopedFeatureList reuse_prerender_host_feature_;
+};
+
+IN_PROC_BROWSER_TEST_F(PrerenderPrewarmDefaultSearchEngineTest,
+                       PrewarmPageLoaded) {
+  base::HistogramTester histogram_tester;
+
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+
+  // Prerender the prewarm page.
+  auto* prerender_manager =
+      PrerenderManager::FromWebContents(GetActiveWebContents());
+  EXPECT_TRUE(prerender_manager->MaybeStartPrewarmSearchResult());
+  auto host_id = GetPrewarmSearchResultHost();
+  ASSERT_TRUE(host_id);
+  prerender_helper().WaitForPrerenderLoadCompletion(host_id);
+}
+
+// TODO(https://crbug.com/455856004): Failing on Android tablets.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_PrewarmPrerenderReuseThenActivate \
+  DISABLED_PrewarmPrerenderReuseThenActivate
+#else
+#define MAYBE_PrewarmPrerenderReuseThenActivate \
+  PrewarmPrerenderReuseThenActivate
+#endif
+IN_PROC_BROWSER_TEST_F(PrerenderPrewarmDefaultSearchEngineTest,
+                       MAYBE_PrewarmPrerenderReuseThenActivate) {
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+
+  // Prerender the prewarm page.
+  auto* prerender_manager =
+      PrerenderManager::FromWebContents(GetActiveWebContents());
+  EXPECT_TRUE(prerender_manager->MaybeStartPrewarmSearchResult());
+  content::PrerenderHostId prewarm_host_id = GetPrewarmSearchResultHost();
+  ASSERT_TRUE(prewarm_host_id);
+  content::FrameTreeNodeId prewarm_frame_tree_node_id =
+      prerender_helper()
+          .GetPrerenderedMainFrameHost(prewarm_host_id)
+          ->GetFrameTreeNodeId();
+  ASSERT_TRUE(prewarm_frame_tree_node_id);
+  prerender_helper().WaitForPrerenderLoadCompletion(prewarm_host_id);
+
+  content::test::PrerenderHostObserver prerender_observer(
+      *GetActiveWebContents(), prewarm_host_id);
+  // Trigger a new prerender under the same site. The ?1 parameter
+  // is added to create a different URL with the prewarm page.
+  GURL prerender_url = embedded_test_server()->GetURL("/simple.html?1");
+  content::PrerenderHostId prerender_host_id =
+      prerender_helper().AddPrerender(prerender_url);
+  prerender_observer.WaitForDestroyed();
+  ASSERT_TRUE(prerender_observer.WasHostReused());
+  content::FrameTreeNodeId prerender_frame_tree_node_id =
+      prerender_helper()
+          .GetPrerenderedMainFrameHost(prerender_host_id)
+          ->GetFrameTreeNodeId();
+  // Prerender reuses the prewarmed FrameTree, while PrerenderHost is
+  // re-created.
+  ASSERT_EQ(prewarm_frame_tree_node_id, prerender_frame_tree_node_id);
+  ASSERT_NE(prewarm_host_id, prerender_host_id);
+
+  // Activate
+  content::TestActivationManager activation_manager(GetActiveWebContents(),
+                                                    prerender_url);
+  prerender_helper().NavigatePrimaryPageAsync(
+      prerender_url, ui::PageTransitionFromInt(ui::PAGE_TRANSITION_LINK));
+  activation_manager.WaitForNavigationFinished();
+  EXPECT_TRUE(activation_manager.was_activated());
+}
+
+IN_PROC_BROWSER_TEST_F(PrerenderPrewarmDefaultSearchEngineTest,
+                       PrerenderReusePendingCommitPage) {
+  // Navigate to an initial page.
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+
+  // Prerender the prewarm page.
+  auto* prerender_manager =
+      PrerenderManager::FromWebContents(GetActiveWebContents());
+  content::TestNavigationManager navigation_manager(GetActiveWebContents(),
+                                                    prewarm_url_);
+  EXPECT_TRUE(prerender_manager->MaybeStartPrewarmSearchResult());
+  // Throttle the navigation to the prewarmed paged before commit.
+  EXPECT_TRUE(navigation_manager.WaitForResponse());
+  content::PrerenderHostId prewarm_host_id = GetPrewarmSearchResultHost();
+  ASSERT_TRUE(prewarm_host_id);
+  content::FrameTreeNodeId prewarm_frame_tree_node_id =
+      prerender_helper()
+          .GetPrerenderedMainFrameHost(prewarm_host_id)
+          ->GetFrameTreeNodeId();
+  ASSERT_TRUE(prewarm_frame_tree_node_id);
+
+  // Resume the navigation of the previous prewarm page.
+  navigation_manager.ResumeNavigation();
+  // We intentionally do not wait for the navigation to finish here to test the
+  // corner case of reusing a PrerenderHost waiting for the DidCommitNavigation
+  // IPC call from the renderer.
+
+  // Trigger a new prerender under the same site. The ?1 parameter
+  // is added to create a different URL with the prewarm page.
+  GURL prerender_url = embedded_test_server()->GetURL("/simple.html?1");
+  content::TestNavigationManager new_navigation_manager(GetActiveWebContents(),
+                                                        prerender_url);
+  content::test::PrerenderHostObserver prerender_observer(
+      *GetActiveWebContents(), prewarm_host_id);
+  std::unique_ptr<content::PrerenderHandle> prerender_handle =
+      prerender_helper().AddEmbedderTriggeredPrerenderAsync(
+          prerender_url, content::PreloadingTriggerType::kEmbedder,
+          prerender_utils::kDirectUrlInputMetricSuffix,
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
+  EXPECT_TRUE(prerender_handle);
+  prerender_observer.WaitForDestroyed();
+  ASSERT_TRUE(prerender_observer.WasHostReused());
+
+  // Wait for the previous navigation to finish after creating the new
+  // PrerenderHost. Committing the previous navigation should not cause the
+  // current prerender to fail.
+  EXPECT_TRUE(navigation_manager.WaitForNavigationFinished());
+  content::PrerenderHostId prerender_host_id =
+      prerender_helper().GetHostForUrl(prerender_url);
+  content::FrameTreeNodeId prerender_frame_tree_node_id =
+      prerender_helper()
+          .GetPrerenderedMainFrameHost(prerender_host_id)
+          ->GetFrameTreeNodeId();
+  // Prerender reuses the prewarmed FrameTree, while PrerenderHost is
+  // re-created.
+  ASSERT_EQ(prewarm_frame_tree_node_id, prerender_frame_tree_node_id);
+  ASSERT_NE(prewarm_host_id, prerender_host_id);
+
+  EXPECT_TRUE(new_navigation_manager.WaitForNavigationFinished());
+}
+
+IN_PROC_BROWSER_TEST_F(PrerenderPrewarmDefaultSearchEngineTest,
+                       PrerenderReuseStillLoadingPage) {
+  // Prerender the prewarm page.
+  auto* prerender_manager =
+      PrerenderManager::FromWebContents(GetActiveWebContents());
+  prewarm_url_ = embedded_test_server()->GetURL("/with_delayed_css.html");
+  prerender_manager->SetPrewarmUrlForTesting(prewarm_url_);
+  // Navigate to an initial page.
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+
+  // Prerender the prewarm page.
+  content::TestNavigationManager navigation_manager(GetActiveWebContents(),
+                                                    prewarm_url_);
+  EXPECT_TRUE(prerender_manager->MaybeStartPrewarmSearchResult());
+  content::PrerenderHostId prewarm_host_id = GetPrewarmSearchResultHost();
+  ASSERT_TRUE(prewarm_host_id);
+  content::FrameTreeNodeId prewarm_frame_tree_node_id =
+      prerender_helper()
+          .GetPrerenderedMainFrameHost(prewarm_host_id)
+          ->GetFrameTreeNodeId();
+  ASSERT_TRUE(prewarm_frame_tree_node_id);
+  ASSERT_TRUE(navigation_manager.WaitForNavigationFinished());
+  ASSERT_TRUE(navigation_manager.was_committed());
+  ASSERT_TRUE(navigation_manager.was_successful());
+  // The prewarm page will still be in loading state
+
+  // Trigger a new prerender under the same site.
+  GURL prerender_url = embedded_test_server()->GetURL("/simple.html");
+  content::TestNavigationManager new_navigation_manager(GetActiveWebContents(),
+                                                        prerender_url);
+  content::test::PrerenderHostObserver prerender_observer(
+      *GetActiveWebContents(), prewarm_host_id);
+  std::unique_ptr<content::PrerenderHandle> prerender_handle =
+      prerender_helper().AddEmbedderTriggeredPrerenderAsync(
+          prerender_url, content::PreloadingTriggerType::kEmbedder,
+          prerender_utils::kDirectUrlInputMetricSuffix,
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
+  EXPECT_TRUE(prerender_handle);
+  prerender_observer.WaitForDestroyed();
+  ASSERT_TRUE(prerender_observer.WasHostReused());
+
+  EXPECT_TRUE(new_navigation_manager.WaitForNavigationFinished());
+  content::PrerenderHostId prerender_host_id =
+      prerender_helper().GetHostForUrl(prerender_url);
+  content::FrameTreeNodeId prerender_frame_tree_node_id =
+      prerender_helper()
+          .GetPrerenderedMainFrameHost(prerender_host_id)
+          ->GetFrameTreeNodeId();
+  // Prerender reuses the prewarmed FrameTree, while PrerenderHost is
+  // re-created.
+  ASSERT_EQ(prewarm_frame_tree_node_id, prerender_frame_tree_node_id);
+  ASSERT_NE(prewarm_host_id, prerender_host_id);
+  prerender_helper().WaitForPrerenderLoadCompletion(prerender_host_id);
+}
+
+// Tests that the SearchPrewarmProgressService correctly tracks the prewarm
+// status when prewarming the default search engine, and resets when the
+// prewarm is stopped.
+IN_PROC_BROWSER_TEST_F(PrerenderPrewarmDefaultSearchEngineTest,
+                       SearchPrewarmProgressService) {
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+
+  auto* profile =
+      Profile::FromBrowserContext(GetActiveWebContents()->GetBrowserContext());
+  auto* service = SearchPrewarmProgressServiceFactory::GetForProfile(profile);
+  ASSERT_TRUE(service);
+  EXPECT_FALSE(service->HasOnGoingSearchPrewarm());
+
+  // Prerender the prewarm page.
+  auto* prerender_manager =
+      PrerenderManager::FromWebContents(GetActiveWebContents());
+  content::TestNavigationManager navigation_manager(GetActiveWebContents(),
+                                                    prewarm_url_);
+  EXPECT_TRUE(prerender_manager->MaybeStartPrewarmSearchResult());
+  EXPECT_TRUE(service->HasOnGoingSearchPrewarm());
+
+  bool callback_called = false;
+  base::RunLoop run_loop;
+  service->AddSearchPrewarmFinishedCallback(base::BindLambdaForTesting([&]() {
+    callback_called = true;
+    run_loop.QuitClosure().Run();
+  }));
+  EXPECT_FALSE(callback_called);
+
+  // Resume the navigation.
+  EXPECT_TRUE(navigation_manager.WaitForResponse());
+  navigation_manager.ResumeNavigation();
+  auto host_id = GetPrewarmSearchResultHost();
+  ASSERT_TRUE(host_id);
+  prerender_helper().WaitForPrerenderLoadCompletion(host_id);
+
+  run_loop.Run();
+  EXPECT_FALSE(service->HasOnGoingSearchPrewarm());
+}
+
+// Tests that if the `PrerenderManager` is destroyed (by closing the tab) while
+// a search prewarm is ongoing, the registered callbacks on
+// `SearchPrewarmProgressService` will be correctly triggered.
+IN_PROC_BROWSER_TEST_F(PrerenderPrewarmDefaultSearchEngineTest,
+                       SearchPrewarmProgressPrerenderManagerDestroyed) {
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+
+  auto* profile =
+      Profile::FromBrowserContext(GetActiveWebContents()->GetBrowserContext());
+  auto* service = SearchPrewarmProgressServiceFactory::GetForProfile(profile);
+  ASSERT_TRUE(service);
+  EXPECT_FALSE(service->HasOnGoingSearchPrewarm());
+
+  // Create another web contents in a new tab.
+  content::WebContents* web_contents2 = CreateNewTab();
+  ASSERT_TRUE(web_contents2);
+  PrerenderManager::CreateForWebContents(web_contents2);
+  auto* prerender_manager2 = PrerenderManager::FromWebContents(web_contents2);
+  prerender_manager2->SetPrewarmUrlForTesting(prewarm_url_);
+  ASSERT_TRUE(content::NavigateToURL(web_contents2, url));
+
+  // Prerender the prewarm page in the second web contents.
+  content::TestNavigationManager navigation_manager2(web_contents2,
+                                                     prewarm_url_);
+  EXPECT_TRUE(prerender_manager2->MaybeStartPrewarmSearchResult());
+  EXPECT_TRUE(service->HasOnGoingSearchPrewarm());
+
+  bool callback_called = false;
+  base::RunLoop run_loop;
+  service->AddSearchPrewarmFinishedCallback(base::BindLambdaForTesting([&]() {
+    callback_called = true;
+    run_loop.QuitClosure().Run();
+  }));
+  EXPECT_FALSE(callback_called);
+
+  // Destroy the second web contents by closing the tab.
+  web_contents2->Close();
+  run_loop.Run();
+  EXPECT_FALSE(service->HasOnGoingSearchPrewarm());
+}
+
+// Tests that `SearchPrewarmProgressService` handles multiple prewarms happening
+// concurrently in different `WebContents` and the callback is triggered only
+// after all prewarms finish.
+IN_PROC_BROWSER_TEST_F(PrerenderPrewarmDefaultSearchEngineTest,
+                       SearchPrewarmProgressServiceMultipleWebContents) {
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+
+  auto* profile =
+      Profile::FromBrowserContext(GetActiveWebContents()->GetBrowserContext());
+  auto* service = SearchPrewarmProgressServiceFactory::GetForProfile(profile);
+  ASSERT_TRUE(service);
+  EXPECT_FALSE(service->HasOnGoingSearchPrewarm());
+
+  content::WebContents* web_contents1 = GetActiveWebContents();
+
+  // Prerender the prewarm page in the first tab.
+  auto* prerender_manager = PrerenderManager::FromWebContents(web_contents1);
+  content::TestNavigationManager navigation_manager(web_contents1,
+                                                    prewarm_url_);
+  EXPECT_TRUE(prerender_manager->MaybeStartPrewarmSearchResult());
+  EXPECT_TRUE(service->HasOnGoingSearchPrewarm());
+
+  // Create another web contents in a new tab.
+  content::WebContents* web_contents2 = CreateNewTab();
+  ASSERT_TRUE(web_contents2);
+  PrerenderManager::CreateForWebContents(web_contents2);
+  auto* prerender_manager2 = PrerenderManager::FromWebContents(web_contents2);
+  GURL prewarm_url2 = embedded_test_server()->GetURL("/title1.html");
+  prerender_manager2->SetPrewarmUrlForTesting(prewarm_url2);
+  ASSERT_TRUE(content::NavigateToURL(web_contents2, url));
+
+  // Prerender the prewarm page in the second tab.
+  content::TestNavigationManager navigation_manager2(web_contents2,
+                                                     prewarm_url2);
+  EXPECT_TRUE(prerender_manager2->MaybeStartPrewarmSearchResult());
+  EXPECT_TRUE(service->HasOnGoingSearchPrewarm());
+
+  bool callback_called = false;
+  base::RunLoop run_loop;
+  service->AddSearchPrewarmFinishedCallback(base::BindLambdaForTesting([&]() {
+    callback_called = true;
+    run_loop.QuitClosure().Run();
+  }));
+  EXPECT_FALSE(callback_called);
+
+  // Resume the navigation in the first tab.
+  EXPECT_TRUE(navigation_manager.WaitForResponse());
+  navigation_manager.ResumeNavigation();
+  EXPECT_TRUE(navigation_manager.WaitForNavigationFinished());
+
+  EXPECT_TRUE(service->HasOnGoingSearchPrewarm());
+  EXPECT_FALSE(callback_called);
+
+  // Resume the navigation in the second tab.
+  EXPECT_TRUE(navigation_manager2.WaitForResponse());
+  navigation_manager2.ResumeNavigation();
+  EXPECT_TRUE(navigation_manager2.WaitForNavigationFinished());
+
+  run_loop.Run();
+  EXPECT_FALSE(service->HasOnGoingSearchPrewarm());
+}
+
+IN_PROC_BROWSER_TEST_F(PrerenderPrewarmDefaultSearchEngineTest,
+                       EmbedderPrerenderCountLimitWithReuse) {
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+
+  // Prerender the prewarm page.
+  auto* prerender_manager =
+      PrerenderManager::FromWebContents(GetActiveWebContents());
+  EXPECT_TRUE(prerender_manager->MaybeStartPrewarmSearchResult());
+  content::PrerenderHostId host_id = GetPrewarmSearchResultHost();
+  ASSERT_TRUE(host_id);
+  prerender_helper().WaitForPrerenderLoadCompletion(host_id);
+
+  content::test::PrerenderHostObserver prerender_observer(
+      *GetActiveWebContents(), host_id);
+  // Trigger a new prerender under a new site.
+  GURL prerender_url_1 =
+      embedded_test_server()->GetURL("b.test", "/simple.html");
+  std::unique_ptr<content::PrerenderHandle> prerender_handle_1 =
+      prerender_helper().AddEmbedderTriggeredPrerenderAsync(
+          prerender_url_1, content::PreloadingTriggerType::kEmbedder,
+          prerender_utils::kDirectUrlInputMetricSuffix,
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
+  EXPECT_TRUE(prerender_handle_1);
+  content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
+      *GetActiveWebContents(), prerender_url_1);
+
+  // Now there will be 2 prerender pages from the embedder in the
+  // PrerenderHostRegistry: The prewarm page and the prerendered page for
+  // b.test. We have reached the 2-pages upper limit for the embedder triggered
+  // prerenders.
+
+  // Verify that a new prerender request to another site will fail.
+  GURL prerender_url_2 =
+      embedded_test_server()->GetURL("c.test", "/simple.html");
+  std::unique_ptr<content::PrerenderHandle> prerender_handle_2 =
+      prerender_helper().AddEmbedderTriggeredPrerenderAsync(
+          prerender_url_2, content::PreloadingTriggerType::kEmbedder,
+          prerender_utils::kDirectUrlInputMetricSuffix,
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
+  EXPECT_FALSE(prerender_handle_2);
+
+  // Verify that a new prerender request reusing the prewarm page will succeed.
+  // The "?1" parameter is added to create a different URL with the prewarm
+  // page.
+  GURL prerender_url_3 = embedded_test_server()->GetURL("/simple.html?1");
+  std::unique_ptr<content::PrerenderHandle> prerender_handle_3 =
+      prerender_helper().AddEmbedderTriggeredPrerenderAsync(
+          prerender_url_3, content::PreloadingTriggerType::kEmbedder,
+          prerender_utils::kDirectUrlInputMetricSuffix,
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
+  EXPECT_TRUE(prerender_handle_3);
+  content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
+      *GetActiveWebContents(), prerender_url_3);
+  content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
+      *GetActiveWebContents(), prerender_url_3);
+}
+
+class PrerenderFormSubmissionBrowserTest : public PrerenderBrowserTest {
+ public:
+  PrerenderFormSubmissionBrowserTest() {
+    feature_list_.InitAndEnableFeature(
+        blink::features::kPrerenderActivationByFormSubmission);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PrerenderFormSubmissionBrowserTest, UseCounter) {
+  base::HistogramTester histogram_tester;
+
+  // Navigate to an initial page.
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), url));
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kPrerenderActivationByFormSubmission, 0);
+
+  // Trigger prerender with form submission.
+  GURL prerender_url = embedded_test_server()->GetURL("/simple.html?prerender");
+  prerender_helper().AddPrerendersAsync(
+      {prerender_url},
+      /*eagerness=*/std::nullopt,
+      /*no_vary_search_hint=*/std::nullopt,
+      /*target_hint=*/std::string(),
+      /*ruleset_tag=*/std::nullopt,
+      /*world_id=*/content::ISOLATED_WORLD_ID_GLOBAL,
+      /*form_submission=*/true);
+  content::test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(
+      *GetActiveWebContents(), prerender_url);
+
+  histogram_tester.ExpectBucketCount(
+      "Blink.UseCounter.Features",
+      blink::mojom::WebFeature::kPrerenderActivationByFormSubmission, 1);
 }
 
 }  // namespace

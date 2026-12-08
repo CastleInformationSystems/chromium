@@ -17,6 +17,7 @@
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
+#include "mojo/public/cpp/bindings/binder_map.h"
 #include "ui/base/buildflags.h"
 #include "ui/base/cursor/cursor_factory.h"
 #include "ui/base/dragdrop/os_exchange_data_provider_factory_ozone.h"
@@ -27,9 +28,9 @@
 #include "ui/events/devices/device_data_manager.h"
 #include "ui/events/event.h"
 #include "ui/events/ozone/layout/keyboard_layout_engine_manager.h"
-#include "ui/gfx/buffer_format_util.h"
+#include "ui/gfx/buffer_types.h"
 #include "ui/gfx/linux/client_native_pixmap_dmabuf.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/ozone/common/base_keyboard_hook.h"
 #include "ui/ozone/common/features.h"
 #include "ui/ozone/platform/wayland/common/drm_render_node_handle.h"
@@ -58,6 +59,7 @@
 #include "ui/ozone/public/input_controller.h"
 #include "ui/ozone/public/ozone_platform.h"
 #include "ui/ozone/public/platform_menu_utils.h"
+#include "ui/ozone/public/platform_session_manager.h"
 #include "ui/ozone/public/stub_input_controller.h"
 #include "ui/ozone/public/system_input_injector.h"
 #include "ui/platform_window/platform_window_init_properties.h"
@@ -78,6 +80,9 @@
 namespace ui {
 
 namespace {
+
+constexpr char kDisableAcceleratedSubwindowsForTesting[] =
+    "disable-accelerated-subwindows-for-testing";
 
 class OzonePlatformWayland : public OzonePlatform,
                              public OSExchangeDataProviderFactoryOzone {
@@ -175,7 +180,8 @@ class OzonePlatformWayland : public OzonePlatform,
   std::unique_ptr<InputMethod> CreateInputMethod(
       ImeKeyEventDispatcher* ime_key_event_dispatcher,
       gfx::AcceleratedWidget widget) override {
-    return std::make_unique<InputMethodAuraLinux>(ime_key_event_dispatcher);
+    return std::make_unique<InputMethodAuraLinux>(ime_key_event_dispatcher,
+                                                  widget);
   }
 
   PlatformMenuUtils* GetPlatformMenuUtils() override {
@@ -184,7 +190,7 @@ class OzonePlatformWayland : public OzonePlatform,
 
   WaylandUtils* GetPlatformUtils() override { return wayland_utils_.get(); }
 
-  bool IsNativePixmapConfigSupported(gfx::BufferFormat format,
+  bool IsNativePixmapConfigSupported(viz::SharedImageFormat format,
                                      gfx::BufferUsage usage) const override {
 #if defined(WAYLAND_GBM)
     // If there is no drm render node device available, native pixmaps are not
@@ -193,7 +199,7 @@ class OzonePlatformWayland : public OzonePlatform,
       return false;
 
     // When OzonePlatform instance is called from GPU process,
-    // |supported_buffer_formats_| is empty. Supported buffer formats are sent
+    // |supported_formats_| is empty. Supported shared image formats are sent
     // to |buffer_manager_| via IPC after gpu service init in that case.
     if (buffer_manager_) {
       if (!buffer_manager_->SupportsFormat(format)) {
@@ -205,12 +211,11 @@ class OzonePlatformWayland : public OzonePlatform,
       // imported as wl_buffer.
       auto* gbm_device = buffer_manager_->GetGbmDevice();
       if (!gbm_device || !gbm_device->CanCreateBufferForFormat(
-                             GetFourCCFormatFromBufferFormat(format))) {
+                             GetFourCCFormatFromSharedImageFormat(format))) {
         return false;
       }
     } else {
-      if (supported_buffer_formats_.find(format) ==
-          supported_buffer_formats_.end()) {
+      if (supported_formats_.find(format) == supported_formats_.end()) {
         return false;
       }
     }
@@ -284,13 +289,13 @@ class OzonePlatformWayland : public OzonePlatform,
     }
 
     buffer_manager_connector_ = std::make_unique<WaylandBufferManagerConnector>(
-        connection_->buffer_manager_host());
+        connection_.get(), connection_->buffer_manager_host());
     cursor_factory_ = std::make_unique<WaylandCursorFactory>(connection_.get());
     input_controller_ = std::make_unique<StubInputController>();
     gpu_platform_support_host_.reset(CreateStubGpuPlatformSupportHost());
 
-    supported_buffer_formats_ =
-        connection_->buffer_manager_host()->GetSupportedBufferFormats();
+    supported_formats_ =
+        connection_->buffer_manager_host()->GetSupportedSharedImageFormats();
     linux_ui_delegate_ =
         std::make_unique<LinuxUiDelegateWayland>(connection_.get());
 
@@ -397,19 +402,33 @@ class OzonePlatformWayland : public OzonePlatform,
       properties.needs_background_image =
           connection_->ShouldUseOverlayDelegation() &&
           connection_->viewporter();
-      properties.supports_subwindows_as_accelerated_widgets = true;
+
+      properties.supports_subwindows_as_accelerated_widgets =
+          !base::CommandLine::ForCurrentProcess()->HasSwitch(
+              // TODO(crbug.com/334413759) This switch is used in
+              // testing/xvfb.py to disable accelerated subwindows when running
+              // tests in weston, as the tests still have some issues there with
+              // this feature enabled.
+              kDisableAcceleratedSubwindowsForTesting);
       properties.supports_per_window_scaling =
           (connection_->UsePerSurfaceScaling() &&
            override_supports_per_window_scaling_for_test ==
                SupportsForTest::kNotSet) ||
           (override_supports_per_window_scaling_for_test ==
            SupportsForTest::kYes);
+      properties.supports_session_management =
+          connection_->SupportsSessionManagement();
+
+      GetSessionManager();
 
       if (surface_factory_) {
         DCHECK(has_initialized_gpu());
         properties.supports_native_pixmaps =
             surface_factory_->SupportsNativePixmaps();
       }
+
+      properties.supports_global_application_menus =
+          connection_->org_kde_kwin_appmenu_manager() != nullptr;
     } else if (buffer_manager_) {
       DCHECK(has_initialized_gpu());
       // These properties are set when the GetPlatformRuntimeProperties is
@@ -465,11 +484,12 @@ class OzonePlatformWayland : public OzonePlatform,
   }
 
   void PostMainMessageLoopRun() override {
-    // TODO(b/324294360): This will cause a lot of dangling pointers, which
-    // breaks linux wayland bot. Fix them and enable on linux as well.
-#if BUILDFLAG(IS_CHROMEOS) || !PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
+    linux_ui_delegate_.reset();
+    wayland_utils_.reset();
+    menu_utils_.reset();
+    buffer_manager_connector_.reset();
+    cursor_factory_.reset();
     connection_.reset();
-#endif
   }
 
   std::unique_ptr<PlatformKeyboardHook> CreateKeyboardHook(
@@ -490,6 +510,10 @@ class OzonePlatformWayland : public OzonePlatform,
       case PlatformKeyboardHookTypes::kMedia:
         return nullptr;
     }
+  }
+
+  PlatformSessionManager* GetSessionManager() override {
+    return connection_->session_manager();
   }
 
   // OSExchangeDataProviderFactoryOzone:
@@ -521,9 +545,9 @@ class OzonePlatformWayland : public OzonePlatform,
   std::unique_ptr<WaylandOverlayManager> overlay_manager_;
   std::unique_ptr<WaylandGLEGLUtility> gl_egl_utility_;
 
-  // Provides supported buffer formats for native gpu memory buffers
+  // Provides supported shared image formats for native gpu memory buffers
   // framework.
-  wl::BufferFormatsWithModifiersMap supported_buffer_formats_;
+  wl::SharedImageFormatsWithModifiersMap supported_formats_;
 
 #if defined(WAYLAND_GBM)
   // This is used both in the gpu and browser processes to find out if a drm

@@ -4,30 +4,38 @@
 
 #include "extensions/browser/extension_util.h"
 
+#include <algorithm>
+
 #include "base/barrier_closure.h"
 #include "base/command_line.h"
 #include "base/no_destructor.h"
+#include "base/strings/string_util.h"
 #include "build/chromeos_buildflags.h"
 #include "components/crx_file/id_util.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/child_process_security_policy.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/storage_partition_config.h"
+#include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
-#include "extensions/browser/extension_util.h"
 #include "extensions/browser/extensions_browser_client.h"
+#include "extensions/browser/process_manager.h"
+#include "extensions/browser/process_map.h"
 #include "extensions/browser/script_injection_tracker.h"
 #include "extensions/browser/ui_util.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_id.h"
+#include "extensions/common/extension_set.h"
 #include "extensions/common/feature_switch.h"
 #include "extensions/common/features/feature.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/manifest_handlers/incognito_info.h"
 #include "extensions/common/manifest_handlers/shared_module_info.h"
+#include "extensions/common/mojom/manifest.mojom.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/switches.h"
 #include "extensions/grit/extensions_browser_resources.h"
@@ -59,6 +67,13 @@ bool IsSigninProfileTestExtensionOnTestImage(const Extension* extension) {
   return true;
 }
 #endif
+
+// Returns `true` if `extension` was installed from the webstore, otherwise
+// false.
+bool ExtensionIsFromWebstore(const Extension& extension) {
+  return extension.from_webstore() && !extension.was_installed_by_default() &&
+         extension.location() == mojom::ManifestLocation::kInternal;
+}
 
 }  // namespace
 
@@ -120,19 +135,49 @@ bool CanCrossIncognito(const Extension* extension,
          !IncognitoInfo::IsSplitMode(extension);
 }
 
+bool IsExtensionIdle(const std::string& extension_id,
+                     content::BrowserContext* context) {
+  std::vector<std::string> ids_to_check;
+  ids_to_check.push_back(extension_id);
+
+  const Extension* extension =
+      ExtensionRegistry::Get(context)->enabled_extensions().GetByID(
+          extension_id);
+  if (extension && extension->is_shared_module()) {
+    // We have to check all the extensions that use this shared module for idle
+    // to tell whether it is really 'idle'.
+    std::unique_ptr<ExtensionSet> dependents =
+        ExtensionSystem::Get(context)->GetDependentExtensions(extension);
+    for (const auto& dependent : *dependents) {
+      ids_to_check.push_back(dependent->id());
+    }
+  }
+
+  ProcessManager* process_manager = ProcessManager::Get(context);
+  ProcessMap* process_map = ProcessMap::Get(context);
+  for (const auto& id : ids_to_check) {
+    ExtensionHost* host = process_manager->GetBackgroundHostForExtension(id);
+    if (host) {
+      return false;
+    }
+
+    if (!process_manager->GetRenderFrameHostsForExtension(id).empty()) {
+      return false;
+    }
+
+    // TODO(devlin): We can probably remove the checks above (for background
+    // hosts and frame hosts). If an extension has any active frames, it should
+    // have a dedicated process.
+    if (process_map->ExtensionHasProcess(id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool IsPromptingEnabled() {
   return FeatureSwitch::prompt_for_external_extensions()->IsEnabled();
 }
-
-#if BUILDFLAG(IS_ANDROID)
-void InitExtensionSystemForIncognitoSplit(
-    content::BrowserContext* incognito_context) {
-  ExtensionSystem* extension_system = ExtensionSystem::Get(incognito_context);
-  if (!extension_system->is_ready()) {
-    extension_system->InitForRegularProfile(/*extensions_enabled=*/true);
-  }
-}
-#endif
 
 bool AllowFileAccess(const ExtensionId& extension_id,
                      content::BrowserContext* context) {
@@ -199,7 +244,7 @@ bool MapUrlToLocalFilePath(const ExtensionSet* extensions,
   // only handles a subset of the urls.
   if (!use_blocking_api) {
     if (file_url.SchemeIs(kExtensionScheme)) {
-      std::string path = file_url.path();
+      std::string path = file_url.GetPath();
       base::TrimString(path, "/", &path);  // Remove first slash
       *file_path = extension->path().AppendASCII(path);
       return true;
@@ -207,7 +252,7 @@ bool MapUrlToLocalFilePath(const ExtensionSet* extensions,
     return false;
   }
 
-  std::string path = file_url.path();
+  std::string path = file_url.GetPath();
   ExtensionResource resource;
 
   if (SharedModuleInfo::IsImportedPath(path)) {
@@ -324,8 +369,10 @@ const gfx::ImageSkia& GetDefaultExtensionIcon() {
 ExtensionId GetExtensionIdForSiteInstance(
     content::SiteInstance& site_instance) {
   // <webview> guests always store the ExtensionId in the partition domain.
-  if (site_instance.IsGuest()) {
-    return site_instance.GetStoragePartitionConfig().partition_domain();
+  if (site_instance.GetSecurityPrincipal().IsGuest()) {
+    return site_instance.GetSecurityPrincipal()
+        .GetStoragePartitionConfig()
+        .partition_domain();
   }
 
   // This works for both apps and extensions because the site has been
@@ -337,7 +384,7 @@ ExtensionId GetExtensionIdForSiteInstance(
 
   // Navigating to a disabled (or uninstalled or not-yet-installed) extension
   // will set the site URL to chrome-extension://invalid.
-  ExtensionId maybe_extension_id = site_url.host();
+  ExtensionId maybe_extension_id = site_url.GetHost();
   if (maybe_extension_id == "invalid") {
     return ExtensionId();
   }
@@ -358,7 +405,7 @@ std::string GetExtensionIdFromFrame(
     return std::string();
   }
 
-  return site.host();
+  return site.GetHost();
 }
 
 bool CanRendererHostExtensionOrigin(int render_process_id,
@@ -456,7 +503,7 @@ bool CanRendererActOnBehalfOfExtension(
     //
     // GuestView is explicitly excluded, because we don't want to allow
     // GuestViews to spoof the extension id of their host.
-    if (!site_instance.IsGuest() &&
+    if (!site_instance.GetSecurityPrincipal().IsGuest() &&
         extension_id == util::GetExtensionIdForSiteInstance(site_instance)) {
       return true;
     }
@@ -486,6 +533,16 @@ bool IsAppLaunchableWithoutEnabling(const ExtensionId& extension_id,
                                     content::BrowserContext* context) {
   return ExtensionRegistry::Get(context)->enabled_extensions().Contains(
       extension_id);
+}
+
+bool AnyCurrentlyInstalledExtensionIsFromWebstore(
+    content::BrowserContext* context) {
+  const ExtensionSet previously_installed_extensions =
+      ExtensionRegistry::Get(context)->GenerateInstalledExtensionsSet();
+  return std::ranges::any_of(previously_installed_extensions,
+                             [](const auto& extension_ptr) {
+                               return ExtensionIsFromWebstore(*extension_ptr);
+                             });
 }
 
 }  // namespace util

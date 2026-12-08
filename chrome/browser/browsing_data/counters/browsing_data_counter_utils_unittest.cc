@@ -9,14 +9,17 @@
 
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/browsing_data/counters/cache_counter.h"
 #include "chrome/browser/browsing_data/counters/signin_data_counter.h"
 #include "chrome/browser/browsing_data/counters/site_data_counter.h"
+#include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/browsing_data/core/features.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/consent_level.h"
@@ -24,6 +27,7 @@
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
+#include "components/sync/base/features.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/test/test_sync_service.h"
 #include "content/public/test/browser_task_environment.h"
@@ -209,8 +213,7 @@ TEST_F(BrowsingDataCounterUtilsTest, DeletePasswordsAndSigninData) {
 
   auto password_store =
       base::MakeRefCounted<password_manager::TestPasswordStore>();
-  password_store->Init(GetProfile()->GetPrefs(),
-                       /*affiliated_match_helper=*/nullptr);
+  password_store->Init(/*affiliated_match_helper=*/nullptr);
 
   // This counter does not really count anything; we just need a reference to
   // pass to the SigninDataResult ctor.
@@ -331,16 +334,18 @@ class CookieBrowsingDataCounterUtilsTest : public BrowsingDataCounterUtilsTest {
   enum class SigninState {
     kSignedOut,
     kAccountAware,
-    kImplicitSignin,  // Legacy Dice automatic signin.
-    kExplicitSignin,
+    kSignin,
     kSigninPending,
+    // TODO(crbug.com/417950948): Remove sync-related states.
     kSyncing,
     kSyncPaused
   };
 
   struct TestCase {
+    int num_sites;
     SigninState signin_state = SigninState::kSignedOut;
-    bool expects_exception_text = false;
+    std::string expected_output;
+    bool signout_allowed = true;
   };
 
   void SetSignedOutState(syncer::TestSyncService* test_sync_service) {
@@ -362,13 +367,11 @@ class CookieBrowsingDataCounterUtilsTest : public BrowsingDataCounterUtilsTest {
       signin::ConsentLevel consent_level,
       signin::IdentityTestEnvironment* identity_test_env,
       syncer::TestSyncService* test_sync_service,
-      PrefService* prefs,
-      bool explicit_signin) {
+      PrefService* prefs) {
     CoreAccountInfo account_info =
         identity_test_env->MakePrimaryAccountAvailable("user@gmail.com",
                                                        consent_level);
     test_sync_service->SetSignedIn(consent_level, account_info);
-    prefs->SetBoolean(prefs::kExplicitBrowserSignin, explicit_signin);
     return account_info;
   }
 
@@ -377,8 +380,7 @@ class CookieBrowsingDataCounterUtilsTest : public BrowsingDataCounterUtilsTest {
                              PrefService* prefs) {
     CoreAccountInfo account_info =
         SetSignedInState(signin::ConsentLevel::kSignin, identity_test_env,
-                         test_sync_service, prefs,
-                         /*explicit_signin=*/true);
+                         test_sync_service, prefs);
     identity_test_env->UpdatePersistentErrorOfRefreshTokenForAccount(
         account_info.account_id,
         GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
@@ -395,21 +397,24 @@ class CookieBrowsingDataCounterUtilsTest : public BrowsingDataCounterUtilsTest {
                           PrefService* prefs) {
     CoreAccountInfo account_info =
         SetSignedInState(signin::ConsentLevel::kSync, identity_test_env,
-                         test_sync_service, prefs,
-                         /*explicit_signin=*/true);
+                         test_sync_service, prefs);
     identity_test_env->UpdatePersistentErrorOfRefreshTokenForAccount(
         account_info.account_id,
         GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
             GoogleServiceAuthError::InvalidGaiaCredentialsReason::
                 CREDENTIALS_REJECTED_BY_SERVER));
+    test_sync_service->SetPersistentAuthError();
     ASSERT_TRUE(
         identity_test_env->identity_manager()
             ->GetErrorStateOfRefreshTokenForAccount(account_info.account_id)
             .IsPersistentError());
+    ASSERT_EQ(syncer::SyncService::UserActionableError::kSignInNeedsUpdate,
+              test_sync_service->GetUserActionableError());
   }
 
   void VerifyTestCase(const TestCase& test_case) {
-    SCOPED_TRACE(base::StringPrintf("Test params: %d signin_state.",
+    SCOPED_TRACE(base::StringPrintf("Test params: %d site(s), %d signin_state.",
+                                    test_case.num_sites,
                                     static_cast<int>(test_case.signin_state)));
     // Setup the signin state.
     std::unique_ptr<TestingProfile> testing_profile =
@@ -426,6 +431,13 @@ class CookieBrowsingDataCounterUtilsTest : public BrowsingDataCounterUtilsTest {
               return std::make_unique<syncer::TestSyncService>();
             }));
 
+    if (!test_case.signout_allowed) {
+      SigninClient* client =
+          ChromeSigninClientFactory::GetForProfile(testing_profile.get());
+      client->set_is_clear_primary_account_allowed_for_testing(
+          SigninClient::SignoutDecision::CLEAR_PRIMARY_ACCOUNT_DISALLOWED);
+    }
+
     switch (test_case.signin_state) {
       case SigninState::kSignedOut:
         SetSignedOutState(test_sync_service);
@@ -433,26 +445,23 @@ class CookieBrowsingDataCounterUtilsTest : public BrowsingDataCounterUtilsTest {
       case SigninState::kAccountAware:
         SetAccountAwareState(identity_test_env, test_sync_service);
         break;
-      case SigninState::kExplicitSignin:
+      case SigninState::kSignin:
         SetSignedInState(signin::ConsentLevel::kSignin, identity_test_env,
-                         test_sync_service, testing_profile->GetPrefs(),
-                         /*explicit_signin=*/true);
-        break;
-      case SigninState::kImplicitSignin:
-        SetSignedInState(signin::ConsentLevel::kSignin, identity_test_env,
-                         test_sync_service, testing_profile->GetPrefs(),
-                         /*explicit_signin=*/false);
+                         test_sync_service, testing_profile->GetPrefs());
         break;
       case SigninState::kSigninPending:
         SetSigninPendingState(identity_test_env, test_sync_service,
                               testing_profile->GetPrefs());
         break;
       case SigninState::kSyncing:
+        CHECK(!base::FeatureList::IsEnabled(
+            syncer::kReplaceSyncPromosWithSignInPromos));
         SetSignedInState(signin::ConsentLevel::kSync, identity_test_env,
-                         test_sync_service, testing_profile->GetPrefs(),
-                         /*explicit_signin=*/true);
+                         test_sync_service, testing_profile->GetPrefs());
         break;
       case SigninState::kSyncPaused:
+        CHECK(!base::FeatureList::IsEnabled(
+            syncer::kReplaceSyncPromosWithSignInPromos));
         SetSyncPausedState(identity_test_env, test_sync_service,
                            testing_profile->GetPrefs());
         break;
@@ -464,56 +473,84 @@ class CookieBrowsingDataCounterUtilsTest : public BrowsingDataCounterUtilsTest {
                  browsing_data::ClearBrowsingDataTab::ADVANCED,
                  browsing_data::BrowsingDataCounter::ResultCallback());
 
-    browsing_data::BrowsingDataCounter::FinishedResult result0(&counter, 0);
-    EXPECT_EQ(GetChromeCounterTextFromResult(&result0, testing_profile.get()),
-              u"None");
-
-    browsing_data::BrowsingDataCounter::FinishedResult result1(&counter, 1);
-    browsing_data::BrowsingDataCounter::FinishedResult result42(&counter, 42);
-    std::u16string output1 =
-        GetChromeCounterTextFromResult(&result1, testing_profile.get());
-    std::u16string output42 =
-        GetChromeCounterTextFromResult(&result42, testing_profile.get());
-    if (test_case.expects_exception_text) {
-      EXPECT_EQ(output1,
-                u"From 1 site (you'll stay signed in to your Google Account)");
-      EXPECT_EQ(
-          output42,
-          u"From 42 sites (you'll stay signed in to your Google Account)");
-    } else {
-      EXPECT_EQ(output1, u"From 1 site ");
-      EXPECT_EQ(output42, u"From 42 sites ");
-    }
+    browsing_data::BrowsingDataCounter::FinishedResult result(
+        &counter, test_case.num_sites);
+    std::u16string output =
+        GetChromeCounterTextFromResult(&result, testing_profile.get());
+    EXPECT_EQ(output, base::ASCIIToUTF16(test_case.expected_output));
   }
 };
 
-
 TEST_F(CookieBrowsingDataCounterUtilsTest, CookieCounterResult) {
-  // This test assumes that the strings are served exactly as defined,
-  // i.e. that the locale is set to the default "en".
+  base::test::ScopedFeatureList feature;
+  feature.InitAndDisableFeature(browsing_data::features::kDbdRevampDesktop);
+  // This test assumes that the strings are served exactly as defined, i.e. that
+  // the locale is set to the default "en".
   ASSERT_EQ("en", TestingBrowserProcess::GetGlobal()->GetApplicationLocale());
 
   // Test the output for various forms of cookie results.
-  const struct TestCase kTestCases[] = {
-      {.signin_state = SigninState::kSignedOut,
-       .expects_exception_text = false},
-      {.signin_state = SigninState::kAccountAware,
-       .expects_exception_text = false},
-      {.signin_state = SigninState::kImplicitSignin,
-       .expects_exception_text = false},
-      {.signin_state = SigninState::kExplicitSignin,
-       .expects_exception_text = true},
-      {.signin_state = SigninState::kSigninPending,
-       .expects_exception_text = false},
-      {.signin_state = SigninState::kSyncing, .expects_exception_text = true},
-      {.signin_state = SigninState::kSyncPaused,
-       .expects_exception_text = false},
+  std::vector<TestCase> test_cases = {
+      {/*num_sites= */ 0, SigninState::kSignedOut, "None"},
+      {/*num_sites= */ 1, SigninState::kSignedOut, "From 1 site"},
+      {/*num_sites= */ 42, SigninState::kAccountAware, "From 42 sites"},
+      {/*num_sites= */ 5, SigninState::kSigninPending, "From 5 sites"},
+      {/*num_sites= */ 1, SigninState::kSignin,
+       "From 1 site (you'll stay signed in to your Google Account)"},
   };
 
-  for (const TestCase& test_case : kTestCases) {
+  if (!base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    test_cases.push_back(
+        {/*num_sites= */ 10, SigninState::kSyncPaused, "From 10 sites"});
+    test_cases.push_back(
+        {/*num_sites= */ 42, SigninState::kSyncing,
+         "From 42 sites (you'll stay signed in to your Google Account)"});
+    test_cases.push_back({/*num_sites= */ 0, SigninState::kSyncing, "None"});
+  }
+
+  for (const TestCase& test_case : test_cases) {
     VerifyTestCase(test_case);
   }
 }
+
+TEST_F(CookieBrowsingDataCounterUtilsTest, CookieCounterResult_RevampEnabled) {
+  base::test::ScopedFeatureList feature(
+      browsing_data::features::kDbdRevampDesktop);
+  // This test assumes that the strings are served exactly as defined, i.e. that
+  // the locale is set to the default "en".
+  ASSERT_EQ("en", TestingBrowserProcess::GetGlobal()->GetApplicationLocale());
+
+  // Test the output for various forms of cookie results.b
+  std::vector<TestCase> test_cases = {
+      {/*num_sites= */ 0, SigninState::kSignedOut, "None"},
+      {/*num_sites= */ 1, SigninState::kSignedOut, "From 1 site"},
+      {/*num_sites= */ 42, SigninState::kAccountAware, "From 42 sites"},
+      {/*num_sites= */ 5, SigninState::kSigninPending, "From 5 sites"},
+      {/*num_sites= */ 1, SigninState::kSignin,
+       "From 1 site. To delete Google cookies from this device, <a href=\"#\" "
+       "target=\"_blank\" id=\"signOutLink\">sign out of Chrome</a>."},
+  };
+
+  if (!base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    test_cases.push_back(
+        {/*num_sites= */ 10, SigninState::kSyncPaused, "From 10 sites"});
+    test_cases.push_back(
+        {/*num_sites= */ 42, SigninState::kSyncing,
+         "From 42 sites. To delete Google cookies from this device, <a "
+         "href=\"#\" target=\"_blank\" id=\"signOutLink\">sign out of "
+         "Chrome</a>."});
+    test_cases.push_back({/*num_sites= */ 0, SigninState::kSyncing, "None"});
+    test_cases.push_back({/*num_sites= */ 42, SigninState::kSyncing,
+                          "From 42 sites",
+                          /*signout_allowed= */ false});
+  }
+
+  for (const TestCase& test_case : test_cases) {
+    VerifyTestCase(test_case);
+  }
+}
+
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 }  // namespace browsing_data_counter_utils

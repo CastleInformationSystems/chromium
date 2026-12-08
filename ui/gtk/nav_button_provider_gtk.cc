@@ -2,14 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "ui/gtk/nav_button_provider_gtk.h"
 
-#include "base/not_fatal_until.h"
+#include "base/compiler_specific.h"
 #include "base/notreached.h"
 #include "ui/base/glib/glib_cast.h"
 #include "ui/base/glib/scoped_gobject.h"
@@ -117,17 +112,22 @@ gfx::Size LoadNavButtonIcon(ui::NavButtonProvider::FrameButtonDisplayType type,
     auto* snapshot = gtk_snapshot_new();
     gdk_paintable_snapshot(paintable, snapshot, width, height);
     auto* node = gtk_snapshot_free_to_node(snapshot);
+
     size_t nbytes = width * height * sizeof(SkColor);
-    SkColor* pixels = reinterpret_cast<SkColor*>(g_malloc(nbytes));
-    memset(pixels, 0, nbytes);
+    void* pixels = g_malloc(nbytes);
+    UNSAFE_TODO(memset(pixels, 0, nbytes));
     size_t stride = sizeof(SkColor) * width;
-    if (GdkTexture* texture = GetTextureFromRenderNode(node)) {
-      gdk_texture_download(texture, reinterpret_cast<guchar*>(pixels), stride);
-    }
+
+    CairoSurface surface(pixels, width, height);
+    cairo_t* cr = surface.cairo();
+    gsk_render_node_draw(node, cr);
+
     SkColor fg = GtkStyleContextGetColor(button_context);
-    for (int i = 0; i < width * height; ++i) {
-      pixels[i] = SkColorSetA(fg, SkColorGetA(pixels[i]));
-    }
+    cairo_set_source_rgba(cr, SkColorGetR(fg) / 255.0, SkColorGetG(fg) / 255.0,
+                          SkColorGetB(fg) / 255.0, SkColorGetA(fg) / 255.0);
+    cairo_set_operator(cr, CAIRO_OPERATOR_IN);
+    cairo_paint(cr);
+
     icon->texture = TakeGObject(
         gdk_memory_texture_new(width, height, GDK_MEMORY_B8G8R8A8,
                                g_bytes_new_take(pixels, nbytes), stride));
@@ -329,6 +329,22 @@ class NavButtonImageSource : public gfx::ImageSkiaSource {
                           button_size_.height());
     gtk_render_frame(button_context, cr, 0, 0, button_size_.width(),
                      button_size_.height());
+    if (GtkCheckVersion(4)) {
+      // In GTK4, themes can style the image child of titlebar buttons rather
+      // than the button itself.  Render the image background too.
+      auto image_context = AppendCssNodeToStyleContext(button_context, "image");
+      int icon_w = icon_size.width() / pixbuf_scale;
+      int icon_h = icon_size.height() / pixbuf_scale;
+      auto img_size = GetMinimumWidgetSize(gfx::Size(icon_w, icon_h), nullptr,
+                                           image_context);
+      double img_x = (button_size_.width() - img_size.width()) / 2.0;
+      double img_y = (button_size_.height() - img_size.height()) / 2.0;
+
+      gtk_render_background(image_context, cr, img_x, img_y, img_size.width(),
+                            img_size.height());
+      gtk_render_frame(image_context, cr, img_x, img_y, img_size.width(),
+                       img_size.height());
+    }
     cairo_restore(cr);
     cairo_save(cr);
     float pixbuf_extra_scale = scale / pixbuf_scale;
@@ -438,16 +454,16 @@ gfx::ImageSkia NavButtonProviderGtk::GetImage(
     ui::NavButtonProvider::FrameButtonDisplayType type,
     ui::NavButtonProvider::ButtonState state) const {
   auto it = button_images_.find(type);
-  CHECK(it != button_images_.end(), base::NotFatalUntil::M130);
+  CHECK(it != button_images_.end());
   auto it2 = it->second.find(state);
-  CHECK(it2 != it->second.end(), base::NotFatalUntil::M130);
+  CHECK(it2 != it->second.end());
   return it2->second;
 }
 
 gfx::Insets NavButtonProviderGtk::GetNavButtonMargin(
     ui::NavButtonProvider::FrameButtonDisplayType type) const {
   auto it = button_margins_.find(type);
-  CHECK(it != button_margins_.end(), base::NotFatalUntil::M130);
+  CHECK(it != button_margins_.end());
   return it->second;
 }
 

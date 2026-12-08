@@ -14,11 +14,14 @@
 #include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_internal.h"
+#include "third_party/blink/renderer/platform/wtf/text/unicode.h"
 #include "third_party/blink/renderer/platform/wtf/text/utf16.h"
 #include "third_party/blink/renderer/platform/wtf/text/utf8.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
-namespace WTF {
+namespace blink {
+
 namespace {
 class StackStringViewAllocator {
  public:
@@ -38,6 +41,7 @@ class StackStringViewAllocator {
  private:
   StringView::StackBackingStore& backing_store_;
 };
+
 }  // namespace
 
 StringView::StringView(const UChar* chars)
@@ -65,7 +69,9 @@ static inline void PutUTF8Triple(base::span<uint8_t, 3u> buffer, UChar ch) {
 }
 
 std::string StringView::Utf8(Utf8ConversionMode mode) const {
-  unsigned length = this->length();
+  using unicode::ConversionResult;
+  using unicode::ConversionStatus;
+  size_type length = this->length();
 
   if (!length)
     return std::string();
@@ -80,16 +86,17 @@ std::string StringView::Utf8(Utf8ConversionMode mode) const {
   //  * We could allocate a std::string with an appropriate size to
   //    have a good chance of being able to write the string into the
   //    buffer without reallocing (say, 1.5 x length).
-  if (length > std::numeric_limits<unsigned>::max() / 3)
+  if (length > std::numeric_limits<size_type>::max() / 3) {
     return std::string();
+  }
   Vector<char, 1024> buffer_vector(length * 3);
   size_t buffer_written = 0;
 
   if (Is8Bit()) {
-    unicode::ConversionResult result = unicode::ConvertLatin1ToUTF8(
+    ConversionResult result = unicode::ConvertLatin1ToUtf8(
         Span8(), base::as_writable_byte_span(buffer_vector));
     // (length * 3) should be sufficient for any conversion
-    DCHECK_NE(result.status, unicode::kTargetExhausted);
+    DCHECK_NE(result.status, ConversionStatus::kTargetExhausted);
     buffer_written = result.converted.size();
   } else {
     base::span<const UChar> characters = Span16();
@@ -98,21 +105,19 @@ std::string StringView::Utf8(Utf8ConversionMode mode) const {
     if (mode == Utf8ConversionMode::kStrictReplacingErrors) {
       while (!characters.empty()) {
         // Use strict conversion to detect unpaired surrogates.
-        unicode::ConversionResult result =
-            unicode::ConvertUTF16ToUTF8(characters, buffer, true);
-        DCHECK_NE(result.status, unicode::kTargetExhausted);
+        ConversionResult result =
+            unicode::ConvertUtf16ToUtf8(characters, buffer, true);
+        DCHECK_NE(result.status, ConversionStatus::kTargetExhausted);
         buffer = buffer.subspan(result.converted.size());
         // Conversion fails when there is an unpaired surrogate.  Put
         // replacement character (U+FFFD) instead of the unpaired
         // surrogate.
-        if (result.status != unicode::kConversionOK) {
+        if (result.status != ConversionStatus::kConversionOK) {
           DCHECK_LE(0xD800, characters[result.consumed]);
           DCHECK_LE(characters[result.consumed], 0xDFFF);
           // There should be room left, since one UChar hasn't been
           // converted.
-          auto [replacement_buffer, rest] = buffer.split_at<3u>();
-          PutUTF8Triple(replacement_buffer, kReplacementCharacter);
-          buffer = rest;
+          PutUTF8Triple(buffer.take_first<3u>(), uchar::kReplacementCharacter);
           result.consumed++;
         }
         characters = characters.subspan(result.consumed);
@@ -121,19 +126,19 @@ std::string StringView::Utf8(Utf8ConversionMode mode) const {
     } else {
       const bool strict = mode == Utf8ConversionMode::kStrict;
 
-      unicode::ConversionResult result =
-          unicode::ConvertUTF16ToUTF8(characters, buffer, strict);
+      ConversionResult result =
+          unicode::ConvertUtf16ToUtf8(characters, buffer, strict);
       // (length * 3) should be sufficient for any conversion
-      DCHECK_NE(result.status, unicode::kTargetExhausted);
+      DCHECK_NE(result.status, ConversionStatus::kTargetExhausted);
 
       // Only produced from strict conversion.
-      if (result.status == unicode::kSourceIllegal) {
+      if (result.status == ConversionStatus::kSourceIllegal) {
         DCHECK(strict);
         return std::string();
       }
 
       // Check for an unconverted high surrogate.
-      if (result.status == unicode::kSourceExhausted) {
+      if (result.status == ConversionStatus::kSourceExhausted) {
         if (strict)
           return std::string();
         buffer = buffer.subspan(result.converted.size());
@@ -157,19 +162,33 @@ std::string StringView::Utf8(Utf8ConversionMode mode) const {
   return std::string(buffer_vector.data(), buffer_written);
 }
 
-bool StringView::ContainsOnlyASCIIOrEmpty() const {
+bool StringView::ContainsNoAsciiUpper() const {
+  if (StringImpl* impl = SharedImpl()) {
+    return impl->ContainsNoAsciiUpper();
+  }
+  return VisitCharacters(
+      *this, [](auto chars) { return blink::ContainsNoAsciiUpper(chars); });
+}
+
+bool StringView::ContainsOnlyAsciiOrEmpty() const {
   if (StringImpl* impl = SharedImpl())
-    return impl->ContainsOnlyASCIIOrEmpty();
+    return impl->ContainsOnlyAsciiOrEmpty();
   if (empty())
     return true;
-  ASCIIStringAttributes attrs =
-      Is8Bit() ? CharacterAttributes(Characters8(), length())
-               : CharacterAttributes(Characters16(), length());
+  AsciiStringAttributes attrs = VisitCharacters(
+      *this, [](auto chars) { return CharacterAttributes(chars); });
   return attrs.contains_only_ascii;
 }
 
-bool StringView::SubstringContainsOnlyWhitespaceOrEmpty(unsigned from,
-                                                        unsigned to) const {
+bool StringView::ContainsOnlyLatin1OrEmpty() const {
+  if (empty() || Is8Bit()) {
+    return true;
+  }
+  return std::ranges::all_of(Span16(), [](UChar ch) { return ch < 0x0100; });
+}
+
+bool StringView::SubstringContainsOnlyWhitespaceOrEmpty(size_type from,
+                                                        size_type to) const {
   DCHECK_LE(from, to);
   return VisitCharacters(StringView(*this, from, to - from), [](auto chars) {
     for (size_t i = 0; i < chars.size(); ++i) {
@@ -179,6 +198,66 @@ bool StringView::SubstringContainsOnlyWhitespaceOrEmpty(unsigned from,
     }
     return true;
   });
+}
+
+StringView::size_type StringView::find(UChar ch, size_type start) const {
+  if (empty()) {
+    return npos;
+  }
+  return Is8Bit() ? blink::Find(Span8(), ch, start)
+                  : blink::Find(Span16(), ch, start);
+}
+
+StringView::size_type StringView::find(const StringView& match_string,
+                                       size_type start) const {
+  return internal::Find(*this, match_string, start);
+}
+
+StringView::size_type StringView::rfind(UChar ch, size_type start) const {
+  if (empty()) {
+    return npos;
+  }
+  return Is8Bit() ? blink::ReverseFind(Span8(), ch, start)
+                  : blink::ReverseFind(Span16(), ch, start);
+}
+
+StringView::size_type StringView::rfind(const StringView& value,
+                                        size_type start) const {
+  size_type value_length = value.length();
+  if (value_length == 0u) {
+    return std::min(start, length());
+  }
+  return VisitCharacters(*this, [&](auto chars) {
+    if (value_length == 1u) {
+      return blink::ReverseFind(chars, value[0], start);
+    }
+    return VisitCharacters(value, [&](auto value_chars) {
+      return internal::ReverseFind(chars, value_chars, start);
+    });
+  });
+}
+
+bool StringView::contains(UChar ch) const {
+  return find(ch) != npos;
+}
+
+bool StringView::contains(const StringView& other) const {
+  return find(other) != npos;
+}
+
+bool StringView::starts_with(const StringView& other) const {
+  if (other.empty()) {
+    return true;
+  }
+  return other.length() <= length() && substr(0, other.length()) == other;
+}
+
+bool StringView::ends_with(const StringView& other) const {
+  if (other.empty()) {
+    return true;
+  }
+  return other.length() <= length() &&
+         substr(length() - other.length(), other.length()) == other;
 }
 
 String StringView::ToString() const {
@@ -212,7 +291,7 @@ String StringView::EncodeForDebugging() const {
 
   StringBuilder builder;
   builder.Append('"');
-  for (unsigned index = 0; index < length(); ++index) {
+  for (size_type index = 0; index < length(); ++index) {
     // Print shorthands for select cases.
     UChar character = (*this)[index];
     switch (character) {
@@ -273,7 +352,7 @@ bool DeprecatedEqualIgnoringCase(const StringView& a, const StringView& b) {
   return DeprecatedEqualIgnoringCaseAndNullity(a, b);
 }
 
-bool EqualIgnoringASCIICase(const StringView& a, const StringView& b) {
+bool EqualIgnoringAsciiCase(const StringView& a, const StringView& b) {
   if (a.IsNull() || b.IsNull())
     return a.IsNull() == b.IsNull();
   if (a.length() != b.length())
@@ -281,27 +360,36 @@ bool EqualIgnoringASCIICase(const StringView& a, const StringView& b) {
   if (a.Bytes() == b.Bytes() && a.Is8Bit() == b.Is8Bit())
     return true;
   return VisitCharacters(a, [b](auto chars) {
-    return b.Is8Bit() ? EqualIgnoringASCIICase(chars, b.Span8())
-                      : EqualIgnoringASCIICase(chars, b.Span16());
+    return b.Is8Bit() ? EqualIgnoringAsciiCase(chars, b.Span8())
+                      : EqualIgnoringAsciiCase(chars, b.Span16());
   });
 }
 
 StringView StringView::LowerASCIIMaybeUsingBuffer(
     StackBackingStore& buffer) const {
-  return ConvertASCIICase(*this, LowerConverter(),
+  return ConvertAsciiCase(*this, LowerConverter(),
                           StackStringViewAllocator(buffer));
 }
 
-UChar32 StringView::CodepointAt(unsigned i) const {
+int CodeUnitCompareIgnoringAsciiCase(StringView a, StringView b) {
+  if (a.Is8Bit()) {
+    return b.Is8Bit() ? CodeUnitCompareIgnoringAsciiCase(a.Span8(), b.Span8())
+                      : CodeUnitCompareIgnoringAsciiCase(a.Span8(), b.Span16());
+  }
+  return b.Is8Bit() ? CodeUnitCompareIgnoringAsciiCase(a.Span16(), b.Span8())
+                    : CodeUnitCompareIgnoringAsciiCase(a.Span16(), b.Span16());
+}
+
+UChar32 StringView::CodepointAt(size_type i) const {
   SECURITY_DCHECK(i < length());
   if (Is8Bit())
     return (*this)[i];
-  return CodePointAt(Span16(), i);
+  return blink::CodePointAt(Span16(), i);
 }
 
-unsigned StringView::NextCodePointOffset(unsigned i) const {
+StringView::size_type StringView::NextCodePointOffset(size_type i) const {
   DCHECK_LT(i, length());
-  unsigned next = i + 1;
+  size_type next = i + 1;
   if (Is8Bit())
     return next;
   auto str = Span16();
@@ -309,6 +397,13 @@ unsigned StringView::NextCodePointOffset(unsigned i) const {
     ++next;
   }
   return next;
+}
+
+UChar32 StringView::CodePointAtAndNext(size_type& i) const {
+  if (Is8Bit()) {
+    return (*this)[i++];
+  }
+  return blink::CodePointAtAndNext(Span16(), i);
 }
 
 CodePointIterator StringView::begin() const {
@@ -319,8 +414,54 @@ CodePointIterator StringView::end() const {
   return CodePointIterator::End(*this);
 }
 
+StringView StringView::substr(size_type offset, size_type len) const {
+  CHECK_LE(offset, length());
+  return StringView(*this, offset, std::min(len, length() - offset));
+}
+
+void StringView::remove_prefix(size_type len) {
+  CHECK_LE(len, length());
+  *this = substr(len);
+}
+
+void StringView::remove_suffix(size_type len) {
+  CHECK_LE(len, length());
+  *this = substr(0, length() - len);
+}
+
+StringView StringView::StripWhiteSpace() const {
+  return VisitCharacters(*this, [&](auto chars) {
+    const auto [start, len] = internal::StrippedMatchedCharactersRange(
+        chars, unicode::IsSpaceOrNewline);
+    if (start == 0 && len == length_) {
+      return *this;
+    }
+    return StringView(chars.subspan(start, len));
+  });
+}
+
+StringView StringView::StripWhiteSpace(
+    IsWhiteSpaceFunctionPtr predicate) const {
+  return VisitCharacters(*this, [&](auto chars) {
+    const auto [start, len] =
+        internal::StrippedMatchedCharactersRange(chars, predicate);
+    if (start == 0 && len == length_) {
+      return *this;
+    }
+    return StringView(chars.subspan(start, len));
+  });
+}
+
+Vector<StringView> StringView::Split(UChar separator) const {
+  return internal::Split(*this, separator, /* allow_empty_entries */ true);
+}
+
+Vector<StringView> StringView::SplitSkippingEmpty(UChar separator) const {
+  return internal::Split(*this, separator, /* allow_empty_entries */ false);
+}
+
 std::ostream& operator<<(std::ostream& out, const StringView& string) {
   return out << string.EncodeForDebugging().Utf8();
 }
 
-}  // namespace WTF
+}  // namespace blink

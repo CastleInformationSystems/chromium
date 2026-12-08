@@ -22,7 +22,6 @@
 #include "components/signin/public/identity_manager/access_token_fetcher.h"
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/primary_account_access_token_fetcher.h"
-#include "components/signin/public/identity_manager/scope_set.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "third_party/abseil-cpp/absl/memory/memory.h"
 
@@ -88,9 +87,8 @@ void WallpaperFetcherDelegateImpl::FetchGooglePhotosAccessToken(
   Profile* profile =
       ash::ProfileHelper::Get()->GetProfileByAccountId(account_id);
   auto fetcher = std::make_unique<signin::PrimaryAccountAccessTokenFetcher>(
-      "wallpaper_fetcher_delegate",
+      signin::OAuthConsumerId::kWallpaperFetcherDelegate,
       IdentityManagerFactory::GetForProfile(profile),
-      signin::ScopeSet({GaiaConstants::kPhotosModuleImageOAuth2Scope}),
       signin::PrimaryAccountAccessTokenFetcher::Mode::kImmediate,
       signin::ConsentLevel::kSignin);
   auto* fetcher_ptr = fetcher.get();

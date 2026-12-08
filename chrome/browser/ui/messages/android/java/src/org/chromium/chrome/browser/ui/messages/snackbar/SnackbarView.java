@@ -6,16 +6,17 @@ package org.chromium.chrome.browser.ui.messages.snackbar;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.util.Pair;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.SurfaceView;
 import android.view.View;
-import android.view.View.OnClickListener;
 import android.view.View.OnLayoutChangeListener;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -24,49 +25,56 @@ import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
 import androidx.annotation.ColorInt;
-import androidx.annotation.Nullable;
+import androidx.annotation.Px;
 import androidx.core.view.ViewCompat;
 
-import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeControllerFactory;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarSwipeHandler.Delegate;
 import org.chromium.chrome.ui.messages.R;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgePadAdjuster;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgeSupplier;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener;
 import org.chromium.components.browser_ui.widget.text.TemplatePreservingTextView;
-import org.chromium.ui.InsetObserver;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.insets.InsetObserver;
 import org.chromium.ui.interpolators.Interpolators;
 
 /**
- * Visual representation of a snackbar. On phone it matches the width of the activity; on tablet it
- * has a fixed width and is anchored at the start-bottom corner of the current window.
+ * Visual representation of a snackbar. It has a fixed maximum width and is anchored at the
+ * bottom-center of the screen, floating above the content.
  */
 // TODO (jianli): Change this class and its methods back to package protected after the offline
 // indicator experiment is done.
+@NullMarked
 public class SnackbarView implements InsetObserver.WindowInsetObserver {
     private static final int MAX_LINES = 5;
+    private static final int DEFAULT_LINES = 2;
 
-    private final WindowAndroid mWindowAndroid;
+    private final @Nullable WindowAndroid mWindowAndroid;
     protected final ViewGroup mContainerView;
     protected final ViewGroup mSnackbarView;
     protected final TemplatePreservingTextView mMessageView;
     private final TextView mActionButtonView;
     private final ImageView mProfileImageView;
     private final int mAnimationDuration;
-    private final boolean mIsTablet;
-    @Nullable private final EdgeToEdgeSupplier mEdgeToEdgeSupplier;
-    @Nullable private final EdgeToEdgePadAdjuster mEdgeToEdgePadAdjuster;
-    private ViewGroup mOriginalParent;
+    private final ViewGroup mOriginalParent;
+    private final int mMaxWidth;
+    private final int mSnackbarMargin;
     protected ViewGroup mParent;
     protected Snackbar mSnackbar;
-    private View mRootContentView;
+    private final View mRootContentView;
     private @ColorInt int mBackgroundColor;
+    private boolean mIsBeingDragged;
+    private boolean mIsAnimating;
 
     // Variables used to adjust view position and size when visible frame is changed.
-    private Rect mCurrentVisibleRect = new Rect();
-    private Rect mPreviousVisibleRect = new Rect();
+    private final Rect mCurrentVisibleRect = new Rect();
+    private final Rect mPreviousVisibleRect = new Rect();
 
-    private OnLayoutChangeListener mLayoutListener =
+    private final SnackbarSwipeHandler mSnackbarSwipeHandler;
+
+    private final OnLayoutChangeListener mLayoutListener =
             new OnLayoutChangeListener() {
                 @Override
                 public void onLayoutChange(
@@ -87,29 +95,7 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
      * Creates an instance of the {@link SnackbarView}.
      *
      * @param activity The activity that displays the snackbar.
-     * @param listener An {@link OnClickListener} that will be called when the action button is
-     *     clicked.
-     * @param snackbar The snackbar to be displayed.
-     * @param parentView The ViewGroup used to display this snackbar.
-     * @param windowAndroid The WindowAndroid used for starting animation. If it is null,
-     *     Animator#start is called instead.
-     */
-    public SnackbarView(
-            Activity activity,
-            OnClickListener listener,
-            Snackbar snackbar,
-            ViewGroup parentView,
-            @Nullable WindowAndroid windowAndroid,
-            boolean isTablet) {
-        this(activity, listener, snackbar, parentView, windowAndroid, null, isTablet);
-    }
-
-    /**
-     * Creates an instance of the {@link SnackbarView}.
-     *
-     * @param activity The activity that displays the snackbar.
-     * @param listener An {@link OnClickListener} that will be called when the action button is
-     *     clicked.
+     * @param manager The {@link SnackbarManager} that manages this view.
      * @param snackbar The snackbar to be displayed.
      * @param parentView The ViewGroup used to display this snackbar.
      * @param windowAndroid The WindowAndroid used for starting animation. If it is null,
@@ -119,26 +105,58 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
      */
     public SnackbarView(
             Activity activity,
-            OnClickListener listener,
+            SnackbarManager manager,
             Snackbar snackbar,
             ViewGroup parentView,
             @Nullable WindowAndroid windowAndroid,
-            @Nullable EdgeToEdgeSupplier edgeToEdgeSupplier,
-            boolean isTablet) {
-        mIsTablet = isTablet;
+            @Nullable EdgeToEdgeController edgeToEdgeSupplier) {
         mOriginalParent = parentView;
         mWindowAndroid = windowAndroid;
 
         mRootContentView = activity.findViewById(android.R.id.content);
         mParent = mOriginalParent;
 
-        int snackbarLayout =
-                SnackbarManager.isFloatingSnackbarEnabled()
-                        ? R.layout.floating_snackbar
-                        : R.layout.snackbar;
-
         mContainerView =
-                (ViewGroup) LayoutInflater.from(activity).inflate(snackbarLayout, mParent, false);
+                (ViewGroup)
+                        LayoutInflater.from(activity)
+                                .inflate(R.layout.floating_snackbar, mParent, false);
+
+        mSnackbarSwipeHandler =
+                new SnackbarSwipeHandler(
+                        activity,
+                        new Delegate() {
+                            @Override
+                            public void dismiss() {
+                                mIsBeingDragged = false;
+                                manager.dismissCurrentSnackbarDueToSwipe();
+                            }
+
+                            @Override
+                            public void resetPosition() {
+                                mIsBeingDragged = false;
+                                animateToOriginalPosition();
+                            }
+
+                            @Override
+                            public void updatePosition(float dx, float dy) {
+                                mIsBeingDragged = true;
+                                adjustViewPosition();
+                            }
+                        });
+        SwipeGestureListener swipeGestureListener =
+                new SwipeGestureListener(activity, mSnackbarSwipeHandler);
+
+        // Make sure clicks are not consumed by content beneath the container view.
+        mContainerView.setClickable(true);
+        mContainerView.setOnClickListener((event) -> manager.resetSnackbarTimeout());
+        mContainerView.setOnTouchListener(
+                (view, event) -> {
+                    if (swipeGestureListener.onTouchEvent(event)) return true;
+                    // Disable touch inputs during animation.
+                    if (mIsAnimating) return true;
+                    mContainerView.performClick();
+                    return true;
+                });
 
         mSnackbarView = mContainerView.findViewById(R.id.snackbar);
         mAnimationDuration =
@@ -146,17 +164,19 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
         mMessageView =
                 (TemplatePreservingTextView) mContainerView.findViewById(R.id.snackbar_message);
         mActionButtonView = (TextView) mContainerView.findViewById(R.id.snackbar_button);
-        mActionButtonView.setOnClickListener(listener);
+        mActionButtonView.setOnClickListener(manager);
         mProfileImageView = (ImageView) mContainerView.findViewById(R.id.snackbar_profile_image);
-        mEdgeToEdgeSupplier = edgeToEdgeSupplier;
-        if (SnackbarManager.isFloatingSnackbarEnabled()) {
-            mEdgeToEdgePadAdjuster = null;
-        } else {
-            mEdgeToEdgePadAdjuster =
-                    edgeToEdgeSupplier != null
-                            ? EdgeToEdgeControllerFactory.createForView(mSnackbarView)
-                            : null;
-        }
+        // Add bottom margin to extend the snackbar view into the bottom window inset. This
+        // margin has to be applied to the snackbar view itself to avoid weird visual clipping
+        // in its dismissal animation.
+        FrameLayout.LayoutParams lp = getLayoutParams();
+        int bottomInsetPx = edgeToEdgeSupplier != null ? edgeToEdgeSupplier.getBottomInsetPx() : 0;
+        lp.bottomMargin = lp.bottomMargin + bottomInsetPx;
+        mContainerView.setLayoutParams(lp);
+        // Set a max width of 480dp for both mobile and tablet.
+        mMaxWidth = mParent.getResources().getDimensionPixelSize(R.dimen.snackbar_width_max);
+        mSnackbarMargin =
+                mParent.getResources().getDimensionPixelSize(R.dimen.snackbar_floating_margin);
         updateInternal(snackbar, false);
     }
 
@@ -184,22 +204,30 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
                         startAnimatorOnSurfaceView(animator);
                     }
                 });
-
-        if (!SnackbarManager.isFloatingSnackbarEnabled()) {
-            // We do not use mEdgeToEdgePadAdjuster if FloatingSnackbar is enabled.
-            if (mEdgeToEdgeSupplier != null) {
-                mEdgeToEdgeSupplier.registerAdjuster(mEdgeToEdgePadAdjuster);
-            }
-        }
     }
 
     public void dismiss() {
         // Prevent clicks during dismissal animations. Intentionally not using setEnabled(false) to
         // avoid unnecessary text color changes in this transitory state.
         mActionButtonView.setOnClickListener(null);
-        Animator moveAnimator =
-                ObjectAnimator.ofFloat(
-                        mContainerView, View.TRANSLATION_Y, getYPositionForMoveAnimation());
+        Pair<Float, Float> translateData = mSnackbarSwipeHandler.getTranslateData();
+        AnimatorSet moveAnimator = new AnimatorSet();
+        if (translateData.first != 0) {
+            Animator translate =
+                    ObjectAnimator.ofFloat(
+                            mContainerView,
+                            View.TRANSLATION_X,
+                            (translateData.first > 0 ? 1 : -1) * getMaximumTranslateX());
+            moveAnimator = new AnimatorSet();
+            moveAnimator.playTogether(
+                    translate, ObjectAnimator.ofFloat(mContainerView, View.ALPHA, 0));
+        } else {
+            moveAnimator.play(
+                    ObjectAnimator.ofFloat(
+                            mContainerView, View.TRANSLATION_Y, getYPositionForMoveAnimation()));
+        }
+
+        mIsAnimating = true;
         moveAnimator.setInterpolator(Interpolators.DECELERATE_INTERPOLATOR);
         moveAnimator.setDuration(mAnimationDuration);
         moveAnimator.addListener(
@@ -208,13 +236,7 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
                     public void onAnimationEnd(Animator animation) {
                         mRootContentView.removeOnLayoutChangeListener(mLayoutListener);
                         mParent.removeView(mContainerView);
-
-                        // Remove the pad adjuster after the animation to avoid the view
-                        // changes its size before animation ends.
-                        if (mEdgeToEdgeSupplier != null && mEdgeToEdgePadAdjuster != null) {
-                            mEdgeToEdgePadAdjuster.destroy();
-                            mEdgeToEdgeSupplier.unregisterAdjuster(mEdgeToEdgePadAdjuster);
-                        }
+                        mIsAnimating = false;
                     }
                 });
         startAnimatorOnSurfaceView(moveAnimator);
@@ -234,29 +256,15 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
             int prevWidth = lp.width;
             int prevGravity = lp.gravity;
 
-            if (SnackbarManager.isFloatingSnackbarEnabled()) {
-                // If floating snackbar is enabled, set a max width of 600dp for both mobile and
-                // tablet.
-                int maxWidth =
-                        mParent.getResources().getDimensionPixelSize(R.dimen.snackbar_width_max);
-                int snackbarMargin =
-                        mParent.getResources()
-                                .getDimensionPixelSize(R.dimen.snackbar_floating_margin);
-                lp.width = Math.min(maxWidth, mParent.getWidth() - 2 * snackbarMargin);
-                lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM;
-            } else if (mIsTablet) {
-                // Floating Snackbar disabled && mIsTablet.
-                int margin =
-                        mParent.getResources()
-                                .getDimensionPixelSize(R.dimen.snackbar_margin_tablet);
-                int width =
-                        mParent.getResources().getDimensionPixelSize(R.dimen.snackbar_width_tablet);
-                lp.width = Math.min(width, mParent.getWidth() - 2 * margin);
-                lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM;
-            }
+            lp.width = Math.min(mMaxWidth, mParent.getWidth() - 2 * mSnackbarMargin);
+            lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM;
             if (prevWidth != lp.width || prevGravity != lp.gravity) {
                 mContainerView.setLayoutParams(lp);
             }
+        }
+        if (mIsBeingDragged) {
+            Pair<Float, Float> translate = mSnackbarSwipeHandler.getTranslateData();
+            mContainerView.setTranslationX(translate.first);
         }
     }
 
@@ -318,6 +326,21 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
         return updateInternal(snackbar, true);
     }
 
+    private void animateToOriginalPosition() {
+        Animator moveAnimator = ObjectAnimator.ofFloat(mContainerView, View.TRANSLATION_X, 0);
+        moveAnimator.setInterpolator(Interpolators.DECELERATE_INTERPOLATOR);
+        moveAnimator.setDuration(mAnimationDuration);
+        mIsAnimating = true;
+        moveAnimator.addListener(
+                new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        mIsAnimating = false;
+                    }
+                });
+        startAnimatorOnSurfaceView(moveAnimator);
+    }
+
     private void addToParent() {
         mParent.addView(mContainerView);
 
@@ -341,7 +364,7 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
             return snackbar.getBackgroundColor();
         }
 
-        return SemanticColorUtils.getSnackbarBackgroundColor(view.getContext());
+        return SemanticColorUtils.getFloatingSnackbarBackgroundColor(view.getContext());
     }
 
     public @ColorInt int getBackgroundColor() {
@@ -350,7 +373,7 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
 
     private static int getTextAppearance(Snackbar snackbar) {
         if (snackbar.getTheme() == Snackbar.Theme.GOOGLE) {
-            return R.style.TextAppearance_TextMedium_Primary_OnAccent1;
+            return R.style.TextAppearance_TextMedium_OnAccent1;
         }
 
         assert snackbar.getTheme() == Snackbar.Theme.BASIC;
@@ -373,7 +396,7 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
     private boolean updateInternal(Snackbar snackbar, boolean animate) {
         if (mSnackbar == snackbar) return false;
         mSnackbar = snackbar;
-        mMessageView.setMaxLines(snackbar.getSingleLine() ? 1 : MAX_LINES);
+        mMessageView.setMaxLines(snackbar.getDefaultLines() ? DEFAULT_LINES : MAX_LINES);
         mMessageView.setTemplate(snackbar.getTemplateText());
         setViewText(mMessageView, snackbar.getText(), animate);
 
@@ -382,27 +405,11 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
 
         mBackgroundColor = calculateBackgroundColor(mContainerView, snackbar);
 
-        if (SnackbarManager.isFloatingSnackbarEnabled()) {
-            // Round the corners for snackbars in both tablets and non-tablets.
-            mSnackbarView.setBackgroundResource(R.drawable.snackbar_background);
-
-            GradientDrawable backgroundDrawable =
-                    (GradientDrawable) mSnackbarView.getBackground().mutate();
-            backgroundDrawable.setColor(mBackgroundColor);
-        } else if (mIsTablet) {
-            // isFloatingSnackbarEnabled == false, mIsTablet == true
-            // On tablet, snackbars have rounded corners.
-            mSnackbarView.setBackgroundResource(R.drawable.snackbar_background_tablet);
-            GradientDrawable backgroundDrawable =
-                    (GradientDrawable) mSnackbarView.getBackground().mutate();
-            backgroundDrawable.setColor(mBackgroundColor);
-
-            mContainerView.findViewById(R.id.snackbar_shadow_left).setVisibility(View.VISIBLE);
-            mContainerView.findViewById(R.id.snackbar_shadow_right).setVisibility(View.VISIBLE);
-        } else {
-            // isFloatingSnackbarEnabled == false, mIsTablet == false
-            mSnackbarView.setBackgroundColor(mBackgroundColor);
-        }
+        // Round the corners for snackbars in both tablets and non-tablets.
+        mSnackbarView.setBackgroundResource(R.drawable.snackbar_background);
+        GradientDrawable backgroundDrawable =
+                (GradientDrawable) mSnackbarView.getBackground().mutate();
+        backgroundDrawable.setColor(mBackgroundColor);
 
         if (snackbar.getActionText() != null) {
             mActionButtonView.setVisibility(View.VISIBLE);
@@ -464,11 +471,11 @@ public class SnackbarView implements InsetObserver.WindowInsetObserver {
         }
     }
 
-    public ViewGroup getViewForTesting() {
-        return mSnackbarView;
+    private @Px int getMaximumTranslateX() {
+        return mContainerView.getResources().getDisplayMetrics().widthPixels;
     }
 
-    public EdgeToEdgePadAdjuster getEdgeToEdgePadAdjusterForTesting() {
-        return mEdgeToEdgePadAdjuster;
+    public ViewGroup getViewForTesting() {
+        return mSnackbarView;
     }
 }

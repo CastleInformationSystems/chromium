@@ -40,6 +40,9 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "services/network/public/cpp/features.h"
+#include "services/network/public/cpp/permissions_policy/permissions_policy.h"
+#include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/ip_address_space.mojom-blink.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
@@ -58,6 +61,7 @@
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
 #include "third_party/blink/renderer/platform/loader/fetch/memory_cache.h"
 #include "third_party/blink/renderer/platform/loader/fetch/raw_resource.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_error.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_load_observer.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_loader.h"
@@ -83,6 +87,7 @@
 #include "third_party/blink/renderer/platform/testing/url_test_helpers.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+#include "url/gurl.h"
 
 namespace blink {
 
@@ -282,13 +287,13 @@ TEST_P(ResourceFetcherTest, UseExistingResource) {
   EXPECT_EQ(resource, new_resource);
 
   // Test histograms.
-  histogram_tester.ExpectTotalCount("Blink.MemoryCache.RevalidationPolicy.Mock",
-                                    2);
+  histogram_tester.ExpectTotalCount(
+      "Blink.MemoryCache.RevalidationPolicy2.Mock", 2);
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       3 /* RevalidationPolicy::kLoad */, 1);
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       0 /* RevalidationPolicy::kUse */, 1);
 
   // Create a new fetcher and load the same resource.
@@ -296,13 +301,13 @@ TEST_P(ResourceFetcherTest, UseExistingResource) {
   Resource* new_fetcher_resource =
       MockResource::Fetch(fetch_params, new_fetcher, nullptr);
   EXPECT_EQ(resource, new_fetcher_resource);
-  histogram_tester.ExpectTotalCount("Blink.MemoryCache.RevalidationPolicy.Mock",
-                                    3);
+  histogram_tester.ExpectTotalCount(
+      "Blink.MemoryCache.RevalidationPolicy2.Mock", 3);
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       3 /* RevalidationPolicy::kLoad */, 1);
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       0 /* RevalidationPolicy::kUse */, 2);
 }
 
@@ -345,14 +350,14 @@ TEST_P(ResourceFetcherTest, MetricsPerTopFrameSite) {
   EXPECT_EQ(resource_1, resource_2);
 
   // Test histograms.
-  histogram_tester.ExpectTotalCount("Blink.MemoryCache.RevalidationPolicy.Mock",
-                                    2);
+  histogram_tester.ExpectTotalCount(
+      "Blink.MemoryCache.RevalidationPolicy2.Mock", 2);
 
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       3 /* RevalidationPolicy::kLoad */, 1);
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       0 /* RevalidationPolicy::kUse */, 1);
 
   // Now load the same resource with origin_b as top-frame site. The
@@ -368,10 +373,10 @@ TEST_P(ResourceFetcherTest, MetricsPerTopFrameSite) {
   Resource* resource_3 =
       MockResource::Fetch(fetch_params_2, fetcher_3, nullptr);
   EXPECT_EQ(resource_1, resource_3);
-  histogram_tester.ExpectTotalCount("Blink.MemoryCache.RevalidationPolicy.Mock",
-                                    3);
+  histogram_tester.ExpectTotalCount(
+      "Blink.MemoryCache.RevalidationPolicy2.Mock", 3);
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       0 /* RevalidationPolicy::kUse */, 2);
 }
 
@@ -417,14 +422,14 @@ TEST_P(ResourceFetcherTest, MetricsPerTopFrameSiteOpaqueOrigins) {
   EXPECT_EQ(resource_1, resource_2);
 
   // Test histograms.
-  histogram_tester.ExpectTotalCount("Blink.MemoryCache.RevalidationPolicy.Mock",
-                                    2);
+  histogram_tester.ExpectTotalCount(
+      "Blink.MemoryCache.RevalidationPolicy2.Mock", 2);
 
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       3 /* RevalidationPolicy::kLoad */, 1);
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       0 /* RevalidationPolicy::kUse */, 1);
 
   // Now load the same resource with opaque_origin1 as top-frame site. The
@@ -438,10 +443,10 @@ TEST_P(ResourceFetcherTest, MetricsPerTopFrameSiteOpaqueOrigins) {
   Resource* resource_3 =
       MockResource::Fetch(fetch_params_2, fetcher_3, nullptr);
   EXPECT_EQ(resource_1, resource_3);
-  histogram_tester.ExpectTotalCount("Blink.MemoryCache.RevalidationPolicy.Mock",
-                                    3);
+  histogram_tester.ExpectTotalCount(
+      "Blink.MemoryCache.RevalidationPolicy2.Mock", 3);
   histogram_tester.ExpectBucketCount(
-      "Blink.MemoryCache.RevalidationPolicy.Mock",
+      "Blink.MemoryCache.RevalidationPolicy2.Mock",
       0 /* RevalidationPolicy::kUse */, 2);
 }
 
@@ -1275,8 +1280,6 @@ TEST_P(ResourceFetcherTest, DeprioritizeSubframe) {
 }
 
 TEST_P(ResourceFetcherTest, BoostImagePriority) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(features::kBoostImagePriority);
   auto& properties = *MakeGarbageCollected<TestResourceFetcherProperties>();
   auto* fetcher = CreateFetcher(properties);
   ResourceRequest request(KURL("https://www.example.com/"));
@@ -1499,13 +1502,17 @@ TEST_P(ResourceFetcherTest, DuplicatePreloadAllowsPriorityChange) {
 }
 
 TEST_P(ResourceFetcherTest, StrongReferenceThreshold) {
-  // `kTestResourceFilename` has 103 bytes.
-  const int64_t kMockResourceSize = 103;
+  // Upper and lower bound for the size of a resource. The actual size is the
+  // sum of overhead (between 3700 and 5000 bytes, varies by platform) and
+  // encoded length (103 bytes for `kTestResourcefilename`)
+  constexpr size_t kMockResourceSizeLowerBound = 3700 + 103;
+  constexpr size_t kMockResourceSizeUpperBound = 5000 + 103;
 
   // Set up the strong reference feature so that the memory cache can keep
-  // strong references to `kTestResourcefilename` up to two resources.
-  const int64_t kTotalSizeThreshold = kMockResourceSize * 2;
-  const int64_t kResourceSizeThreshold = kMockResourceSize;
+  // strong references to 2 resources, but not 3.
+  constexpr size_t kTotalSizeThreshold = kMockResourceSizeUpperBound * 2;
+  constexpr size_t kResourceSizeThreshold = kMockResourceSizeUpperBound;
+  static_assert(3 * kMockResourceSizeLowerBound > kTotalSizeThreshold);
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeaturesAndParameters(
       /*enabled_features=*/
@@ -1515,7 +1522,6 @@ TEST_P(ResourceFetcherTest, StrongReferenceThreshold) {
              base::NumberToString(kTotalSizeThreshold)},
             {"memory_cache_strong_ref_resource_size_threshold",
              base::NumberToString(kResourceSizeThreshold)}}},
-          {features::kResourceFetcherStoresStrongReferences, {}},
       },
       /*disabled_features=*/{});
 
@@ -1534,12 +1540,101 @@ TEST_P(ResourceFetcherTest, StrongReferenceThreshold) {
         FetchParameters::CreateForTest(ResourceRequest(url));
     Resource* resource = MockResource::Fetch(fetch_params, fetcher, nullptr);
     platform_->GetURLLoaderMockFactory()->ServeAsynchronousRequests();
-    return fetcher->HasStrongReferenceForTesting(resource);
+
+    EXPECT_GE(resource->size(), kMockResourceSizeLowerBound);
+    EXPECT_LE(resource->size(), kMockResourceSizeUpperBound);
+
+    return resource;
   });
 
-  ASSERT_TRUE(perform_fetch.Run(KURL("http://127.0.0.1:8000/foo.png")));
-  ASSERT_TRUE(perform_fetch.Run(KURL("http://127.0.0.1:8000/bar.png")));
-  ASSERT_FALSE(perform_fetch.Run(KURL("http://127.0.0.1:8000/baz.png")));
+  auto* r1 = perform_fetch.Run(KURL("http://127.0.0.1:8000/foo.png"));
+  EXPECT_TRUE(MemoryCache::Get()->HasStrongReferenceForTesting(r1));
+
+  auto* r2 = perform_fetch.Run(KURL("http://127.0.0.1:8000/bar.png"));
+  EXPECT_TRUE(MemoryCache::Get()->HasStrongReferenceForTesting(r1));
+  EXPECT_TRUE(MemoryCache::Get()->HasStrongReferenceForTesting(r2));
+
+  auto* r3 = perform_fetch.Run(KURL("http://127.0.0.1:8000/baz.png"));
+  // `r3` kicks out `r1` out of the strong references list.
+  EXPECT_FALSE(MemoryCache::Get()->HasStrongReferenceForTesting(r1));
+  EXPECT_TRUE(MemoryCache::Get()->HasStrongReferenceForTesting(r2));
+  EXPECT_TRUE(MemoryCache::Get()->HasStrongReferenceForTesting(r3));
+
+  // Evict resources before `scoped_feature_list` goes out of scope and strong
+  // references are disabled. CHECK fail when strong references exist and the
+  // feature is disabled.
+  MemoryCache::Get()->EvictResources();
+}
+
+TEST_F(ResourceFetcherTestBase, PopulateResourceRequestPermissionsPolicy) {
+  // TODO(crbug.com/382291442): Remove `scoped_feature_list` once launched.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      network::features::kPopulatePermissionsPolicyOnRequest);
+
+  MockFetchContext* context = MakeGarbageCollected<MockFetchContext>();
+
+  url::Origin origin = url::Origin::Create(GURL("https://example.com"));
+  std::unique_ptr<network::PermissionsPolicy> permissions_policy =
+      network::PermissionsPolicy::CreateFromParentPolicy(
+          /*parent_policy=*/nullptr,
+          /*header_policy=*/
+          {{{network::mojom::PermissionsPolicyFeature::
+                 kBrowsingTopics, /*allowed_origins=*/
+             {*network::OriginWithPossibleWildcards::FromOrigin(origin)},
+             /*self_if_matches=*/std::nullopt,
+             /*matches_all_origins=*/false,
+             /*matches_opaque_src=*/false},
+            {network::mojom::PermissionsPolicyFeature::kSharedStorage,
+             /*allowed_origins=*/{},
+             /*self_if_matches=*/std::nullopt,
+             /*matches_all_origins=*/false,
+             /*matches_opaque_src=*/false}}},
+          /*container_policy=*/{}, origin);
+  network::PermissionsPolicy* raw_policy_ptr = permissions_policy.get();
+  context->SetPermissionsPolicy(std::move(permissions_policy));
+
+  auto* fetcher = CreateFetcher(
+      *MakeGarbageCollected<TestResourceFetcherProperties>(), context);
+  network::ResourceRequest request;
+  fetcher->PopulateResourceRequestPermissionsPolicy(&request);
+
+  EXPECT_EQ(request.permissions_policy, std::make_optional(*raw_policy_ptr));
+}
+
+// TODO(crbug.com/382291442): Remove test once feature is launched.
+TEST_F(ResourceFetcherTestBase,
+       PopulateResourceRequestPermissionsPolicy_FeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      network::features::kPopulatePermissionsPolicyOnRequest);
+
+  MockFetchContext* context = MakeGarbageCollected<MockFetchContext>();
+
+  url::Origin origin = url::Origin::Create(GURL("https://example.com"));
+  context->SetPermissionsPolicy(
+      network::PermissionsPolicy::CreateFromParentPolicy(
+          /*parent_policy=*/nullptr,
+          /*header_policy=*/
+          {{{network::mojom::PermissionsPolicyFeature::
+                 kBrowsingTopics, /*allowed_origins=*/
+             {*network::OriginWithPossibleWildcards::FromOrigin(origin)},
+             /*self_if_matches=*/std::nullopt,
+             /*matches_all_origins=*/false,
+             /*matches_opaque_src=*/false},
+            {network::mojom::PermissionsPolicyFeature::kSharedStorage,
+             /*allowed_origins=*/{},
+             /*self_if_matches=*/std::nullopt,
+             /*matches_all_origins=*/false,
+             /*matches_opaque_src=*/false}}},
+          /*container_policy=*/{}, origin));
+
+  auto* fetcher = CreateFetcher(
+      *MakeGarbageCollected<TestResourceFetcherProperties>(), context);
+  network::ResourceRequest request;
+  fetcher->PopulateResourceRequestPermissionsPolicy(&request);
+
+  EXPECT_FALSE(request.permissions_policy);
 }
 
 class ResourceFetcherInspectorTest
@@ -2179,34 +2274,22 @@ TEST_P(DeferUnusedPreloadWithExcludedResourceTypeResourceFetcherTest,
 
 class TransparentPlaceholderResourceFetcherTest
     : public ResourceFetcherTestBase,
-      public testing::WithParamInterface<std::tuple<bool, bool, bool>> {
+      public testing::WithParamInterface<std::tuple<bool, bool>> {
  public:
   TransparentPlaceholderResourceFetcherTest()
       : scoped_skip_callbacks_when_devtools_not_open_(
             IsSkipCallbacksWhenDevToolsNotOpenEnabled()),
         scoped_preload_link_rel_data_urls_(IsPreloadLinkRelDataUrlsEnabled()) {
-    if (IsSimplifyLoadingTransparentPlaceholderImageEnabled()) {
-      scoped_feature_list_.InitAndEnableFeature(
-          features::kSimplifyLoadingTransparentPlaceholderImage);
-    } else {
-      scoped_feature_list_.InitAndDisableFeature(
-          features::kSimplifyLoadingTransparentPlaceholderImage);
-    }
   }
 
  protected:
-  bool IsSimplifyLoadingTransparentPlaceholderImageEnabled() {
+  bool IsSkipCallbacksWhenDevToolsNotOpenEnabled() {
     return std::get<0>(GetParam());
   }
 
-  bool IsSkipCallbacksWhenDevToolsNotOpenEnabled() {
-    return std::get<1>(GetParam());
-  }
-
-  bool IsPreloadLinkRelDataUrlsEnabled() { return std::get<2>(GetParam()); }
+  bool IsPreloadLinkRelDataUrlsEnabled() { return std::get<1>(GetParam()); }
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
   ScopedSkipCallbacksWhenDevToolsNotOpenForTest
       scoped_skip_callbacks_when_devtools_not_open_;
   ScopedPreloadLinkRelDataUrlsForTest scoped_preload_link_rel_data_urls_;
@@ -2215,7 +2298,6 @@ class TransparentPlaceholderResourceFetcherTest
 INSTANTIATE_TEST_SUITE_P(TransparentPlaceholderResourceFetcherTest,
                          TransparentPlaceholderResourceFetcherTest,
                          testing::Combine(testing::Bool(),
-                                          testing::Bool(),
                                           testing::Bool()));
 
 TEST_P(TransparentPlaceholderResourceFetcherTest, InspectorAttached) {
@@ -2271,9 +2353,7 @@ TEST_P(TransparentPlaceholderResourceFetcherTest, InspectorNotAttached) {
   // is open.
   std::optional<PartialResourceRequest> last_request =
       observer->GetLastRequest();
-  EXPECT_EQ(last_request.has_value(),
-            (!IsSimplifyLoadingTransparentPlaceholderImageEnabled() &&
-             !IsSkipCallbacksWhenDevToolsNotOpenEnabled()));
+  EXPECT_FALSE(last_request.has_value());
 }
 
 }  // namespace blink

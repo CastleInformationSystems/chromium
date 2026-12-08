@@ -7,7 +7,7 @@
 // versioning. Bump this value before making a change to any of the following
 // interfaces / enums.
 //
-// Next MinVersion: 16
+// Next MinVersion: 18
 
 module crosapi.mojom;
 
@@ -66,7 +66,7 @@ struct GoogleServiceAuthError {
   enum State {
     kNone = 0,
     kInvalidGaiaCredentials = 1,
-    kUserNotSignedUp = 2,
+    kAccountNotFound = 2,
     kConnectionFailed = 3,
     // DEPRECATED kCaptchaRequired = 4,
     // DEPRECATED kAccountDeleted = 5,
@@ -91,12 +91,14 @@ struct GoogleServiceAuthError {
     kCredentialsMissing = 3,
   };
 
-  // Next value: 4
+  // Next value: 6
   enum ScopeLimitedUnrecoverableErrorReason {
     kInvalidGrantRaptError = 0,
     kInvalidScope = 1,
     kRestrictedClient = 2,
     kAdminPolicyEnforced = 3,
+    kRemoteConsentResolutionRequired = 4,
+    kAccessDenied = 5,
   };
 
   State state@0;
@@ -217,9 +219,7 @@ interface AccountManagerObserver {
 // Next id: 9
 [Uuid="85b9a674-9d8e-497f-98d5-22c8dca6f2b8"]
 interface AccountManager {
-  // Returns `true` if ChromeOS Account Manager has been fully initialized, and
-  // `false` otherwise.
-  IsInitialized@0() => (bool is_initialized);
+  // IsInitialized@0 was removed.
 
   // Creates and returns a new receiver for `AccountManagerObserver`.
   // This API is supposed to be called by lacros-chrome, fairly early during its
@@ -264,7 +264,7 @@ interface AccountManager {
   // `account_key`, to be used by `oauth_consumer_name` OAuth2 client.
   // `account_key` must be a Gaia account. If `account_key` is invalid or not
   // known to ChromeOS Account Manager, fetching an access token via
-  // `AccessTokenFetcher` will result in an error (`kUserNotSignedUp`). If the
+  // `AccessTokenFetcher` will result in an error (`kAccountNotFound`). If the
   // account's refresh token is no longer valid, it will result in
   // `kInvalidGaiaCredentials` error. See `GoogleServiceAuthError` for all error
   // types.

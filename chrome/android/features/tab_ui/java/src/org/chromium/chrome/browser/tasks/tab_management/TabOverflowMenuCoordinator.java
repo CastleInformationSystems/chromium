@@ -4,46 +4,58 @@
 
 package org.chromium.chrome.browser.tasks.tab_management;
 
+import static org.chromium.chrome.browser.multiwindow.UiUtils.getItemTitle;
+
 import android.app.Activity;
-import android.content.ComponentCallbacks;
 import android.content.Context;
-import android.content.res.Configuration;
-import android.database.DataSetObserver;
+import android.content.res.ColorStateList;
+import android.content.res.Resources;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
-import android.view.LayoutInflater;
 import android.view.View;
-import android.widget.ListView;
+import android.view.ViewGroup;
 
 import androidx.annotation.DimenRes;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.IdRes;
 import androidx.annotation.LayoutRes;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
+import androidx.annotation.PluralsRes;
 import androidx.annotation.StyleRes;
 import androidx.appcompat.content.res.AppCompatResources;
-import androidx.core.content.res.ResourcesCompat;
 
-import org.chromium.base.Callback;
-import org.chromium.base.LifetimeAssert;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.build.annotations.RequiresNonNull;
 import org.chromium.chrome.browser.compositor.overlays.strip.TabGroupContextMenuCoordinator;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.multiwindow.InstanceInfo;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.tab_ui.R;
+import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.components.browser_ui.widget.ListItemBuilder;
+import org.chromium.components.browser_ui.widget.list_view.ListViewTouchTracker;
 import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.data_sharing.member_role.MemberRole;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
-import org.chromium.ui.listmenu.BasicListMenu.ListMenuItemType;
-import org.chromium.ui.listmenu.ListMenuItemProperties;
-import org.chromium.ui.listmenu.ListMenuItemViewBinder;
-import org.chromium.ui.listmenu.ListSectionDividerViewBinder;
-import org.chromium.ui.modelutil.LayoutViewBuilder;
+import org.chromium.ui.UiUtils;
+import org.chromium.ui.hierarchicalmenu.FlyoutController;
+import org.chromium.ui.hierarchicalmenu.FlyoutController.FlyoutHandler;
+import org.chromium.ui.hierarchicalmenu.HierarchicalMenuController;
+import org.chromium.ui.listmenu.ListMenuSubmenuItemProperties;
+import org.chromium.ui.listmenu.ListMenuUtils;
+import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
-import org.chromium.ui.modelutil.ModelListAdapter;
 import org.chromium.ui.widget.AnchoredPopupWindow;
 import org.chromium.ui.widget.AnchoredPopupWindow.HorizontalOrientation;
 import org.chromium.ui.widget.RectProvider;
 import org.chromium.ui.widget.ViewRectProvider;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * A coordinator for the overflow menu for tabs and tab groups. This applies to both the
@@ -53,7 +65,9 @@ import org.chromium.ui.widget.ViewRectProvider;
  * @param <T> The type of the ID of the overflow menu's origin. For individual tabs, this is a tab
  *     ID. For tab groups, it's the tab group ID.
  */
-public abstract class TabOverflowMenuCoordinator<T> {
+@NullMarked
+public abstract class TabOverflowMenuCoordinator<T>
+        implements FlyoutHandler<TabOverflowMenuHolder<T>> {
 
     /**
      * Helper interface for handling menu item clicks.
@@ -63,172 +77,57 @@ public abstract class TabOverflowMenuCoordinator<T> {
      */
     @FunctionalInterface
     public interface OnItemClickedCallback<T> {
-        void onClick(@IdRes int menuId, T id, @Nullable String collaborationId);
-    }
-
-    private static class OverflowMenuHolder<T> {
-        private static final int INVALID_ITEM_ID = -1;
-        private final Context mContext;
-        private final View mContentView;
-        private final ModelList mModelList = new ModelList();
-        private final ComponentCallbacks mComponentCallbacks;
-        private final LifetimeAssert mLifetimeAssert = LifetimeAssert.create(this);
-        private AnchoredPopupWindow mMenuWindow;
-
-        OverflowMenuHolder(
-                RectProvider anchorViewRectProvider,
-                boolean horizontalOverlapAnchor,
-                boolean verticalOverlapAnchor,
-                @StyleRes int animStyle,
-                @HorizontalOrientation int horizontalOrientation,
-                @LayoutRes int menuLayout,
-                Drawable menuBackground,
-                OnItemClickedCallback<T> onItemClickedCallback,
+        void onClick(
+                @IdRes int menuId,
                 T id,
                 @Nullable String collaborationId,
-                @DimenRes int popupWidthRes,
-                @Nullable Callback<OverflowMenuHolder<T>> onDismiss,
-                Activity activity) {
-            mContext = activity;
-            mComponentCallbacks =
-                    new ComponentCallbacks() {
-                        @Override
-                        public void onConfigurationChanged(Configuration newConfig) {
-                            if (mMenuWindow == null || !mMenuWindow.isShowing()) return;
-                            mMenuWindow.dismiss();
-                        }
-
-                        @Override
-                        public void onLowMemory() {}
-                    };
-            mContext.registerComponentCallbacks(mComponentCallbacks);
-
-            mContentView = LayoutInflater.from(mContext).inflate(menuLayout, null);
-
-            ListView listView = mContentView.findViewById(R.id.tab_group_action_menu_list);
-            ModelListAdapter adapter =
-                    new ModelListAdapter(mModelList) {
-                        @Override
-                        public long getItemId(int position) {
-                            ListItem item = (ListItem) getItem(position);
-                            if (getItemViewType(position) == ListMenuItemType.MENU_ITEM) {
-                                return item.model.get(ListMenuItemProperties.MENU_ITEM_ID);
-                            } else {
-                                return INVALID_ITEM_ID;
-                            }
-                        }
-                    };
-            adapter.registerType(
-                    ListMenuItemType.MENU_ITEM,
-                    new LayoutViewBuilder(R.layout.list_menu_item),
-                    ListMenuItemViewBinder::binder);
-            adapter.registerType(
-                    ListMenuItemType.DIVIDER,
-                    new LayoutViewBuilder(R.layout.list_section_divider),
-                    ListSectionDividerViewBinder::bind);
-            listView.setAdapter(adapter);
-            listView.setOnItemClickListener(
-                    (p, v, pos, menuId) -> {
-                        onItemClickedCallback.onClick((int) menuId, id, collaborationId);
-                        mMenuWindow.dismiss();
-                    });
-
-            View decorView = activity.getWindow().getDecorView();
-
-            mMenuWindow =
-                    new AnchoredPopupWindow(
-                            mContext,
-                            decorView,
-                            menuBackground,
-                            mContentView,
-                            anchorViewRectProvider);
-            mMenuWindow.setFocusable(true);
-            mMenuWindow.setHorizontalOverlapAnchor(horizontalOverlapAnchor);
-            mMenuWindow.setVerticalOverlapAnchor(verticalOverlapAnchor);
-            mMenuWindow.setPreferredHorizontalOrientation(horizontalOrientation);
-            // Override animation style or animate from anchor as default.
-            if (animStyle == ResourcesCompat.ID_NULL) {
-                mMenuWindow.setAnimationStyle(animStyle);
-            } else {
-                mMenuWindow.setAnimateFromAnchor(true);
-            }
-            int popupWidth = mContext.getResources().getDimensionPixelSize(popupWidthRes);
-            mMenuWindow.setMaxWidth(popupWidth);
-
-            // Resize if any new elements are added.
-            adapter.registerDataSetObserver(
-                    new DataSetObserver() {
-                        @Override
-                        public void onChanged() {
-                            resize();
-                        }
-                    });
-
-            // When the menu is dismissed, call destroy to unregister the orientation listener.
-            mMenuWindow.addOnDismissListener(
-                    () -> {
-                        if (onDismiss != null) {
-                            onDismiss.onResult(this);
-                        }
-                        destroy();
-                    });
-        }
-
-        ModelList getModelList() {
-            return mModelList;
-        }
-
-        View getContentView() {
-            return mContentView;
-        }
-
-        void show() {
-            mMenuWindow.show();
-        }
-
-        void resize() {
-            mMenuWindow.onRectChanged();
-        }
-
-        void dismiss() {
-            mMenuWindow.dismiss();
-        }
-
-        void destroy() {
-            mContext.unregisterComponentCallbacks(mComponentCallbacks);
-            // If mLifetimeAssert is GC'ed before this is called, it will throw an exception
-            // with a stack trace showing the stack during LifetimeAssert.create().
-            LifetimeAssert.setSafeToGc(mLifetimeAssert, true);
-        }
+                @Nullable ListViewTouchTracker listViewTouchTracker);
     }
 
-    protected final @NonNull CollaborationService mCollaborationService;
+    protected final CollaborationService mCollaborationService;
     protected final Supplier<TabModel> mTabModelSupplier;
+    protected final @Nullable MultiInstanceManager mMultiInstanceManager;
     protected @Nullable TabGroupSyncService mTabGroupSyncService;
 
+    private final Activity mActivity;
     private final @LayoutRes int mMenuLayout;
+    private final @LayoutRes int mFlyoutMenuLayout;
     private final OnItemClickedCallback<T> mOnItemClickedCallback;
-    private @Nullable OverflowMenuHolder<T> mMenuHolder;
+    private final HierarchicalMenuController mHierarchicalMenuController;
+
+    private boolean mIsIncognito;
+    private @Nullable String mCollaborationId;
+    private @Nullable T mId;
 
     /**
      * @param menuLayout The menu layout to use.
+     * @param flyoutMenuLayout The menu layout for flyout popups to use.
      * @param onItemClickedCallback A callback for listening to clicks.
      * @param tabModelSupplier The supplier of the tab model.
+     * @param multiInstanceManager The {@link MultiInstanceManager}.
      * @param tabGroupSyncService Used to checking if a group is shared or synced.
      * @param collaborationService Used for checking the user is the owner of a group.
+     * @param activity The {@link Activity} that the coordinator resides in.
      */
     protected TabOverflowMenuCoordinator(
             @LayoutRes int menuLayout,
+            @LayoutRes int flyoutMenuLayout,
             OnItemClickedCallback<T> onItemClickedCallback,
             Supplier<TabModel> tabModelSupplier,
+            @Nullable MultiInstanceManager multiInstanceManager,
             @Nullable TabGroupSyncService tabGroupSyncService,
-            @NonNull CollaborationService collaborationService) {
+            CollaborationService collaborationService,
+            Activity activity) {
         mMenuLayout = menuLayout;
+        mFlyoutMenuLayout = flyoutMenuLayout;
         mOnItemClickedCallback = onItemClickedCallback;
         mTabModelSupplier = tabModelSupplier;
+        mMultiInstanceManager = multiInstanceManager;
         mTabGroupSyncService = tabGroupSyncService;
         assert collaborationService != null;
         mCollaborationService = collaborationService;
+        mActivity = activity;
+        mHierarchicalMenuController = ListMenuUtils.createHierarchicalMenuController(activity);
     }
 
     /**
@@ -257,26 +156,56 @@ public abstract class TabOverflowMenuCoordinator<T> {
      */
     protected void buildCollaborationMenuItems(ModelList itemList, @MemberRole int memberRole) {}
 
-    /** Concrete class required to get a specific menu width for the menu pop up window. */
-    protected abstract @DimenRes int getMenuWidth();
+    /**
+     * A function to run after the menu is created but before it is shown, to make any adjustments.
+     */
+    protected void afterCreate() {}
+
+    /**
+     * Concrete class required to get a specific menu width for the menu pop up window.
+     *
+     * @param anchorViewWidthPx The width of the anchor view, in px.
+     * @return The desired width of the popup, in px.
+     */
+    protected abstract int getMenuWidth(int anchorViewWidthPx);
 
     /** Returns the collaborationId relevant for the object with ID {@code id} */
     protected abstract @Nullable String getCollaborationIdOrNull(T id);
 
     /** Returns menu background drawable. */
-    public Drawable getMenuBackground(Context context, boolean isIncognito) {
+    public static Drawable getMenuBackground(Context context, boolean isIncognito) {
+        // LINT.IfChange
         final @DrawableRes int bgDrawableId =
                 isIncognito ? R.drawable.menu_bg_tinted_on_dark_bg : R.drawable.menu_bg_tinted;
 
+        if (!isIncognito) {
+            ColorStateList menuBgColor =
+                    ColorStateList.valueOf(SemanticColorUtils.getMenuBgColor(context));
+            return UiUtils.getTintedDrawable(context, bgDrawableId, menuBgColor);
+        }
         return AppCompatResources.getDrawable(context, bgDrawableId);
+        // Lint.ThenChange cannot handle multiline comments.
+        // LINT.ThenChange(//components/browser_ui/widget/android/java/res/values/dimens.xml|//components/browser_ui/widget/android/java/res/values-night/dimens.xml)
     }
 
-    // TODO(crbug.com/357878838): Pass the activity through constructor and setup test to test this
-    // method
+    private static void offsetPopupRect(Context context, boolean isIncognito, Rect rect) {
+        if (isIncognito) return;
+        Resources resources = context.getResources();
+        rect.offset(0, -resources.getDimensionPixelSize(R.dimen.popup_menu_shadow_length));
+        Drawable menuBackground = getMenuBackground(context, isIncognito);
+        Rect padding = new Rect();
+        menuBackground.getPadding(padding);
+        // Subtract off the horizontal padding (for dark mode).
+        rect.right -= (padding.left + padding.right);
+        // Make up for padding lost above and then additionally add in the shadow padding so the
+        // content will be the correct width.
+        rect.right += resources.getDimensionPixelSize(R.dimen.popup_menu_shadow_length) * 4;
+    }
+
     /**
      * See {@link #createAndShowMenu(RectProvider, Object, boolean, boolean, int, int, Activity)}}
      */
-    protected void createAndShowMenu(View anchorView, T id, @NonNull Activity activity) {
+    protected void createAndShowMenu(View anchorView, T id, Activity activity) {
         createAndShowMenu(
                 new ViewRectProvider(anchorView),
                 id,
@@ -285,6 +214,32 @@ public abstract class TabOverflowMenuCoordinator<T> {
                 R.style.EndIconMenuAnim,
                 HorizontalOrientation.MAX_AVAILABLE_SPACE,
                 activity);
+    }
+
+    /**
+     * See {@link #createAndShowMenu(RectProvider, Object, boolean, boolean, int, int, Activity,
+     * boolean)}.
+     *
+     * <p>This overload acquires the incognito status from the tab model supplier provided to this
+     * class.
+     */
+    protected void createAndShowMenu(
+            RectProvider anchorViewRectProvider,
+            T id,
+            boolean horizontalOverlapAnchor,
+            boolean verticalOverlapAnchor,
+            @StyleRes int animStyle,
+            @HorizontalOrientation int horizontalOrientation,
+            Activity activity) {
+        createAndShowMenu(
+                anchorViewRectProvider,
+                id,
+                horizontalOverlapAnchor,
+                verticalOverlapAnchor,
+                animStyle,
+                horizontalOrientation,
+                activity,
+                /* isIncognito= */ mTabModelSupplier.get().isIncognitoBranded());
     }
 
     /**
@@ -297,6 +252,7 @@ public abstract class TabOverflowMenuCoordinator<T> {
      * @param animStyle Animation style to apply for menu show/hide.
      * @param horizontalOrientation {@link HorizontalOrientation} to use for the menu position.
      * @param activity Activity to get resources and decorView for menu.
+     * @param isIncognito Whether to theme the overflow menu with incognito colors.
      */
     protected void createAndShowMenu(
             RectProvider anchorViewRectProvider,
@@ -305,29 +261,57 @@ public abstract class TabOverflowMenuCoordinator<T> {
             boolean verticalOverlapAnchor,
             @StyleRes int animStyle,
             @HorizontalOrientation int horizontalOrientation,
-            @NonNull Activity activity) {
-        assert mMenuHolder == null;
-        boolean isIncognito = mTabModelSupplier.get().isIncognitoBranded();
-        @Nullable String collaborationId = getCollaborationIdOrNull(id);
-        Drawable menuBackground = getMenuBackground(activity, isIncognito);
-        mMenuHolder =
-                new OverflowMenuHolder<>(
+            Activity activity,
+            boolean isIncognito) {
+        mCollaborationId = getCollaborationIdOrNull(id);
+        mIsIncognito = isIncognito;
+        mId = id;
+
+        // Initialize the model before creating the adapter so that
+        // ListMenuItemAdapter#areAllItemsEnabled returns the correct result instead of receiving an
+        // empty model list.
+        // If the model list is empty, then areAllItemsEnabled will return true and will not be
+        // updated after items are added. Then, keyboard focus will visit all items, including
+        // dividers.
+        ModelList modelList = new ModelList();
+        configureMenuItems(modelList, id);
+        // Apply offset from the background.
+        if (mActivity != null) {
+            offsetPopupRect(mActivity, isIncognito, anchorViewRectProvider.getRect());
+        }
+        TabOverflowMenuHolder<T> menuHolder =
+                new TabOverflowMenuHolder<>(
                         anchorViewRectProvider,
                         horizontalOverlapAnchor,
                         verticalOverlapAnchor,
                         animStyle,
                         horizontalOrientation,
                         mMenuLayout,
-                        menuBackground,
+                        getMenuBackground(activity, mIsIncognito),
+                        modelList,
                         mOnItemClickedCallback,
                         id,
-                        collaborationId,
-                        getMenuWidth(),
+                        mCollaborationId,
+                        getMenuWidth(anchorViewRectProvider.getRect().width()),
                         this::onDismiss,
-                        activity);
-        buildCustomView(mMenuHolder.getContentView(), isIncognito);
-        configureMenuItems(mMenuHolder.getModelList(), id);
-        mMenuHolder.show();
+                        activity,
+                        /* isFlyout= */ false);
+        buildCustomView(menuHolder.getContentView(), isIncognito);
+        afterCreate();
+
+        modelList.addObserver(
+                mHierarchicalMenuController
+                .new AccessibilityListObserver(
+                        menuHolder.getContentView(),
+                        /* headerView= */ null,
+                        menuHolder.getContentView().findViewById(R.id.tab_group_action_menu_list),
+                        /* headerModelList= */ null,
+                        modelList));
+
+        menuHolder.show();
+
+        mHierarchicalMenuController.setupFlyoutController(
+                /* flyoutHandler= */ this, menuHolder, /* drillDownOverrideValue= */ null);
     }
 
     /**
@@ -335,8 +319,10 @@ public abstract class TabOverflowMenuCoordinator<T> {
      * adding collaboration items for {@link TabGroupContextMenuCoordinator}.
      */
     protected void resizeMenu() {
-        if (mMenuHolder != null) {
-            mMenuHolder.resize();
+        FlyoutController<TabOverflowMenuHolder> controller =
+                mHierarchicalMenuController.getFlyoutController();
+        if (controller != null) {
+            controller.getMainPopup().resize();
         }
     }
 
@@ -345,9 +331,20 @@ public abstract class TabOverflowMenuCoordinator<T> {
      * already showing.
      */
     public void dismiss() {
-        if (mMenuHolder != null) {
-            mMenuHolder.dismiss();
+        if (mHierarchicalMenuController.getFlyoutController() != null) {
+            mHierarchicalMenuController.destroyFlyoutController();
         }
+    }
+
+    /** Returns true if the menu is currently showing. */
+    public boolean isMenuShowing() {
+        FlyoutController<TabOverflowMenuHolder> controller =
+                mHierarchicalMenuController.getFlyoutController();
+        if (controller == null) {
+            return false;
+        }
+
+        return controller.getMainPopup().getMenuWindow().isShowing();
     }
 
     protected void onMenuDismissed() {}
@@ -356,9 +353,19 @@ public abstract class TabOverflowMenuCoordinator<T> {
         return mTabModelSupplier.get();
     }
 
-    private void onDismiss(OverflowMenuHolder<T> menuHolder) {
-        assert mMenuHolder == menuHolder;
-        mMenuHolder = null;
+    /**
+     * @return The DP measure {@param dimenRes}, converted to px.
+     */
+    protected int getDimensionPixelSize(@DimenRes int dimenRes) {
+        assert mActivity != null : "Activity needs to be non-null to get pixel size";
+        return mActivity.getResources().getDimensionPixelSize(dimenRes);
+    }
+
+    private void onDismiss(TabOverflowMenuHolder<T> menuHolder) {
+        if (mHierarchicalMenuController.getFlyoutController() != null) {
+            mHierarchicalMenuController.destroyFlyoutController();
+        }
+
         onMenuDismissed();
     }
 
@@ -372,5 +379,207 @@ public abstract class TabOverflowMenuCoordinator<T> {
             buildCollaborationMenuItems(
                     modelList, mCollaborationService.getCurrentUserRoleForGroup(collaborationId));
         }
+        // Set up callbacks for submenu navigation.
+        mHierarchicalMenuController.setupCallbacksRecursively(
+                /* headerModelList= */ null,
+                modelList,
+                () -> {
+                    dismiss();
+                });
+    }
+
+    public void configureMenuItemsForTesting(ModelList modelList, T id) {
+        configureMenuItems(modelList, id);
+    }
+
+    public void destroyMenuForTesting() {
+        // This is needed because mMenuHolder#destroy is usually called as an onDismissListener.
+        // However, in Robolectric tests, the onDismissListener may not be called, so the menu won't
+        // be destroyed, and the test will report a lifecycle error.
+        FlyoutController<TabOverflowMenuHolder<T>> controller =
+                mHierarchicalMenuController.getFlyoutController();
+        if (controller == null) {
+            return;
+        }
+
+        controller.destroy();
+        controller = null;
+    }
+
+    /**
+     * Changes the focusability of the menu.
+     *
+     * @param focusable True if the menu is focusable, false otherwise.
+     */
+    public void setMenuFocusable(boolean focusable) {
+        FlyoutController<TabOverflowMenuHolder> controller =
+                mHierarchicalMenuController.getFlyoutController();
+        if (controller != null) {
+            controller.getMainPopup().getMenuWindow().setFocusable(focusable);
+        }
+    }
+
+    public @Nullable ModelList getModelListForTesting() {
+        FlyoutController<TabOverflowMenuHolder> controller =
+                mHierarchicalMenuController.getFlyoutController();
+        if (controller == null) {
+            return null;
+        }
+
+        return controller.getMainPopup().getModelList();
+    }
+
+    public @Nullable View getContentViewForTesting() {
+        FlyoutController<TabOverflowMenuHolder> controller =
+                mHierarchicalMenuController.getFlyoutController();
+        if (controller == null) {
+            return null;
+        }
+
+        return controller.getMainPopup().getContentView();
+    }
+
+    /**
+     * Create a {@link ListItem} that opens a submenu to choose a window to move to.
+     *
+     * @param id The identifier of the tab or group to move, of type {@code T}.
+     * @param isIncognito Whether we are in incognito mode.
+     * @param pluralsRes The pluralizable string resource to move item(s) to another window.
+     * @param menuId The menu ID to use when clicking.
+     * @return The {@link ListItem} letting a user choose a window to move to.
+     */
+    @RequiresNonNull("mMultiInstanceManager")
+    protected ListItem createMoveToWindowItem(
+            T id, boolean isIncognito, @PluralsRes int pluralsRes, @IdRes int menuId) {
+        // TODO(crbug.com/437418051): Clean up move_tab_to_another_window strings.
+        List<InstanceInfo> activeInstances =
+                mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ACTIVE);
+        if (!ChromeFeatureList.isEnabled(ChromeFeatureList.SUBMENUS_TAB_CONTEXT_MENU_LFF_TAB_STRIP)
+                || activeInstances.size() <= 1) {
+            return new ListItemBuilder()
+                    .withTitle(
+                            mActivity
+                                    .getResources()
+                                    .getQuantityString(
+                                            pluralsRes,
+                                            MultiWindowUtils.getInstanceCountWithFallback(
+                                                    PersistedInstanceType.ACTIVE)))
+                    .withMenuId(menuId)
+                    .withIsIncognito(isIncognito)
+                    .build();
+        }
+        List<ListItem> submenuItems = new ArrayList<>();
+        submenuItems.add(
+                new ListItemBuilder()
+                        .withTitleRes(R.string.menu_new_window)
+                        .withIsIncognito(isIncognito)
+                        .withClickListener(v -> moveToNewWindow(id))
+                        .build());
+        if (activeInstances.size() > 1) {
+            for (InstanceInfo instanceInfo : activeInstances) {
+                if (mMultiInstanceManager.getCurrentInstanceId() == instanceInfo.instanceId) {
+                    continue;
+                }
+                String windowDisplayName = getItemTitle(mActivity, instanceInfo);
+                submenuItems.add(
+                        new ListItemBuilder()
+                                .withTitle(windowDisplayName)
+                                .withIsIncognito(isIncognito)
+                                .withClickListener((v) -> moveToWindow(instanceInfo, id))
+                                .build());
+            }
+        }
+        return new ListItemBuilder()
+                .withTitle(
+                        mActivity.getResources().getQuantityString(pluralsRes, 2) // Any # > 1
+                        )
+                .withIsIncognito(isIncognito)
+                .withSubmenuItems(submenuItems)
+                .build();
+    }
+
+    /** Creates a new window and moves item with ID {@param id} to it. */
+    @RequiresNonNull("mMultiInstanceManager")
+    protected void moveToNewWindow(T id) {}
+
+    /** Moves item with ID {@param id} to window with instance info {@param instanceInfo}. */
+    @RequiresNonNull("mMultiInstanceManager")
+    protected void moveToWindow(InstanceInfo instanceInfo, T id) {}
+
+    @Override
+    public Rect getPopupRect(TabOverflowMenuHolder<T> popupWindow) {
+        View contentView = popupWindow.getContentView();
+
+        if (contentView == null) {
+            return new Rect();
+        }
+
+        return ListMenuUtils.getViewRectRelativeToItsRootView(contentView);
+    }
+
+    @Override
+    public void dismissPopup(TabOverflowMenuHolder<T> popupWindow) {
+        popupWindow.dismiss();
+    }
+
+    @Override
+    public void setWindowFocus(TabOverflowMenuHolder<T> popupWindow, boolean hasFocus) {
+        ViewGroup contentView = (ViewGroup) popupWindow.getMenuWindow().getContentView();
+        if (contentView == null) {
+            return;
+        }
+        contentView.setFocusable(true);
+
+        HierarchicalMenuController.setWindowFocusForFlyoutMenus(contentView, hasFocus);
+    }
+
+    @Override
+    public TabOverflowMenuHolder<T> createAndShowFlyoutPopup(
+            ListItem item, View view, Runnable dismissRunnable) {
+        ModelList modelList = getModelListSubtree(item);
+
+        Rect anchorRect =
+                FlyoutController.calculateFlyoutAnchorRect(
+                        view, mActivity.getWindow().getDecorView());
+
+        if (!mIsIncognito) {
+            anchorRect.offset(
+                    0,
+                    -mActivity
+                            .getResources()
+                            .getDimensionPixelSize(R.dimen.popup_menu_shadow_length));
+        }
+
+        RectProvider rectProvider = new RectProvider(anchorRect);
+
+        assert mId != null;
+        TabOverflowMenuHolder<T> menuHolder =
+                new TabOverflowMenuHolder<>(
+                        rectProvider,
+                        /* horizontalOverlapAnchor= */ false,
+                        /* verticalOverlapAnchor= */ true,
+                        Resources.ID_NULL,
+                        HorizontalOrientation.MAX_AVAILABLE_SPACE,
+                        mFlyoutMenuLayout,
+                        getMenuBackground(mActivity, mIsIncognito),
+                        modelList,
+                        mOnItemClickedCallback,
+                        mId,
+                        mCollaborationId,
+                        getMenuWidth(rectProvider.getRect().width()),
+                        (holder) -> dismissRunnable.run(),
+                        mActivity,
+                        /* isFlyout= */ true);
+
+        menuHolder.show();
+        return menuHolder;
+    }
+
+    private static ModelList getModelListSubtree(ListItem item) {
+        ModelList modelList = new ModelList();
+        for (ListItem listItem : item.model.get(ListMenuSubmenuItemProperties.SUBMENU_ITEMS)) {
+            modelList.add(listItem);
+        }
+        return modelList;
     }
 }

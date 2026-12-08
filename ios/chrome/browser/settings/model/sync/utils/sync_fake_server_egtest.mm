@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #import "base/ios/ios_util.h"
+#import "base/strings/strcat.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/time/time.h"
@@ -10,10 +11,10 @@
 #import "components/sync/base/command_line_switches.h"
 #import "components/sync/base/data_type.h"
 #import "components/sync/base/features.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_storage_type.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/bookmark_earl_grey.h"
+#import "ios/chrome/browser/bookmarks/test/bookmark_earl_grey.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/reading_list/ui_bundled/reading_list_app_interface.h"
 #import "ios/chrome/browser/reading_list/ui_bundled/reading_list_egtest_utils.h"
@@ -123,22 +124,6 @@ void ClearRelevantData() {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
   config.additional_args.push_back(std::string("--") +
                                    syncer::kSyncShortNudgeDelayForTest);
-
-  if ([self isRunningTest:@selector
-            (testManagedAccountClearsDataForSignedInPeriod)]) {
-    config.features_disabled.push_back(kIdentityDiscAccountMenu);
-    // When kSeparateProfilesForManagedAccounts is enabled, there will be no
-    // need to show the data-delete dialog.
-    config.features_disabled.push_back(kSeparateProfilesForManagedAccounts);
-  }
-  if ([self isRunningTest:@selector
-            (testManagedAccountClearsDataAndTabsForSignedInPeriod)]) {
-    config.features_enabled.push_back(kIdentityDiscAccountMenu);
-    // When kSeparateProfilesForManagedAccounts is enabled, there will be no
-    // need to show the data-delete dialog.
-    config.features_disabled.push_back(kSeparateProfilesForManagedAccounts);
-  }
-
   return config;
 }
 
@@ -196,7 +181,7 @@ void ClearRelevantData() {
   // Sign in to sync, after a bookmark has been injected in the sync server.
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
   [SigninEarlGrey addFakeIdentity:fakeIdentity];
-  [SigninEarlGrey signinAndWaitForSyncTransportStateActive:fakeIdentity];
+  [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
 
   [BookmarkEarlGrey verifyBookmarksWithTitle:@"hoo"
                                expectedCount:1
@@ -208,14 +193,14 @@ void ClearRelevantData() {
 - (void)testSyncCheckSameCacheGuid_SignOutAndSignIn {
   // Sign in a fake identity, and store the initial sync guid.
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
-  [SigninEarlGrey signinAndWaitForSyncTransportStateActive:fakeIdentity];
+  [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
   std::string original_guid = [ChromeEarlGrey syncCacheGUID];
 
   [SigninEarlGrey verifySignedInWithFakeIdentity:fakeIdentity];
   [SigninEarlGrey signOut];
 
   // Sign the user back in, and verify the guid has *not* changed.
-  [SigninEarlGrey signinAndWaitForSyncTransportStateActive:fakeIdentity];
+  [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
   GREYAssertTrue([ChromeEarlGrey syncCacheGUID] == original_guid,
                  @"guid changed after user signed out and signed back in");
 }
@@ -225,7 +210,7 @@ void ClearRelevantData() {
 - (void)testSyncCheckDifferentCacheGuid_SignOutAndSignInWithDifferentAccount {
   // Sign in a fake identity, and store the initial sync guid.
   FakeSystemIdentity* fakeIdentity1 = [FakeSystemIdentity fakeIdentity1];
-  [SigninEarlGrey signinAndWaitForSyncTransportStateActive:fakeIdentity1];
+  [SigninEarlGrey signinWithFakeIdentity:fakeIdentity1];
   std::string original_guid = [ChromeEarlGrey syncCacheGUID];
 
   [SigninEarlGrey verifySignedInWithFakeIdentity:fakeIdentity1];
@@ -233,7 +218,7 @@ void ClearRelevantData() {
 
   // Sign a different user in, and verify the guid has changed.
   FakeSystemIdentity* fakeIdentity2 = [FakeSystemIdentity fakeIdentity2];
-  [SigninEarlGrey signinAndWaitForSyncTransportStateActive:fakeIdentity2];
+  [SigninEarlGrey signinWithFakeIdentity:fakeIdentity2];
   GREYAssertTrue(
       [ChromeEarlGrey syncCacheGUID] != original_guid,
       @"guid didn't change after user signed out and different user signed in");
@@ -370,7 +355,7 @@ void ClearRelevantData() {
   // Sign in to sync.
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
   [SigninEarlGrey addFakeIdentity:fakeIdentity];
-  [SigninEarlGrey signinAndWaitForSyncTransportStateActive:fakeIdentity];
+  [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
 
   [BookmarkEarlGrey verifyBookmarksWithTitle:title1
                                expectedCount:1
@@ -390,199 +375,6 @@ void ClearRelevantData() {
       waitForSyncTransportStateActiveWithTimeout:kSyncOperationTimeout];
   WaitForEntitiesOnFakeServer(1, syncer::DEVICE_INFO);
   [ChromeEarlGrey waitForSyncInvalidationFields];
-}
-
-- (void)testManagedAccountClearsDataForSignedInPeriod {
-  const GURL preSigninURL = self.testServer->GetURL("/console.html");
-  const GURL firstSigninURL = self.testServer->GetURL("/pony.html");
-  const GURL secondSigninURL = self.testServer->GetURL("/destination.html");
-  const GURL thirdSigninURL = self.testServer->GetURL("/links.html");
-
-  // Clear browsing history before and after the test to avoid conflicting with
-  // other tests.
-  if (![ChromeTestCase forceRestartAndWipe]) {
-    [ChromeEarlGrey clearBrowsingHistory];
-    [self setTearDownHandler:^{
-      [ChromeEarlGrey clearBrowsingHistory];
-    }];
-  }
-
-  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 0,
-                  @"History was unexpectedly not empty");
-
-  // Save a password to the local store and visit a URL before sign-in.
-  password_manager_test_utils::SavePasswordFormToProfileStore(
-      @"password1", @"user1", @"https://example.com");
-  [ChromeEarlGrey loadURL:preSigninURL];
-  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 1,
-                  @"History was unexpectedly empty");
-
-  // Still before signing in, open a second tab.
-  [ChromeEarlGrey openNewTab];
-  GREYAssertEqual([ChromeEarlGrey mainTabCount], 2UL,
-                  @"Tabs left behind from previous test?!");
-
-  // Sign in a managed (aka enterprise) account.
-  FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeManagedIdentity];
-  [SigninEarlGrey addFakeIdentity:fakeIdentity];
-  [SigninEarlGreyUI signinWithFakeIdentity:fakeIdentity];
-
-  // Save another password to the local store after sign-in.
-  password_manager_test_utils::SavePasswordFormToProfileStore(
-      @"password2", @"user2", @"https://example.com");
-
-  // Navigate to a few URLs.
-  [ChromeEarlGrey loadURL:firstSigninURL];
-  [ChromeEarlGrey loadURL:secondSigninURL];
-  [ChromeEarlGrey loadURL:thirdSigninURL];
-  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 4,
-                  @"History did not contain the expected entries");
-
-  // Open settings and tap "Sign Out".
-  [ChromeEarlGreyUI openSettingsMenu];
-  [ChromeEarlGreyUI
-      tapSettingsMenuButton:chrome_test_util::SettingsAccountButton()];
-  [[[EarlGrey selectElementWithMatcher:
-                  grey_accessibilityLabel(l10n_util::GetNSString(
-                      IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_SIGN_OUT_ITEM))]
-         usingSearchAction:grey_swipeSlowInDirection(kGREYDirectionUp)
-      onElementWithMatcher:grey_accessibilityID(
-                               kManageSyncTableViewAccessibilityIdentifier)]
-      performAction:grey_tap()];
-
-  // Confirm "Sign Out" when alert dialog that data will be cleared is shown.
-  [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::ButtonWithAccessibilityLabelId(
-                     IDS_IOS_SIGNOUT_AND_DELETE_DIALOG_SIGN_OUT_BUTTON)]
-      performAction:grey_tap()];
-
-  // Wait until the user is signed out. Use a longer timeout to give time for
-  // data to be cleared.
-  [ChromeEarlGrey
-      waitForUIElementToAppearWithMatcher:chrome_test_util::SettingsDoneButton()
-                                  timeout:base::test::ios::
-                                              kWaitForClearBrowsingDataTimeout];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::SettingsDoneButton()]
-      performAction:grey_tap()];
-  [SigninEarlGrey verifySignedOut];
-
-  // Only the password saved before sign-in should be remaining.
-  GREYAssertEqual(
-      1, [PasswordSettingsAppInterface passwordProfileStoreResultsCount],
-      @"Only the password saved BEFORE sign-in should be in the profile store");
-  GREYAssertEqual(
-      0, [PasswordSettingsAppInterface passwordAccountStoreResultsCount],
-      @"Password should NOT be in the account store");
-
-  // Only two history entries remain after browsing history is cleared: the one
-  // from before sign-in and the active URL.
-  // Do one more navigation to ensure everything's in a settled state, bringing
-  // the total count to 3.
-  [ChromeEarlGrey loadURL:secondSigninURL];
-  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 3,
-                  @"History did not contain the expected entries");
-
-  // Both tabs should still be there.
-  GREYAssertEqual([ChromeEarlGrey mainTabCount], 2UL,
-                  @"Tab was unexpectedly closed");
-}
-
-- (void)testManagedAccountClearsDataAndTabsForSignedInPeriod {
-  const GURL preSigninURL = self.testServer->GetURL("/console.html");
-  const GURL firstSigninURL = self.testServer->GetURL("/pony.html");
-  const GURL secondSigninURL = self.testServer->GetURL("/destination.html");
-  const GURL thirdSigninURL = self.testServer->GetURL("/links.html");
-
-  // Clear browsing history before and after the test to avoid conflicting with
-  // other tests.
-  if (![ChromeTestCase forceRestartAndWipe]) {
-    [ChromeEarlGrey clearBrowsingHistory];
-    [self setTearDownHandler:^{
-      [ChromeEarlGrey clearBrowsingHistory];
-    }];
-  }
-
-  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 0,
-                  @"History was unexpectedly not empty");
-
-  // Save a password to the local store and visit a URL before sign-in.
-  password_manager_test_utils::SavePasswordFormToProfileStore(
-      @"password1", @"user1", @"https://example.com");
-  [ChromeEarlGrey loadURL:preSigninURL];
-  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 1,
-                  @"History was unexpectedly empty");
-
-  // Still before signing in, open a second tab.
-  [ChromeEarlGrey openNewTab];
-  GREYAssertEqual([ChromeEarlGrey mainTabCount], 2UL,
-                  @"Tabs left behind from previous test?!");
-
-  // Sign in a managed (aka enterprise) account.
-  FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeManagedIdentity];
-  [SigninEarlGrey addFakeIdentity:fakeIdentity];
-  [SigninEarlGreyUI signinWithFakeIdentity:fakeIdentity];
-
-  // Save another password to the local store after sign-in.
-  password_manager_test_utils::SavePasswordFormToProfileStore(
-      @"password2", @"user2", @"https://example.com");
-
-  // Navigate to a few URLs (in the second tab). This also marks the tab as
-  // "used since signin".
-  [ChromeEarlGrey loadURL:firstSigninURL];
-  [ChromeEarlGrey loadURL:secondSigninURL];
-  [ChromeEarlGrey loadURL:thirdSigninURL];
-  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 4,
-                  @"History did not contain the expected entries");
-
-  // Signout doesn't close the current tab. Switch to the first tab, so the
-  // second tab can close.
-  [ChromeEarlGrey selectTabAtIndex:0];
-
-  // Open settings and tap "Sign Out".
-  [ChromeEarlGreyUI openSettingsMenu];
-  [ChromeEarlGreyUI
-      tapSettingsMenuButton:chrome_test_util::SettingsAccountButton()];
-  [[[EarlGrey selectElementWithMatcher:
-                  grey_accessibilityLabel(l10n_util::GetNSString(
-                      IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_SIGN_OUT_ITEM))]
-         usingSearchAction:grey_swipeSlowInDirection(kGREYDirectionUp)
-      onElementWithMatcher:grey_accessibilityID(
-                               kManageSyncTableViewAccessibilityIdentifier)]
-      performAction:grey_tap()];
-
-  // Confirm "Sign Out" when alert dialog that data will be cleared is shown.
-  [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::ButtonWithAccessibilityLabelId(
-                     IDS_IOS_SIGNOUT_AND_DELETE_DIALOG_SIGN_OUT_BUTTON)]
-      performAction:grey_tap()];
-
-  // Wait until the user is signed out. Use a longer timeout to give time for
-  // data to be cleared.
-  [ChromeEarlGrey
-      waitForUIElementToAppearWithMatcher:chrome_test_util::SettingsDoneButton()
-                                  timeout:base::test::ios::
-                                              kWaitForClearBrowsingDataTimeout];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::SettingsDoneButton()]
-      performAction:grey_tap()];
-  [SigninEarlGrey verifySignedOut];
-
-  // Only the password saved before sign-in should be remaining.
-  GREYAssertEqual(
-      1, [PasswordSettingsAppInterface passwordProfileStoreResultsCount],
-      @"Only the password saved BEFORE sign-in should be in the profile store");
-  GREYAssertEqual(
-      0, [PasswordSettingsAppInterface passwordAccountStoreResultsCount],
-      @"Password should NOT be in the account store");
-
-  // Only one history entry should remain after browsing history is cleared: the
-  // one from before sign-in.
-  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 1,
-                  @"History did not contain the expected entries");
-
-  // The original tab (not used since signing in) should still be there. The
-  // second tab, where we navigated while signed in, should have been closed.
-  GREYAssertEqual([ChromeEarlGrey mainTabCount], 1UL,
-                  @"Tab wasn't closed as expected");
 }
 
 @end

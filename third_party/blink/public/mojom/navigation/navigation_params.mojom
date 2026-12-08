@@ -23,6 +23,7 @@ import "third_party/blink/public/mojom/back_forward_cache_not_restored_reasons.m
 import "third_party/blink/public/mojom/conversions/conversions.mojom";
 import "third_party/blink/public/mojom/fenced_frame/fenced_frame_config.mojom";
 import "third_party/blink/public/mojom/fetch/fetch_api_request.mojom";
+import "third_party/blink/public/mojom/frame/agent_cluster_key.mojom";
 import "third_party/blink/public/mojom/frame/frame_policy.mojom";
 import "third_party/blink/public/mojom/frame/view_transition_state.mojom";
 import "third_party/blink/public/mojom/lcp_critical_path_predictor/lcp_critical_path_predictor.mojom";
@@ -30,13 +31,11 @@ import "third_party/blink/public/mojom/loader/mixed_content.mojom";
 import "third_party/blink/public/mojom/loader/referrer.mojom";
 import "third_party/blink/public/mojom/messaging/task_attribution_id.mojom";
 import "third_party/blink/public/mojom/navigation/navigation_api_history_entry_arrays.mojom";
-import "third_party/blink/public/mojom/navigation/navigation_initiator_activation_and_ad_status.mojom";
+import "third_party/blink/public/mojom/navigation/navigation_type_for_navigation_api.mojom";
 import "third_party/blink/public/mojom/navigation/navigation_policy.mojom";
 import "third_party/blink/public/mojom/navigation/prefetched_signed_exchange_info.mojom";
 import "third_party/blink/public/mojom/navigation/renderer_content_settings.mojom";
-import "third_party/blink/public/mojom/navigation/system_entropy.mojom";
 import "third_party/blink/public/mojom/navigation/was_activated_option.mojom";
-import "third_party/blink/public/mojom/page/browsing_context_group_info.mojom";
 import "third_party/blink/public/mojom/page/page.mojom";
 import "third_party/blink/public/mojom/permissions/permission.mojom";
 import "third_party/blink/public/mojom/permissions/permission_status.mojom";
@@ -86,15 +85,6 @@ enum NavigationType {
   DIFFERENT_DOCUMENT,
 };
 
-// Maps to
-// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigateevent-navigationtype-dev.
-enum NavigationTypeForNavigationApi {
-  kPush,
-  kTraverse,
-  kReplace,
-  kReload,
-};
-
 // Used by the renderer to indicate a case where a standard navigation that
 // pushes a history entry must not be implicity converted to replace the current
 // history entry. Ignored if the current NavigationEntry is the initial entry,
@@ -102,6 +92,14 @@ enum NavigationTypeForNavigationApi {
 enum ForceHistoryPush {
   kYes,
   kNo,
+};
+
+// A per-navigation interface passed along with the BeginNavigation call, used
+// to listen to commit deferral initiated by the navigation API.
+interface NavigationResumeDeferredCommitListener {
+  // This is called by the navigation API after author-provided conditions are
+  // met.
+  ResumeDeferredCommit();
 };
 
 // Provided by the renderer ----------------------------------------------------
@@ -173,9 +171,21 @@ struct BeginNavigationParams {
   mojo_base.mojom.TimeTicks before_unload_start;
   mojo_base.mojom.TimeTicks before_unload_end;
 
-  // The navigation initiator's user activation and ad status.
-  blink.mojom.NavigationInitiatorActivationAndAdStatus
-      initiator_activation_and_ad_status;
+  // The time when the user-visible beforeunload dialog opens or null
+  // if the user-visible dialog is not opened in this navigation.
+  mojo_base.mojom.TimeTicks before_unload_dialog_opened;
+
+  // The time when the user-visible beforeunload dialog closes or null
+  // if the user-visible dialog is not opened in this navigation.
+  mojo_base.mojom.TimeTicks before_unload_dialog_closed;
+
+  // Whether this navigation started with a transient user activation.
+  bool started_with_transient_activation;
+
+  // Whether this navigation was started by an ad (i.e., an ad script was in the
+  // JavaScript stack at the time of the navigation, or the frame is an ad
+  // frame, as determined by Ad Tagging).
+  bool started_by_ad;
 
   // Whether this navigation was container initiated (e.g. iframe changed src).
   // This is currently partially specified in
@@ -240,6 +250,18 @@ struct CommonNavigationParams {
   // Is only used with data: URLs.
   url.mojom.Url base_url_for_data_url;
 
+  // An earlier and more accurate representation of the starting time of the
+  // navigation (based on the creation of the FrameLoadRequest), compared to the
+  // `navigation_start` that is passed through many of the navigation APIs
+  // (which is delayed until after the renderer process runs beforeunload
+  // handlers). The goal is to later use this in many navigation metrics to
+  // better identify performance improvements and regressions, while excluding
+  // just the time spent in beforeunload handlers. This value is currently only
+  // used in trace events and limited metrics to gauge the impact the change.
+  // TODO(crbug.com/385170155): Use this for most navigation metrics, with
+  // better ways to exclude beforeunload time.
+  mojo_base.mojom.TimeTicks actual_navigation_start;
+
   // The navigationStart time exposed through the Navigation Timing API to JS.
   mojo_base.mojom.TimeTicks navigation_start;
 
@@ -258,8 +280,10 @@ struct CommonNavigationParams {
   // Whether or not this navigation was started from a context menu.
   bool started_from_context_menu = false;
 
-  // True if the request was user initiated.
-  bool has_user_gesture = false;
+  // True if the request was user initiated. This gesture is filtered out during
+  // proxy navigations, to prevent it from being exposed to the committed
+  // document in the renderer.
+  bool has_possibly_filtered_user_gesture = false;
 
   // True if the navigation should allow the target document to invoke a text
   // fragment (i.e. fragments with :~:text=). This is based on user gesture
@@ -330,10 +354,6 @@ struct NavigationTiming {
   mojo_base.mojom.TimeTicks redirect_end;
   mojo_base.mojom.TimeTicks fetch_start;
 
-  // Indicates the entropy state of the user agent at the time the navigation
-  // begins.
-  SystemEntropy system_entropy_at_navigation_start = kEmpty;
-
   ParentResourceTimingAccess parent_resource_timing_access =
       ParentResourceTimingAccess.kDoNotReport;
 };
@@ -355,14 +375,21 @@ struct OldPageInfo {
   blink.mojom.PageLifecycleState new_lifecycle_state_for_old_page;
 };
 
+// There are other structures for passing permissions policies via Mojo.
+// The difference is that this one passes yet-unparsed mapping of policies
+// to allowlists, just converted from JSON format. This can contain invalid
+// entries and malformed data. It will be parsed and then merged with
+// allowlists from the headers in renderer.
+struct IsolatedAppPermissionPolicyEntry {
+  string feature;
+  array<string> allowed_origins;
+};
+
 // Used by commit IPC messages. Holds the parameters needed by the renderer to
 // commit a navigation besides those in CommonNavigationParams.
 struct CommitNavigationParams {
-  // The origin to be used for committing the navigation, if specified.
-  // It is currently only specified on error document navigations, where the
-  // origin should be an opaque origin based on the URL that failed to load.
-  // TODO(https://crbug.com/888079): Always provide origin_to_commit.
-  url.mojom.Origin? origin_to_commit;
+  // The origin to be used for committing the navigation, always specified.
+  url.mojom.Origin origin_to_commit;
 
   // The storage key of the document that will be created by the navigation.
   // This is compatible with the origin that the browser calculates for this
@@ -512,14 +539,10 @@ struct CommitNavigationParams {
   // The names of origin trials to be force enabled for this navigation.
   array<string> force_enabled_origin_trials;
 
-  // Whether the page is in an origin-keyed agent cluster.
-  // https://html.spec.whatwg.org/C/#origin-keyed-agent-clusters
-  bool origin_agent_cluster = false;
-
-  // Whether the decision to use origin-keyed or site-keyed agent clustering
-  // (which itself is recorded in origin_agent_cluster, above) has been
-  // made based on absent Origin-Agent-Cluster http header.
-  bool origin_agent_cluster_left_as_default = true;
+  // Specifies the AgentCluster to use to assign an execution context to the
+  // document created by the navigation.
+  // https://html.spec.whatwg.org/multipage/webappapis.html#agent-cluster-key
+  blink.mojom.AgentClusterKey agent_cluster_key;
 
   // Client-hints enabled; this is based on the top-level frame and should be
   // further narrowed down by permissions policy.
@@ -624,7 +647,7 @@ struct CommitNavigationParams {
   // context group. Same browsing context group navigations never set this
   // because no update is required. Subframes navigations never set this,
   // because they cannot change browsing context group.
-  blink.mojom.BrowsingContextGroupInfo? browsing_context_group_info;
+  mojo_base.mojom.UnguessableToken? browsing_context_group_token;
 
   // LCP Critical Path Predictor hint data available at navigation timing.
   blink.mojom.LCPCriticalPathPredictorNavigationTimeHint? lcpp_hint;
@@ -632,9 +655,6 @@ struct CommitNavigationParams {
   // Some content settings must be enforced by the renderer. See
   // ContentSettingsType for more details.
   RendererContentSettings content_settings;
-
-  // The cookie deprecation label for cookie deprecation facilitated testing.
-  string? cookie_deprecation_label;
 
   // The :visited link hashtable is stored in shared memory and contains salted
   // hashes for all visits. Each salt corresponds to a unique origin, and
@@ -677,6 +697,39 @@ struct CommitNavigationParams {
   // matters for cross-origin navigations (apart from error pages with the same
   // precursor origin).
   bool force_new_document_sequence_number = false;
+
+  // A token used for associated various events/IPCs together to a particular
+  // navigation, for the purposes of tracing and metrics collection.
+  mojo_base.mojom.UnguessableToken navigation_metrics_token;
+
+  // Only set when reusing a request NavigationClient to commit a navigation
+  // that does a local RenderFrame swap. The reused NavigationClient is owned
+  // by the old RenderFrame, and this token points to the new RenderFrame,
+  // where the NavigationClient ownership will be transferred to, and where
+  // the navigation commit will actually occur. For more details, see
+  // `NavigationRequest::ReuseRequestNavigationClientForCommitIfNeeded()`.
+  blink.mojom.LocalFrameToken? commit_target_frame_token;
+
+  // Set to true if the navigation commits an initial WebUI, which is a subset
+  // of topchrome WebUIs that are loaded and shown from the initial browser
+  // startup, e.g. the reload button.
+  // TODO(crbug.com/7409013): Consider passing info about whether the
+  // navigation commits a more general topchrome WebUI instead, if all the
+  // optimizations and code path for initial WebUI should apply for general
+  // topchrome WebUI as well.
+  bool is_initial_webui = false;
+
+  // The permissions policy to use for the document. This is used for Isolated
+  // Web Apps to pass the policy from the manifest to the renderer.
+  array<IsolatedAppPermissionPolicyEntry>? isolated_app_policy;
+
+  // A text fragment selector (that uses the syntax defined in
+  // https://wicg.github.io/scroll-to-text-fragment/#syntax) to scroll the
+  // matched text into the viewport without applying the standard highlight
+  // styling. This is used for cross-device scroll restoration.
+  // The string should contain only the selector value (the part after
+  // "text=" in a URL directive), not the "text=" prefix itself.
+  string? internal_scroll_to_text_fragment;
 };
 
 // Parameters used to dispatch the `pageswap` event on the old Document for

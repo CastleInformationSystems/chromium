@@ -27,6 +27,7 @@
 #include "build/chromecast_buildflags.h"
 #include "build/chromeos_buildflags.h"
 #include "components/crash/core/common/crash_key.h"
+#include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/command_buffer/service/gpu_switches.h"
 #include "gpu/config/gpu_driver_bug_list.h"
 #include "gpu/config/gpu_driver_bug_workaround_type.h"
@@ -48,14 +49,15 @@
 #include "ui/gl/gl_switches.h"
 #include "ui/gl/gl_utils.h"
 #include "ui/gl/init/gl_factory.h"
-#include "ui/gl/startup_trace.h"
 
 #if BUILDFLAG(IS_MAC)
 #include <GLES2/gl2.h>
 #endif
 
 #if BUILDFLAG(IS_OZONE)
-#include "gpu/vulkan/drm_modifiers_filter_vulkan.h"
+#if BUILDFLAG(ENABLE_VULKAN)
+#include "gpu/command_buffer/service/drm_modifiers_filter_vulkan.h"
+#endif
 #include "ui/ozone/public/drm_modifiers_filter.h"
 #include "ui/ozone/public/ozone_platform.h"
 #include "ui/ozone/public/surface_factory_ozone.h"
@@ -63,9 +65,14 @@
 
 #if BUILDFLAG(IS_WIN)
 #include "gpu/config/gpu_driver_bug_workarounds.h"
+#include "services/on_device_model/ml_internal_buildflags.h"
 #include "ui/gl/direct_composition_support.h"
 #include "ui/gl/gl_angle_util_win.h"
 #include "ui/gl/gl_surface_egl.h"
+
+#if BUILDFLAG(ENABLE_ML_INTERNAL)
+#include "services/webnn/public/mojom/features.mojom-features.h"  // nogncheck
+#endif
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
@@ -102,7 +109,7 @@ namespace gpu {
 namespace {
 bool CollectGraphicsInfo(GPUInfo* gpu_info) {
   DCHECK(gpu_info);
-  GPU_STARTUP_TRACE_EVENT("Collect Graphics Info");
+  TRACE_EVENT("gpu,startup", "Collect Graphics Info");
   bool success = CollectContextGraphicsInfo(gpu_info);
   if (!success)
     LOG(ERROR) << "CollectGraphicsInfo failed.";
@@ -111,7 +118,7 @@ bool CollectGraphicsInfo(GPUInfo* gpu_info) {
 
 void InitializeDawnProcs() {
 #if BUILDFLAG(USE_DAWN) || BUILDFLAG(SKIA_USE_DAWN)
-  GPU_STARTUP_TRACE_EVENT("gpu_init::InitializeDawnProcs");
+  TRACE_EVENT("gpu,startup", "gpu_init::InitializeDawnProcs");
   // Setup the global procs table for GPU process.
   dawnProcSetProcs(&dawn::native::GetProcs());
 #endif  // BUILDFLAG(USE_DAWN) || BUILDFLAG(SKIA_USE_DAWN)
@@ -122,7 +129,7 @@ void InitializePlatformOverlaySettings(GPUInfo* gpu_info,
 #if BUILDFLAG(IS_WIN)
   // This has to be called after a context is created, active GPU is identified,
   // and GPU driver bug workarounds are computed again. Otherwise the workaround
-  // |disable_direct_composition| may not be correctly applied.
+  // `disable_direct_composition_video_overlays` may not be correctly applied.
   // Also, this has to be called after falling back to SwiftShader decision is
   // finalized because this function depends on GL is ANGLE's GLES or not.
   gl::DirectCompositionOverlayWorkarounds workarounds = {
@@ -139,7 +146,10 @@ void InitializePlatformOverlaySettings(GPUInfo* gpu_info,
           gpu::FORCE_RGB10A2_OVERLAY_SUPPORT),
       .check_ycbcr_studio_g22_left_p709_for_nv12_support =
           gpu_feature_info.IsWorkaroundEnabled(
-              gpu::CHECK_YCBCR_STUDIO_G22_LEFT_P709_FOR_NV12_SUPPORT)};
+              gpu::CHECK_YCBCR_STUDIO_G22_LEFT_P709_FOR_NV12_SUPPORT),
+      .disable_dcomp_texture =
+          gpu_feature_info.IsWorkaroundEnabled(gpu::DISABLE_DCOMP_TEXTURE),
+  };
   SetDirectCompositionOverlayWorkarounds(workarounds);
 
   DCHECK(gpu_info);
@@ -148,7 +158,7 @@ void InitializePlatformOverlaySettings(GPUInfo* gpu_info,
   if (gpu_info->gpu.vendor_string.find("Qualcomm") != std::string::npos) {
     gfx::SurfaceControl::EnableQualcommUBWC();
   }
-#endif
+#endif  // BUILDFLAG(IS_WIN)
 }
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CASTOS)
@@ -167,7 +177,7 @@ bool CanAccessDeviceFile(const GPUInfo& gpu_info) {
   return true;
 #else
   return true;
-#endif
+#endif  // BUILDFLAG(IS_LINUX)
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CASTOS)
 
@@ -226,7 +236,7 @@ void DisableInProcessGpuGraphite(GpuFeatureInfo& gpu_feature_info,
     gpu_preferences.gr_context_type = GrContextType::kGL;
   }
 }
-#endif
+#endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(ENABLE_VULKAN)
 bool MatchGLInfo(const std::string& field, const std::string& patterns) {
@@ -248,19 +258,43 @@ uint64_t CHROME_LUID_to_uint64_t(const CHROME_LUID& luid) {
 #endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+const GPUInfo::GPUDevice* GetDefaultGPU(
+    const GPUInfo& gpu_info,
+    const GpuFeatureInfo& gpu_feature_info) {
+  if (!gpu_feature_info.IsWorkaroundEnabled(FORCE_PHYSICAL_GPU_FOR_TESTING)) {
+    // If no preference is set, return the default GPU.
+    return &(gpu_info.gpu);
+  }
+
+  // Ensure default GPU is not a software renderer.
+  if (!gpu_info.gpu.IsSoftwareRenderer()) {
+    return &(gpu_info.gpu);
+  } else if (auto it =
+                 std::ranges::find_if(gpu_info.secondary_gpus,
+                                      [](const GPUInfo::GPUDevice& device) {
+                                        return !device.IsSoftwareRenderer();
+                                      });
+             it != gpu_info.secondary_gpus.end()) {
+    return &(*it);
+  } else {
+    LOG(FATAL) << "No non-software renderer device available.";
+  }
+}
+
 // GPU picking is only effective with ANGLE/Metal backend on Mac and
 // on Windows with EGL.
 // Returns the default GPU's system_device_id.
 void SetupGLDisplayManagerEGL(const GPUInfo& gpu_info,
                               const GpuFeatureInfo& gpu_feature_info) {
-  GPU_STARTUP_TRACE_EVENT("gpu_init::SetupGLDisplayManagerEGL");
+  TRACE_EVENT("gpu,startup", "gpu_init::SetupGLDisplayManagerEGL");
   const GPUInfo::GPUDevice* gpu_high_perf =
       gpu_info.GetGpuByPreference(gl::GpuPreference::kHighPerformance);
   const GPUInfo::GPUDevice* gpu_low_power =
       gpu_info.GetGpuByPreference(gl::GpuPreference::kLowPower);
 #if BUILDFLAG(IS_WIN)
   // On Windows the default GPU may not be the low power GPU.
-  const GPUInfo::GPUDevice* gpu_default = &(gpu_info.gpu);
+  const GPUInfo::GPUDevice* gpu_default =
+      GetDefaultGPU(gpu_info, gpu_feature_info);
   uint64_t system_device_id_high_perf =
       gpu_high_perf ? CHROME_LUID_to_uint64_t(gpu_high_perf->luid) : 0;
   uint64_t system_device_id_low_power =
@@ -269,14 +303,13 @@ void SetupGLDisplayManagerEGL(const GPUInfo& gpu_info,
       CHROME_LUID_to_uint64_t(gpu_default->luid);
 #else  // IS_MAC
   const GPUInfo::GPUDevice* gpu_default =
-      gpu_low_power ? gpu_low_power : &(gpu_info.gpu);
+      gpu_low_power ? gpu_low_power : GetDefaultGPU(gpu_info, gpu_feature_info);
   uint64_t system_device_id_high_perf =
       gpu_high_perf ? gpu_high_perf->system_device_id : 0;
   uint64_t system_device_id_low_power =
       gpu_low_power ? gpu_low_power->system_device_id : 0;
   uint64_t system_device_id_default = gpu_default->system_device_id;
-#endif
-  DCHECK(gpu_default);
+#endif  // BUILDFLAG(IS_WIN)
 
   if (gpu_info.GpuCount() <= 1) {
     gl::SetGpuPreferenceEGL(gl::GpuPreference::kDefault,
@@ -295,6 +328,7 @@ void SetupGLDisplayManagerEGL(const GPUInfo& gpu_info,
                             system_device_id_high_perf);
     return;
   }
+
   if (gpu_default == gpu_high_perf) {
     // If the default GPU is already the high performance GPU, then it's better
     // for Chrome to always use this GPU.
@@ -327,11 +361,13 @@ GpuInit::~GpuInit() {
 
 bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
                                         const GpuPreferences& gpu_preferences) {
-  GPU_STARTUP_TRACE_EVENT("gpu::GpuInit::InitializeAndStartSandbox");
+  TRACE_EVENT("gpu,startup", "gpu::GpuInit::InitializeAndStartSandbox");
 #if BUILDFLAG(IS_CHROMEOS)
   LOG(WARNING) << "Starting gpu initialization.";
-#endif
+#endif  //  BUILDFLAG(IS_CHROMEOS)
   gpu_preferences_ = gpu_preferences;
+  gpu_preferences_.perform_graphite_precompilation =
+      features::IsSkiaGraphitePrecompilationEnabled(command_line);
   // Blocklist decisions based on basic GPUInfo may not be final. It might
   // need more context based GPUInfo. In such situations, switching to
   // SwiftShader needs to wait until creating a context.
@@ -340,10 +376,6 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
   needs_more_info = false;
   CollectBasicGraphicsInfo(command_line, &gpu_info_);
 
-  IntelGpuSeriesType intel_gpu_series_type = GetIntelGpuSeriesType(
-      gpu_info_.active_gpu().vendor_id, gpu_info_.active_gpu().device_id);
-  UMA_HISTOGRAM_ENUMERATION("GPU.IntelGpuSeriesType", intel_gpu_series_type);
-
   // Set keys for crash logging based on preliminary gpu info, in case we
   // crash during feature collection.
   SetKeysForCrashLogging(gpu_info_);
@@ -351,7 +383,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
   gpu_info_.subpixel_font_rendering = false;
 #else
   gpu_info_.subpixel_font_rendering = true;
-#endif
+#endif  // defined(SUBPIXEL_FONT_RENDERING_DISABLED)
 
   if (gpu_preferences_.enable_perf_data_collection) {
     // This is only enabled on the info collection GPU process.
@@ -423,7 +455,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
   // Start the GPU watchdog only after anything that is expected to be time
   // consuming has completed, otherwise the process is liable to be aborted.
   if (enable_watchdog && !delayed_watchdog_enable) {
-    GPU_STARTUP_TRACE_EVENT("Create GpuWatchdog");
+    TRACE_EVENT("gpu,startup", "Create GpuWatchdog");
     watchdog_thread_ =
         GpuWatchdogThread::Create(gpu_preferences_.watchdog_starts_backgrounded,
                                   gl_use_swiftshader_, "GpuWatchdog");
@@ -449,8 +481,6 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
   params.single_process = false;
   params.enable_native_gpu_memory_buffers =
       gpu_preferences_.enable_native_gpu_memory_buffers;
-  params.handle_overlays_swap_failure =
-      base::FeatureList::IsEnabled(features::kHandleOverlaysSwapFailure);
 
 #if BUILDFLAG(IS_CHROMEOS)
   params.allow_sync_and_real_buffer_page_flip_testing = true;
@@ -474,7 +504,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
     // we can share the D3D11 device between ANGLE and Dawn.
     gl::GLDisplayEGL::EnableANGLEDebugLayer();
   }
-#endif
+#endif  // BUILDFLAG(IS_WIN)
   if (gl::GetGLImplementation() != gl::kGLImplementationDisabled) {
     gl_display = gl::init::InitializeGLNoExtensionsOneOff(
         /*init_bindings*/ false, gl::GpuPreference::kDefault);
@@ -490,8 +520,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
 
   const bool need_fallback_from_graphite = [this]() {
     // If graphite is requested, check ANGLE implementation.
-    if (gpu_preferences_.gr_context_type != GrContextType::kGraphiteDawn &&
-        gpu_preferences_.gr_context_type != GrContextType::kGraphiteMetal) {
+    if (gpu_preferences_.gr_context_type != GrContextType::kGraphiteDawn) {
       return false;
     }
 
@@ -501,9 +530,9 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
 #elif BUILDFLAG(IS_WIN)
     // Graphite requires ANGLE D3D11 (or Swiftshader, handled below) on Windows
     constexpr auto kRequiredANGLEImplementation = gl::ANGLEImplementation::kD3D11;
-#else
+#else   // !IS_APPLE && !IS_WIN
     constexpr auto kRequiredANGLEImplementation = gl::ANGLEImplementation::kNone;
-#endif
+#endif  // BUILDFLAG(IS_APPLE)
     if (kRequiredANGLEImplementation == gl::ANGLEImplementation::kNone ||
         gl::GetANGLEImplementation() == kRequiredANGLEImplementation) {
       // If ANGLE is using required implementation, fallback is not needed.
@@ -539,7 +568,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
     // The sandbox is not started yet.
     sandbox_helper_->PreSandboxStartup(gpu_preferences);
   }
-#endif
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
   ResumeGpuWatchdog(watchdog_thread_.get());
 
@@ -555,14 +584,10 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
   gpu_info_.passthrough_cmd_decoder =
       gpu_preferences_.use_passthrough_cmd_decoder;
 #else
-  // If gl is disabled passthrough/validating command decoder doesn't matter. If
-  // it's not ensure that passthrough command decoder is supported as it's our
-  // only option.
-  if (!gl_disabled) {
-    gpu_info_.passthrough_cmd_decoder = true;
-    gpu_preferences_.use_passthrough_cmd_decoder = true;
-  }
-#endif
+  // Use passthrough command decoder if validating was not compiled.
+  gpu_info_.passthrough_cmd_decoder = true;
+  gpu_preferences_.use_passthrough_cmd_decoder = true;
+#endif  // BUILDFLAG(ENABLE_VALIDATING_COMMAND_DECODER)
 
 #if BUILDFLAG(IS_CHROMEOS)
   // TODO(b/233238923): While passthrough is rolling out on CrOS, it's useful
@@ -659,7 +684,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
     base::FilePath module_path;
     if (base::PathService::Get(base::DIR_MODULE, &module_path)) {
       {
-        GPU_STARTUP_TRACE_EVENT("Load vk_swiftshader.dll");
+        TRACE_EVENT("gpu,startup", "Load vk_swiftshader.dll");
         base::LoadNativeLibrary(module_path.Append(L"vk_swiftshader.dll"),
                                 nullptr);
       }
@@ -668,14 +693,14 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
       // TODO(crbug.com/40075751): Preload dxil.dll to avoid loader lock issues
       // since dxcompiler.dll loads dxil.dll from DllMain.
       {
-        GPU_STARTUP_TRACE_EVENT("Load dxil.dll");
+        TRACE_EVENT("gpu,startup", "Load dxil.dll");
         base::LoadNativeLibrary(module_path.Append(L"dxil.dll"), nullptr);
       }
       {
-        GPU_STARTUP_TRACE_EVENT("Load dxcompiler.dll");
+        TRACE_EVENT("gpu,startup", "Load dxcompiler.dll");
         base::LoadNativeLibrary(module_path.Append(L"dxcompiler.dll"), nullptr);
       }
-#endif
+#endif  // defined(DAWN_USE_BUILT_DXC)
 
       // Preload a redistributable DirectML.dll that allows testing WebNN
       // against newer release of DirectML before it is integrated into
@@ -683,20 +708,50 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
       // DirectML.dll within system folder will be loaded at a later point if
       // the redistributable one fails to be loaded.
       if (command_line->HasSwitch(switches::kUseRedistributableDirectML)) {
-        GPU_STARTUP_TRACE_EVENT("Load directml.dll");
+        TRACE_EVENT("gpu,startup", "Load directml.dll");
         base::LoadNativeLibrary(module_path.Append(L"directml.dll"), nullptr);
       }
+
+#if BUILDFLAG(ENABLE_ML_INTERNAL)
+      if (base::FeatureList::IsEnabled(
+              webnn::mojom::features::kWebMachineLearningNeuralNetwork)) {
+        // Ensure that optimization_guide_internal.dll is loaded before the
+        // sandbox is initialized as this provides a GPU delegate used as a
+        // fallback when Windows ML is not available.
+        TRACE_EVENT("gpu,startup", "Load optimization_guide_internal.dll");
+        base::LoadNativeLibrary(
+            module_path.Append(L"optimization_guide_internal.dll"), nullptr);
+      }
+#endif
     }
 
     ResumeGpuWatchdog(watchdog_thread_.get());
   }
 #endif  // BUILDFLAG(IS_WIN)
 
-  if (gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] !=
-          kGpuFeatureStatusEnabled ||
+#if BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP)
+  if (gpu_feature_info_
+          .status_values[GPU_FEATURE_TYPE_WEBGPU_ON_VK_VIA_GL_INTEROP] ==
+      kGpuFeatureStatusEnabled) {
+    if (gpu_preferences_.use_vulkan == gpu::VulkanImplementationName::kNone) {
+      gpu_preferences_.use_vulkan = gpu::VulkanImplementationName::kNative;
+    }
+    gpu_preferences_.enable_webgpu_on_vk_via_gl_interop = true;
+  }
+#endif
+
+  if (!(gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] ==
+            kGpuFeatureStatusEnabled ||
+        gpu_feature_info_
+                .status_values[GPU_FEATURE_TYPE_WEBGPU_ON_VK_VIA_GL_INTEROP] ==
+            kGpuFeatureStatusEnabled) ||
       !InitializeVulkan()) {
     gpu_preferences_.use_vulkan = VulkanImplementationName::kNone;
+    gpu_preferences_.enable_webgpu_on_vk_via_gl_interop = false;
     gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] =
+        kGpuFeatureStatusDisabled;
+    gpu_feature_info_
+        .status_values[GPU_FEATURE_TYPE_WEBGPU_ON_VK_VIA_GL_INTEROP] =
         kGpuFeatureStatusDisabled;
     if (gpu_preferences_.gr_context_type == GrContextType::kVulkan) {
 #if BUILDFLAG(IS_FUCHSIA)
@@ -705,7 +760,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
       LOG(FATAL) << "Vulkan initialization failed";
 #else
       gpu_preferences_.gr_context_type = GrContextType::kGL;
-#endif
+#endif  // BUILDFLAG(IS_FUCHSIA)
     }
   } else {
     // TODO(crbug.com/40700374): It would be better to cleanly tear
@@ -743,19 +798,18 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
 #if BUILDFLAG(IS_OZONE)
   // We need to get supported formats before sandboxing to avoid an known
   // issue which breaks the camera preview. (b/166850715)
-  std::vector<gfx::BufferFormat> supported_buffer_formats_for_texturing;
   {
-    GPU_STARTUP_TRACE_EVENT("ui::ozone::GetSupportedFormatsForTexturing");
-    supported_buffer_formats_for_texturing =
-        ui::OzonePlatform::GetInstance()
-            ->GetSurfaceFactoryOzone()
-            ->GetSupportedFormatsForTexturing();
+    TRACE_EVENT("gpu,startup", "ui::ozone::IsFormatSupportedForTexturing");
+    auto* surface_factory =
+        ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
+    auto* gl_ozone = surface_factory->GetCurrentGLOzone();
+    if (gl_ozone) {
+      gpu_feature_info_.supports_nv12_gl_native_pixmap =
+          gl_ozone->CanImportNativePixmap(viz::MultiPlaneFormat::kNV12);
+      gpu_feature_info_.supports_p010_gl_native_pixmap =
+          gl_ozone->CanImportNativePixmap(viz::MultiPlaneFormat::kP010);
+    }
   }
-  std::vector<gfx::BufferFormat>
-      supported_buffer_formats_for_gl_native_pixmap_import =
-          ui::OzonePlatform::GetInstance()
-              ->GetSurfaceFactoryOzone()
-              ->GetSupportedFormatsForGLNativePixmapImport();
 #endif  // BUILDFLAG(IS_OZONE)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -782,6 +836,12 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
 
   if (gl_use_swiftshader_) {
     AdjustInfoToSwiftShader();
+  }
+  if (gl_disabled) {
+    // GL is disabled in display compositor mode, typically due to repeated GPU
+    // crashes. Disable WebNN to ensure stability in this state.
+    gpu_feature_info_.status_values[GPU_FEATURE_TYPE_WEBNN] =
+        kGpuFeatureStatusDisabled;
   }
 
   if (kGpuFeatureStatusEnabled !=
@@ -822,7 +882,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
       recreate_watchdog = true;
     }
   }
-#endif
+#endif  // IS_LINUX || (IS_CHROMEOS && !IS_CHROMEOS_DEVICE)
   gpu_info_.gl_implementation_parts = gl::GetGLImplementationParts();
   bool software_rendering = false;
   if (gl_use_swiftshader_ ||
@@ -844,13 +904,10 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
     watchdog_init.SetGpuWatchdogPtr(watchdog_thread_.get());
   }
 
-  UMA_HISTOGRAM_ENUMERATION("GPU.GLImplementation", gl::GetGLImplementation());
-
   if (!gpu_info_.sandboxed && !attempted_startsandbox) {
     gpu_info_.sandboxed = sandbox_helper_->EnsureSandboxInitialized(
         watchdog_thread_.get(), &gpu_info_, gpu_preferences_);
   }
-  UMA_HISTOGRAM_BOOLEAN("GPU.Sandboxed", gpu_info_.sandboxed);
 
   InitializeDawnProcs();
 
@@ -870,7 +927,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
         return false;
       }
       // SkiaGraphite is disabled by software_rendering_list.json
-#endif
+#endif  // BUILDFLAG(IS_ANDROID)
       gpu_preferences_.gr_context_type = GrContextType::kGL;
     }
   }
@@ -885,7 +942,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
     }
     gl::InitializeDirectComposition(std::move(d3d11_device));
   }
-#endif
+#endif  // BUILDFLAG(IS_WIN)
 
   InitializePlatformOverlaySettings(&gpu_info_, gpu_feature_info_);
 
@@ -893,10 +950,6 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
   SetSkiaBackendType();
 #if BUILDFLAG(IS_OZONE)
   ui::OzonePlatform::GetInstance()->AfterSandboxEntry();
-  gpu_feature_info_.supported_buffer_formats_for_allocation_and_texturing =
-      std::move(supported_buffer_formats_for_texturing);
-  gpu_feature_info_.supported_buffer_formats_for_gl_native_pixmap_import =
-      std::move(supported_buffer_formats_for_gl_native_pixmap_import);
   [[maybe_unused]] auto* factory =
       ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
   bool filter_set = false;
@@ -924,6 +977,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
 #endif  // BUILDFLAG(SKIA_USE_DAWN) && BUILDFLAG(IS_CHROMEOS)
 #endif  // BUILDFLAG(IS_OZONE)
 
+  RecordUMA();
   if (!watchdog_thread_) {
     watchdog_init.SetGpuWatchdogPtr(nullptr);
   }
@@ -936,7 +990,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
   if (gpu_feature_info_.IsWorkaroundEnabled(FLUSH_BEFORE_CREATE_FENCE)) {
     gl::GLFenceEGL::FlushBeforeCreateFence();
   }
-#endif
+#endif  // !BUILDFLAG(IS_MAC)
 
   return true;
 }
@@ -969,12 +1023,10 @@ void GpuInit::InitializeInProcess(base::CommandLine* command_line,
 
   default_offscreen_surface_ =
       gl::init::CreateOffscreenGLSurface(gl_display, gfx::Size());
-#else
+#else  // !BUILDFLAG(IS_ANDROID)
 #if BUILDFLAG(IS_OZONE)
   ui::OzonePlatform::InitParams params;
   params.single_process = true;
-  params.handle_overlays_swap_failure =
-      base::FeatureList::IsEnabled(features::kHandleOverlaysSwapFailure);
 
 #if BUILDFLAG(IS_CHROMEOS)
   params.allow_sync_and_real_buffer_page_flip_testing = true;
@@ -1023,7 +1075,8 @@ void GpuInit::InitializeInProcess(base::CommandLine* command_line,
     // happen and keeps Chrome and linux-chromeos usable with rr.
     gl_use_swiftshader_ = true;
   }
-#endif  // BUILDFLAG(IS_LINUX)
+#endif  // IS_LINUX || (IS_CHROMEOS && !IS_CHROMEOS_DEVICE)
+  gpu_info_.gl_implementation_parts = gl::GetGLImplementationParts();
 
   if (!gl_disabled && !gl_use_swiftshader_) {
     CollectContextGraphicsInfo(&gpu_info_);
@@ -1098,27 +1151,28 @@ void GpuInit::InitializeInProcess(base::CommandLine* command_line,
   if (gl_use_swiftshader_) {
     AdjustInfoToSwiftShader();
   }
+  if (gl_disabled) {
+    // GL is disabled in display compositor mode, typically due to repeated GPU
+    // crashes. Disable WebNN to ensure stability in this state.
+    gpu_feature_info_.status_values[GPU_FEATURE_TYPE_WEBNN] =
+        kGpuFeatureStatusDisabled;
+  }
 
 #if BUILDFLAG(IS_OZONE)
-  const std::vector<gfx::BufferFormat> supported_buffer_formats_for_texturing =
-      ui::OzonePlatform::GetInstance()
-          ->GetSurfaceFactoryOzone()
-          ->GetSupportedFormatsForTexturing();
-  const std::vector<gfx::BufferFormat>
-      supported_buffer_formats_for_gl_native_pixmap_import =
-          ui::OzonePlatform::GetInstance()
-              ->GetSurfaceFactoryOzone()
-              ->GetSupportedFormatsForGLNativePixmapImport();
-  gpu_feature_info_.supported_buffer_formats_for_allocation_and_texturing =
-      std::move(supported_buffer_formats_for_texturing);
-  gpu_feature_info_.supported_buffer_formats_for_gl_native_pixmap_import =
-      std::move(supported_buffer_formats_for_gl_native_pixmap_import);
+  auto* surface_factory =
+      ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
+  auto* gl_ozone = surface_factory->GetCurrentGLOzone();
+  if (gl_ozone) {
+    gpu_feature_info_.supports_nv12_gl_native_pixmap =
+        gl_ozone->CanImportNativePixmap(viz::MultiPlaneFormat::kNV12);
+    gpu_feature_info_.supports_p010_gl_native_pixmap =
+        gl_ozone->CanImportNativePixmap(viz::MultiPlaneFormat::kP010);
+  }
 #endif  // BUILDFLAG(IS_OZONE)
 
   DisableInProcessGpuVulkan(&gpu_feature_info_, &gpu_preferences_);
 #endif  // BUILDFLAG(IS_ANDROID)
 
-  UMA_HISTOGRAM_ENUMERATION("GPU.GLImplementation", gl::GetGLImplementation());
   InitializeDawnProcs();
 #if !BUILDFLAG(IS_ANDROID)
   if (gpu_preferences_.gr_context_type == GrContextType::kGraphiteDawn) {
@@ -1135,6 +1189,32 @@ void GpuInit::InitializeInProcess(base::CommandLine* command_line,
 #endif  // BUILDFLAG(IS_ANDROID)
 
   SetSkiaBackendType();
+  RecordUMA();
+}
+
+void GpuInit::RecordUMA() {
+  // Don't record UMA from the GPU info collection process as it's not
+  // represenative of a real GPU process launch.
+  if (gpu_preferences_.enable_perf_data_collection) {
+    return;
+  }
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CASTOS)
+  IntelGpuSeriesType intel_gpu_series_type = GetIntelGpuSeriesType(
+      gpu_info_.active_gpu().vendor_id, gpu_info_.active_gpu().device_id);
+  UMA_HISTOGRAM_ENUMERATION("GPU.IntelGpuSeriesType", intel_gpu_series_type);
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CASTOS)
+
+  UMA_HISTOGRAM_ENUMERATION("GPU.GLImplementation", gl::GetGLImplementation());
+
+#if BUILDFLAG(IS_WIN)
+  UMA_HISTOGRAM_BOOLEAN("GPU.DirectComposition.Supported",
+                        gl::DirectCompositionSupported());
+#endif
+
+  UMA_HISTOGRAM_BOOLEAN("GPU.Sandboxed", gpu_info_.sandboxed);
+  // Record the Skia backend type on GPU initialization.
+  UMA_HISTOGRAM_ENUMERATION("GPU.SkiaBackendType", gpu_info_.skia_backend_type);
 }
 
 void GpuInit::SaveHardwareGpuInfoAndGpuFeatureInfo() {
@@ -1143,11 +1223,8 @@ void GpuInit::SaveHardwareGpuInfoAndGpuFeatureInfo() {
 }
 
 void GpuInit::AdjustInfoToSwiftShader() {
-  gpu_info_.passthrough_cmd_decoder = false;
-  gpu_feature_info_ = ComputeGpuFeatureInfoForSwiftShader();
+  gpu_feature_info_ = ComputeGpuFeatureInfoForSoftwareGL();
   CollectContextGraphicsInfo(&gpu_info_);
-
-  DCHECK_EQ(gpu_info_.passthrough_cmd_decoder, false);
 }
 
 scoped_refptr<gl::GLSurface> GpuInit::TakeDefaultOffscreenSurface() {
@@ -1168,10 +1245,6 @@ void GpuInit::SetSkiaBackendType() {
     case gpu::GrContextType::kVulkan:
       skia_backend_type = SkiaBackendType::kGaneshVulkan;
       break;
-    case gpu::GrContextType::kGraphiteMetal:
-      // Graphite/Metal isn't expected to be used outside tests.
-      skia_backend_type = SkiaBackendType::kUnknown;
-      break;
     case gpu::GrContextType::kGraphiteDawn: {
 #if BUILDFLAG(SKIA_USE_DAWN)
       // The caller must ensure `dawn_context_provider_`'s creation, else the
@@ -1190,27 +1263,28 @@ void GpuInit::SetSkiaBackendType() {
         case wgpu::BackendType::Metal:
           skia_backend_type = SkiaBackendType::kGraphiteDawnMetal;
           break;
+        case wgpu::BackendType::OpenGLES:
+          skia_backend_type = SkiaBackendType::kGraphiteDawnOpenGLES;
+          break;
         default:
           break;
       }
       break;
 #else
       NOTREACHED();
-#endif
+#endif  // BUILDFLAG(SKIA_USE_DAWN)
     }
   }
 
   gpu_info_.skia_backend_type = skia_backend_type;
-  // Record the Skia backend type on GPU initialization.
-  UMA_HISTOGRAM_ENUMERATION("GPU.SkiaBackendType", skia_backend_type);
   // Record SkiaBackendType as gr-context-type crash key.
-  static crash_reporter::CrashKeyString<16> crash_key("gr-context-type");
+  static crash_reporter::CrashKeyString<24> crash_key("gr-context-type");
   crash_key.Set(SkiaBackendTypeToString(skia_backend_type));
 }
 
 bool GpuInit::InitializeDawn() {
 #if BUILDFLAG(SKIA_USE_DAWN)
-  GPU_STARTUP_TRACE_EVENT("gpu::GpuInit::InitializeDawn");
+  TRACE_EVENT("gpu,startup", "gpu::GpuInit::InitializeDawn");
   if (gpu_feature_info_.status_values[GPU_FEATURE_TYPE_SKIA_GRAPHITE] !=
           kGpuFeatureStatusEnabled &&
       !gpu::DawnContextProvider::DefaultForceFallbackAdapter()) {
@@ -1255,10 +1329,20 @@ bool GpuInit::InitializeDawn() {
   auto validate_adapter_fn = DawnContextProvider::DefaultValidateAdapterFn;
 #endif  // BUILDFLAG(IS_ANDROID)
 
-  dawn_context_provider_ = gpu::DawnContextProvider::Create(
-      gpu_preferences_, validate_adapter_fn,
-      GpuDriverBugWorkarounds(
-          gpu_feature_info_.enabled_gpu_driver_bug_workarounds));
+  static BASE_FEATURE(kGraphiteDawnReportWorkerTaskProgressToWatchdog,
+                      "GraphiteDawnReportWorkerTaskProgressToWatchdog",
+                      base::FEATURE_ENABLED_BY_DEFAULT);
+
+  gl::ProgressReporter* progress_reporter = nullptr;
+  if (base::FeatureList::IsEnabled(
+          kGraphiteDawnReportWorkerTaskProgressToWatchdog)) {
+    // TODO(crbug.com/439913491): Wire this up for the DrDC thread watchdog.
+    progress_reporter = watchdog_thread_.get();
+  }
+
+  dawn_context_provider_ =
+      DawnContextProvider::Create(gpu_preferences_, gpu_feature_info_,
+                                  progress_reporter, validate_adapter_fn);
   if (dawn_context_provider_) {
     return true;
   }
@@ -1270,9 +1354,12 @@ bool GpuInit::InitializeDawn() {
 
 bool GpuInit::InitializeVulkan() {
 #if BUILDFLAG(ENABLE_VULKAN)
-  GPU_STARTUP_TRACE_EVENT("gpu::GpuInit::InitializeVulkan");
-  DCHECK_EQ(gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN],
-            kGpuFeatureStatusEnabled);
+  TRACE_EVENT("gpu,startup", "gpu::GpuInit::InitializeVulkan");
+  DCHECK(gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] ==
+             kGpuFeatureStatusEnabled ||
+         gpu_feature_info_
+                 .status_values[GPU_FEATURE_TYPE_WEBGPU_ON_VK_VIA_GL_INTEROP] ==
+             kGpuFeatureStatusEnabled);
   DCHECK_NE(gpu_preferences_.use_vulkan, VulkanImplementationName::kNone);
   bool vulkan_use_swiftshader =
       gpu_preferences_.use_vulkan == VulkanImplementationName::kSwiftshader;

@@ -7,6 +7,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "ash/birch/coral_util.h"
@@ -32,7 +33,6 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/time/time.h"
-#include "base/types/cxx23_to_underlying.h"
 #include "chrome/browser/ash/accessibility/magnification_manager.h"
 #include "chrome/browser/ash/base/locale_util.h"
 #include "chrome/browser/ash/child_accounts/parent_access_code/parent_access_service.h"
@@ -51,16 +51,16 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/download/download_prefs.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/prefs/pref_service_syncable_util.h"
 #include "chrome/browser/ui/ash/system/system_tray_client_impl.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/dbus/pciguard/pciguard_client.h"
 #include "chromeos/ash/components/dbus/update_engine/update_engine.pb.h"
 #include "chromeos/ash/components/dbus/update_engine/update_engine_client.h"
 #include "chromeos/ash/components/editor_menu/public/cpp/editor_consent_status.h"
 #include "chromeos/ash/components/editor_menu/public/cpp/editor_enterprise_policy_enums.h"
-#include "chromeos/ash/components/geolocation/simple_geolocation_provider.h"
+#include "chromeos/ash/components/geolocation/system_location_provider.h"
 #include "chromeos/ash/components/peripheral_notification/peripheral_notification_manager.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
@@ -69,6 +69,7 @@
 #include "chromeos/components/disks/disks_prefs.h"
 #include "chromeos/components/magic_boost/public/cpp/magic_boost_state.h"
 #include "chromeos/constants/pref_names.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/feedback/content/content_tracing_manager.h"
 #include "components/language/core/browser/pref_names.h"
 #include "components/policy/proto/chrome_device_policy.pb.h"
@@ -87,7 +88,6 @@
 #include "ui/base/ime/ash/extension_ime_util.h"
 #include "ui/base/ime/ash/ime_keyboard.h"
 #include "ui/base/ime/ash/input_method_manager.h"
-#include "ui/events/ash/mojom/extended_fkeys_modifier.mojom-shared.h"
 #include "ui/events/ash/mojom/extended_fkeys_modifier.mojom.h"
 #include "ui/events/ash/mojom/modifier_key.mojom.h"
 #include "ui/events/ash/pref_names.h"
@@ -113,12 +113,8 @@ const char* const kCopyToKnownUserPrefs[] = {
     ::prefs::kLanguageRemapExternalMetaKeyTo,
 
     prefs::kLoginDisplayPasswordButtonEnabled,
-    ::prefs::kUse24HourClock,
+    ash::prefs::kUse24HourClock,
     prefs::kDarkModeEnabled};
-
-bool AreScrollSettingsAllowed() {
-  return base::FeatureList::IsEnabled(features::kAllowScrollSettings);
-}
 
 }  // namespace
 
@@ -148,13 +144,14 @@ void Preferences::RegisterPrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(prefs::kOwnerTapToClickEnabled, true);
   // TODO(jamescook): Move ownership and registration into ash.
   registry->RegisterStringPref(::prefs::kLogoutStartedLast, std::string());
-  registry->RegisterStringPref(::prefs::kSigninScreenTimezone, std::string());
+  registry->RegisterStringPref(ash::prefs::kSigninScreenTimezone,
+                               std::string());
   registry->RegisterIntegerPref(
-      ::prefs::kResolveDeviceTimezoneByGeolocationMethod,
+      ash::prefs::kResolveDeviceTimezoneByGeolocationMethod,
       static_cast<int>(
           system::TimeZoneResolverManager::TimeZoneResolveMethod::IP_ONLY));
   registry->RegisterIntegerPref(
-      ::prefs::kSystemTimezoneAutomaticDetectionPolicy,
+      ash::prefs::kSystemTimezoneAutomaticDetectionPolicy,
       enterprise_management::SystemTimezoneProto::USERS_DECIDE);
   registry->RegisterStringPref(::prefs::kMinimumAllowedChromeVersion, "");
   registry->RegisterBooleanPref(prefs::kDeviceSystemWideTracingEnabled, true);
@@ -167,13 +164,13 @@ void Preferences::RegisterPrefs(PrefRegistrySimple* registry) {
                                 false);
   registry->RegisterBooleanPref(prefs::kDeviceSwitchFunctionKeysBehaviorEnabled,
                                 false);
-  registry->RegisterBooleanPref(::prefs::kLocalUserFilesAllowed, true);
-  registry->RegisterStringPref(::prefs::kLocalUserFilesMigrationDestination,
-                               "read_only");
+  registry->RegisterBooleanPref(ash::prefs::kLocalUserFilesAllowed, true);
+  registry->RegisterStringPref(
+      ash::prefs::kLocalUserFilesMigrationDestination, "read_only");
   registry->RegisterListPref(prefs::kDnsOverHttpsExcludedDomains,
-                             base::Value::List());
+                             base::ListValue());
   registry->RegisterListPref(prefs::kDnsOverHttpsIncludedDomains,
-                             base::Value::List());
+                             base::ListValue());
 
   RegisterLocalStatePrefs(registry);
 }
@@ -268,19 +265,20 @@ void Preferences::RegisterProfilePrefs(
       prefs::kTouchpadHapticClickSensitivity, 3,
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PRIORITY_PREF);
   registry->RegisterBooleanPref(
-      ::prefs::kUse24HourClock, base::GetHourClockType() == base::k24HourClock,
+      ash::prefs::kUse24HourClock,
+      base::GetHourClockType() == base::k24HourClock,
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
   // We don't sync ::prefs::kLanguageCurrentInputMethod and PreviousInputMethod
   // because they're just used to track the logout state of the device.
-  registry->RegisterStringPref(::prefs::kLanguageCurrentInputMethod, "");
-  registry->RegisterStringPref(::prefs::kLanguagePreviousInputMethod, "");
-  registry->RegisterListPref(::prefs::kLanguageAllowedInputMethods);
+  registry->RegisterStringPref(ash::prefs::kLanguageCurrentInputMethod, "");
+  registry->RegisterStringPref(ash::prefs::kLanguagePreviousInputMethod, "");
+  registry->RegisterListPref(ash::prefs::kLanguageAllowedInputMethods);
   registry->RegisterBooleanPref(
-      ::prefs::kLanguageAllowedInputMethodsForceEnabled, false);
+      ash::prefs::kLanguageAllowedInputMethodsForceEnabled, false);
   registry->RegisterListPref(::prefs::kAllowedLanguages);
-  registry->RegisterStringPref(::prefs::kLanguagePreloadEngines,
+  registry->RegisterStringPref(ash::prefs::kLanguagePreloadEngines,
                                hardware_keyboard_id);
-  registry->RegisterStringPref(::prefs::kLanguageEnabledImes, "");
+  registry->RegisterStringPref(ash::prefs::kLanguageEnabledImes, "");
   registry->RegisterDictionaryPref(prefs::kAssistiveInputFeatureSettings);
   registry->RegisterBooleanPref(prefs::kAssistPersonalInfoEnabled, true);
   registry->RegisterBooleanPref(prefs::kAssistPredictiveWritingEnabled, true);
@@ -288,15 +286,15 @@ void Preferences::RegisterProfilePrefs(
   registry->RegisterBooleanPref(prefs::kEmojiSuggestionEnterpriseAllowed, true);
   registry->RegisterIntegerPref(
       prefs::kHmwManagedSettings,
-      base::to_underlying(chromeos::editor_menu::EditorEnterprisePolicy::
-                              kAllowedWithModelImprovement));
+      std::to_underlying(chromeos::editor_menu::EditorEnterprisePolicy::
+                             kAllowedWithModelImprovement));
   registry->RegisterBooleanPref(prefs::kOrcaEnabled, true);
   registry->RegisterBooleanPref(prefs::kOrcaFeedbackEnabled, true);
   registry->RegisterBooleanPref(prefs::kManagedOrcaEnabled, true);
   registry->RegisterBooleanPref(prefs::kLobsterEnabled, true);
   registry->RegisterIntegerPref(
       prefs::kLobsterEnterprisePolicySettings,
-      base::to_underlying(
+      std::to_underlying(
           ash::LobsterEnterprisePolicyValue::kAllowedWithModelImprovement));
   registry->RegisterBooleanPref(
       prefs::kManagedPhysicalKeyboardAutocorrectAllowed, true);
@@ -304,13 +302,13 @@ void Preferences::RegisterProfilePrefs(
       prefs::kManagedPhysicalKeyboardPredictiveWritingAllowed, true);
   registry->RegisterIntegerPref(
       prefs::kOrcaConsentStatus,
-      base::to_underlying(chromeos::editor_menu::EditorConsentStatus::kUnset));
+      std::to_underlying(chromeos::editor_menu::EditorConsentStatus::kUnset));
   registry->RegisterIntegerPref(prefs::kOrcaConsentWindowDismissCount, 0);
   registry->RegisterBooleanPref(prefs::kEmojiPickerGifSupportEnabled, true);
   registry->RegisterDictionaryPref(prefs::kEmojiPickerHistory);
   registry->RegisterDictionaryPref(prefs::kEmojiPickerPreferences);
   registry->RegisterDictionaryPref(
-      ::prefs::kLanguageInputMethodSpecificSettings);
+      ash::prefs::kLanguageInputMethodSpecificSettings);
   registry->RegisterBooleanPref(prefs::kLastUsedImeShortcutReminderDismissed,
                                 false);
   registry->RegisterBooleanPref(prefs::kNextImeShortcutReminderDismissed,
@@ -401,6 +399,8 @@ void Preferences::RegisterProfilePrefs(
   registry->RegisterStringPref(prefs::kCaptureModePolicySavePath,
                                std::string());
 
+  registry->RegisterStringPref(prefs::kCameraSaveLocation, std::string());
+
   std::string current_timezone_id;
   if (CrosSettings::IsInitialized()) {
     // In unit tests CrosSettings is not always initialized.
@@ -408,10 +408,10 @@ void Preferences::RegisterProfilePrefs(
   }
   // |current_timezone_id| will be empty if CrosSettings doesn't know the
   // timezone yet.
-  registry->RegisterStringPref(::prefs::kUserTimezone, current_timezone_id);
+  registry->RegisterStringPref(ash::prefs::kUserTimezone, current_timezone_id);
 
   registry->RegisterBooleanPref(
-      ::prefs::kResolveTimezoneByGeolocationMigratedToMethod, false,
+      ash::prefs::kResolveTimezoneByGeolocationMigratedToMethod, false,
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
 
   bool allow_time_zone_resolve_by_default = true;
@@ -427,7 +427,7 @@ void Preferences::RegisterProfilePrefs(
   }
 
   registry->RegisterIntegerPref(
-      ::prefs::kResolveTimezoneByGeolocationMethod,
+      ash::prefs::kResolveTimezoneByGeolocationMethod,
       static_cast<int>(
           allow_time_zone_resolve_by_default
               ? system::TimeZoneResolverManager::TimeZoneResolveMethod::IP_ONLY
@@ -438,7 +438,7 @@ void Preferences::RegisterProfilePrefs(
   registry->RegisterBooleanPref(
       chromeos::prefs::kCaptivePortalAuthenticationIgnoresProxy, true);
 
-  registry->RegisterBooleanPref(::prefs::kLanguageImeMenuActivated, false);
+  registry->RegisterBooleanPref(ash::prefs::kLanguageImeMenuActivated, false);
 
   registry->RegisterInt64Pref(::prefs::kHatsLastInteractionTimestamp, 0);
 
@@ -552,11 +552,6 @@ void Preferences::RegisterProfilePrefs(
   registry->RegisterBooleanPref(::prefs::kFirstEolWarningDismissed, false);
   registry->RegisterBooleanPref(::prefs::kSecondEolWarningDismissed, false);
 
-  registry->RegisterBooleanPref(
-      ::prefs::kEolApproachingIncentiveNotificationDismissed, false);
-  registry->RegisterBooleanPref(::prefs::kEolPassedFinalIncentiveDismissed,
-                                false);
-
   // Extended Updates prefs.
   registry->RegisterBooleanPref(prefs::kExtendedUpdatesNotificationDismissed,
                                 false);
@@ -604,7 +599,7 @@ void Preferences::RegisterProfilePrefs(
 
   registry->RegisterIntegerPref(
       prefs::kHMRConsentStatus,
-      base::to_underlying(chromeos::HMRConsentStatus::kUnset));
+      std::to_underlying(chromeos::HMRConsentStatus::kUnset));
 
   registry->RegisterIntegerPref(prefs::kHMRConsentWindowDismissCount, 0);
 
@@ -612,7 +607,7 @@ void Preferences::RegisterProfilePrefs(
 
   registry->RegisterIntegerPref(
       prefs::kGenAISmartGroupingSettings,
-      base::to_underlying(coral_util::GenAISmartGroupingSettings::kAllowed));
+      std::to_underlying(coral_util::GenAISmartGroupingSettings::kAllowed));
 
   registry->RegisterBooleanPref(
       prefs::kLauncherResultEverLaunched, false,
@@ -676,13 +671,15 @@ void Preferences::RegisterProfilePrefs(
   registry->RegisterDictionaryPref(prefs::kAshAppIconSortableColorGroupCache);
   registry->RegisterDictionaryPref(prefs::kAshAppIconSortableColorHueCache);
 
-  registry->RegisterStringPref(::prefs::kFilesAppDefaultLocation,
+  registry->RegisterStringPref(ash::prefs::kFilesAppDefaultLocation,
                                std::string());
 
   registry->RegisterIntegerPref(
       ::prefs::kSkyVaultMigrationState,
       static_cast<int>(policy::local_user_files::State::kUninitialized));
   registry->RegisterIntegerPref(::prefs::kSkyVaultMigrationRetryCount, 0);
+  registry->RegisterTimePref(::prefs::kSkyVaultMigrationScheduledStartTime,
+                             base::Time());
   registry->RegisterTimePref(::prefs::kSkyVaultMigrationStartTime,
                              base::Time());
 }
@@ -730,20 +727,21 @@ void Preferences::InitUserPrefs(sync_preferences::PrefServiceSyncable* prefs) {
       prefs::kTouchpadHapticClickSensitivity, prefs, callback);
   download_default_directory_.Init(::prefs::kDownloadDefaultDirectory, prefs,
                                    callback);
-  preload_engines_.Init(::prefs::kLanguagePreloadEngines, prefs, callback);
-  enabled_imes_.Init(::prefs::kLanguageEnabledImes, prefs, callback);
-  current_input_method_.Init(::prefs::kLanguageCurrentInputMethod, prefs,
+  preload_engines_.Init(ash::prefs::kLanguagePreloadEngines, prefs, callback);
+  enabled_imes_.Init(ash::prefs::kLanguageEnabledImes, prefs, callback);
+  current_input_method_.Init(ash::prefs::kLanguageCurrentInputMethod, prefs,
                              callback);
-  previous_input_method_.Init(::prefs::kLanguagePreviousInputMethod, prefs,
+  previous_input_method_.Init(ash::prefs::kLanguagePreviousInputMethod, prefs,
                               callback);
-  allowed_input_methods_.Init(::prefs::kLanguageAllowedInputMethods, prefs,
+  allowed_input_methods_.Init(ash::prefs::kLanguageAllowedInputMethods, prefs,
                               callback);
   allowed_input_methods_force_enabled_.Init(
-      ::prefs::kLanguageAllowedInputMethodsForceEnabled, prefs, callback);
+      ash::prefs::kLanguageAllowedInputMethodsForceEnabled, prefs, callback);
   allowed_languages_.Init(::prefs::kAllowedLanguages, prefs, callback);
   preferred_languages_.Init(language::prefs::kPreferredLanguages, prefs,
                             callback);
-  ime_menu_activated_.Init(::prefs::kLanguageImeMenuActivated, prefs, callback);
+  ime_menu_activated_.Init(ash::prefs::kLanguageImeMenuActivated, prefs,
+                           callback);
   // Notifies the system tray to remove the IME items.
   if (ime_menu_activated_.GetValue()) {
     input_method::InputMethodManager::Get()->ImeMenuActivationChanged(true);
@@ -766,8 +764,8 @@ void Preferences::InitUserPrefs(sync_preferences::PrefServiceSyncable* prefs) {
   pref_change_registrar_.Add(ash::prefs::kUserGeolocationAccessLevel, callback);
   pref_change_registrar_.Add(ash::prefs::kUserPreviousGeolocationAccessLevel,
                              callback);
-  pref_change_registrar_.Add(::prefs::kUserTimezone, callback);
-  pref_change_registrar_.Add(::prefs::kResolveTimezoneByGeolocationMethod,
+  pref_change_registrar_.Add(ash::prefs::kUserTimezone, callback);
+  pref_change_registrar_.Add(ash::prefs::kResolveTimezoneByGeolocationMethod,
                              callback);
   pref_change_registrar_.Add(::prefs::kParentAccessCodeConfig, callback);
   for (auto* copy_pref : kCopyToKnownUserPrefs) {
@@ -819,9 +817,8 @@ void Preferences::Init(Profile* profile, const user_manager::User* user) {
   if (user_is_primary_ && !login_input_method_id_used.empty()) {
     // Persist input method when transitioning from Login screen into the
     // session.
-    input_method::InputMethodPersistence::SetUserLastLoginInputMethodId(
-        login_input_method_id_used, input_method::InputMethodManager::Get(),
-        profile);
+    input_method::InputMethodPersistence::GetInstance()
+        ->SetUserLastLoginInputMethodId(login_input_method_id_used, profile);
   }
 
   // Note that |ime_state_| was modified by ApplyPreferences(), and
@@ -830,13 +827,16 @@ void Preferences::Init(Profile* profile, const user_manager::User* user) {
   // after ApplyPreferences().
   // As InputMethodManager only holds the active state for the active user,
   // SetState() is only called if the preferences belongs to the active user.
-  // See https://crbug.com/841112.
+  // See https://crbug.com/40575497.
   if (user->is_active()) {
     input_method_manager_->SetState(ime_state_);
   }
 
-  input_method_syncer_ =
-      std::make_unique<input_method::InputMethodSyncer>(prefs, ime_state_);
+  ApplicationLocaleStorage* application_locale_storage =
+      g_browser_process->GetFeatures()->application_locale_storage();
+
+  input_method_syncer_ = std::make_unique<input_method::InputMethodSyncer>(
+      application_locale_storage, prefs, ime_state_);
   input_method_syncer_->Initialize();
 
   // If a guest is logged in, initialize the prefs as if this is the first
@@ -863,8 +863,11 @@ void Preferences::InitUserPrefsForTesting(
 
   UpdateEngineClient::Get()->AddObserver(this);
 
-  input_method_syncer_ =
-      std::make_unique<input_method::InputMethodSyncer>(prefs, ime_state_);
+  ApplicationLocaleStorage* application_locale_storage =
+      g_browser_process->GetFeatures()->application_locale_storage();
+
+  input_method_syncer_ = std::make_unique<input_method::InputMethodSyncer>(
+      application_locale_storage, prefs, ime_state_);
   input_method_syncer_->Initialize();
 }
 
@@ -995,12 +998,6 @@ void Preferences::ApplyPreferences(ApplyReason reason,
     const int sensitivity_int = mouse_sensitivity_.GetValue();
     if (user_is_active) {
       mouse_settings.SetSensitivity(sensitivity_int);
-
-      // With the flag off, also set scroll sensitivity (legacy fallback).
-      // TODO(https://crbug.com/836258): Remove check when flag is removed.
-      if (!AreScrollSettingsAllowed()) {
-        mouse_settings.SetScrollSensitivity(sensitivity_int);
-      }
     }
     ReportSensitivityPrefApplication(reason, "Mouse.PointerSensitivity.Changed",
                                      "Mouse.PointerSensitivity.Started",
@@ -1008,11 +1005,7 @@ void Preferences::ApplyPreferences(ApplyReason reason,
   }
   if (reason != REASON_PREF_CHANGED ||
       pref_name == prefs::kMouseScrollSensitivity) {
-    // With the flag off, use to normal sensitivity (legacy fallback).
-    // TODO(https://crbug.com/836258): Remove check when flag is removed.
-    const int sensitivity_int = AreScrollSettingsAllowed()
-                                    ? mouse_scroll_sensitivity_.GetValue()
-                                    : mouse_sensitivity_.GetValue();
+    const int sensitivity_int = mouse_scroll_sensitivity_.GetValue();
     if (user_is_active) {
       mouse_settings.SetScrollSensitivity(sensitivity_int);
     }
@@ -1032,12 +1025,6 @@ void Preferences::ApplyPreferences(ApplyReason reason,
     const int sensitivity_int = touchpad_sensitivity_.GetValue();
     if (user_is_active) {
       touchpad_settings.SetSensitivity(sensitivity_int);
-
-      // With the flag off, also set scroll sensitivity (legacy fallback).
-      // TODO(https://crbug.com/836258): Remove check when flag is removed.
-      if (!AreScrollSettingsAllowed()) {
-        touchpad_settings.SetScrollSensitivity(sensitivity_int);
-      }
     }
     ReportSensitivityPrefApplication(
         reason, "Touchpad.PointerSensitivity.Changed",
@@ -1045,11 +1032,7 @@ void Preferences::ApplyPreferences(ApplyReason reason,
   }
   if (reason != REASON_PREF_CHANGED ||
       pref_name == prefs::kTouchpadScrollSensitivity) {
-    // With the flag off, use normal sensitivity (legacy fallback).
-    // TODO(https://crbug.com/836258): Remove check when flag is removed.
-    const int sensitivity_int = AreScrollSettingsAllowed()
-                                    ? touchpad_scroll_sensitivity_.GetValue()
-                                    : touchpad_sensitivity_.GetValue();
+    const int sensitivity_int = touchpad_scroll_sensitivity_.GetValue();
     if (user_is_active) {
       touchpad_settings.SetScrollSensitivity(sensitivity_int);
     }
@@ -1200,8 +1183,8 @@ void Preferences::ApplyPreferences(ApplyReason reason,
   }
 
   if (reason != REASON_PREF_CHANGED ||
-      pref_name == ::prefs::kLanguageAllowedInputMethods ||
-      pref_name == ::prefs::kLanguageAllowedInputMethodsForceEnabled) {
+      pref_name == ash::prefs::kLanguageAllowedInputMethods ||
+      pref_name == ash::prefs::kLanguageAllowedInputMethodsForceEnabled) {
     const std::vector<std::string> allowed_input_methods =
         allowed_input_methods_.GetValue();
     const bool allowed_input_methods_force_enabled =
@@ -1243,7 +1226,7 @@ void Preferences::ApplyPreferences(ApplyReason reason,
     locale_util::RemoveDisallowedLanguagesFromPreferred(prefs_);
   }
 
-  if (pref_name == ::prefs::kLanguagePreloadEngines &&
+  if (pref_name == ash::prefs::kLanguagePreloadEngines &&
       reason == REASON_PREF_CHANGED) {
     SetLanguageConfigStringListAsCSV(language_prefs::kGeneralSectionName,
                                      language_prefs::kPreloadEnginesConfigName,
@@ -1251,7 +1234,7 @@ void Preferences::ApplyPreferences(ApplyReason reason,
   }
 
   if ((reason == REASON_INITIALIZATION) ||
-      (pref_name == ::prefs::kLanguageEnabledImes &&
+      (pref_name == ash::prefs::kLanguageEnabledImes &&
        reason == REASON_PREF_CHANGED)) {
     std::string value(enabled_imes_.GetValue());
 
@@ -1263,7 +1246,7 @@ void Preferences::ApplyPreferences(ApplyReason reason,
     ime_state_->SetEnabledExtensionImes(split_values);
   }
 
-  if (pref_name == ::prefs::kLanguageImeMenuActivated &&
+  if (pref_name == ash::prefs::kLanguageImeMenuActivated &&
       (reason == REASON_PREF_CHANGED || reason == REASON_ACTIVE_USER_CHANGED)) {
     const bool activated = ime_menu_activated_.GetValue();
     input_method::InputMethodManager::Get()->ImeMenuActivationChanged(
@@ -1289,14 +1272,14 @@ void Preferences::ApplyPreferences(ApplyReason reason,
 
     // System Geolocation setting is controlled by the primary user only.
     if (user_is_primary_) {
-      SimpleGeolocationProvider::GetInstance()->SetGeolocationAccessLevel(
+      SystemLocationProvider::GetInstance()->SetGeolocationAccessLevel(
           geo_access_level);
     }
 
     // Log-in screen follows the owner's geolocation setting.
     if (user_is_owner) {
       GeolocationAccessLevel login_geo_access_level;
-      if (SimpleGeolocationProvider::GetInstance()
+      if (SystemLocationProvider::GetInstance()
               ->IsGeolocationUsageAllowedForSystem()) {
         login_geo_access_level = GeolocationAccessLevel::kAllowed;
       } else {
@@ -1308,24 +1291,24 @@ void Preferences::ApplyPreferences(ApplyReason reason,
     }
   }
 
-  if (pref_name == ::prefs::kUserTimezone &&
+  if (pref_name == ash::prefs::kUserTimezone &&
       reason != REASON_ACTIVE_USER_CHANGED) {
     system::UpdateSystemTimezone(ProfileHelper::Get()->GetProfileByUser(user_));
   }
 
   if (reason == REASON_INITIALIZATION ||
-      (pref_name == ::prefs::kResolveTimezoneByGeolocationMethod &&
+      (pref_name == ash::prefs::kResolveTimezoneByGeolocationMethod &&
        reason != REASON_ACTIVE_USER_CHANGED)) {
-    if (prefs_->GetInteger(::prefs::kResolveTimezoneByGeolocationMethod) !=
+    if (prefs_->GetInteger(ash::prefs::kResolveTimezoneByGeolocationMethod) !=
         static_cast<int>(
             system::TimeZoneResolverManager::TimeZoneResolveMethod::DISABLED)) {
-      prefs_->SetBoolean(::prefs::kResolveTimezoneByGeolocationMigratedToMethod,
-                         true);
+      prefs_->SetBoolean(
+          ash::prefs::kResolveTimezoneByGeolocationMigratedToMethod, true);
     }
     if (user_is_owner) {
       // Policy check is false here, because there is no owner for enterprise.
       g_browser_process->local_state()->SetInteger(
-          ::prefs::kResolveDeviceTimezoneByGeolocationMethod,
+          ash::prefs::kResolveDeviceTimezoneByGeolocationMethod,
           static_cast<int>(system::TimeZoneResolverManager::
                                GetEffectiveUserTimeZoneResolveMethod(
                                    prefs_, false /* check_policy */)));
@@ -1351,15 +1334,14 @@ void Preferences::ApplyPreferences(ApplyReason reason,
       reason != REASON_PREF_CHANGED) {
     if (prefs_->IsManagedPreference(::prefs::kParentAccessCodeConfig) &&
         user_->IsChild()) {
-      const base::Value::Dict& value =
+      const base::DictValue& value =
           prefs_->GetDict(::prefs::kParentAccessCodeConfig);
-      known_user.SetPath(user_->GetAccountId(),
-                         ::prefs::kKnownUserParentAccessCodeConfig,
-                         base::Value(value.Clone()));
-      parent_access::ParentAccessService::Get().LoadConfigForUser(user_);
+      parent_access::ParentAccessService::Get().UpdateConfigForUser(
+          user_->GetAccountId(), value.Clone());
     } else {
-      known_user.RemovePref(user_->GetAccountId(),
-                            ::prefs::kKnownUserParentAccessCodeConfig);
+      // Remove the config.
+      parent_access::ParentAccessService::Get().UpdateConfigForUser(
+          user_->GetAccountId(), std::nullopt);
     }
   }
 

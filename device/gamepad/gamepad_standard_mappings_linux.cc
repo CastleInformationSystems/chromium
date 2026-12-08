@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "device/gamepad/gamepad_standard_mappings.h"
 
 #include <stddef.h>
@@ -1099,7 +1094,8 @@ GamepadStandardMappingFunction GetGamepadStandardMappingFunction(
     const uint16_t product_id,
     const uint16_t hid_specification_version,
     const uint16_t version_number,
-    GamepadBusType bus_type) {
+    GamepadBusType bus_type,
+    GamepadDriver driver) {
   GamepadId gamepad_id =
       GamepadIdList::Get().GetGamepadId(product_name, vendor_id, product_id);
   const auto* find_it = std::ranges::find(kAvailableMappings, gamepad_id,
@@ -1150,8 +1146,10 @@ GamepadStandardMappingFunction GetGamepadStandardMappingFunction(
   if (mapper == nullptr) {
     XInputType xtype =
         GamepadIdList::Get().GetXInputType(vendor_id, product_id);
-    if (xtype == kXInputTypeXbox360 || xtype == kXInputTypeXboxOne)
+    if (xtype == kXInputTypeXbox360 || xtype == kXInputTypeXboxOne ||
+        driver == kGamepadDriverXpad) {
       mapper = MapperXInputStyleGamepad;
+    }
   }
 
   return mapper;

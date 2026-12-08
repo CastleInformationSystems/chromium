@@ -1,66 +1,77 @@
-    <style include="settings-shared md-select clear-storage-dialog-shared">
-      cr-dialog div[slot=title] {
-          line-height: 20px;
-      }
+  <style include="settings-shared md-select clear-storage-dialog-shared">
+    cr-dialog div[slot=title] {
+        line-height: 20px;
+    }
 
-      #sort {
-        align-items: center;
-        display: flex;
-        margin: 0 var(--cr-icon-button-margin-start);
-        margin-bottom: 8px;
-        padding: 0 var(--cr-section-padding);
-      }
+    #sort {
+      align-items: center;
+      display: flex;
+      margin: 0 var(--cr-icon-button-margin-start);
+      margin-bottom: 8px;
+      padding: 0 var(--cr-section-padding);
+    }
 
-      #sortMethod {
-        margin-inline-start: 1em;
-      }
+    #sortMethod {
+      margin-inline-start: 1em;
+    }
 
-      /* There is only one top-level heading for All Sites, so remove the
-       * additional leading padding used for lists. */
-      .list-frame.without-heading {
-        padding-inline-start: var(--cr-section-padding);
-      }
+    /* There is only one top-level heading for All Sites, so remove the
+     * additional leading padding used for lists. */
+    .list-frame.without-heading {
+      padding-inline-start: var(--cr-section-padding);
+    }
 
-      #clearAllContainer {
-        align-items: center;
-        display: flex;
-        height: var(--cr-section-two-line-min-height);
-        justify-content: space-between;
-        margin: 0 var(--cr-icon-button-margin-start);
-        padding-inline-end: var(--cr-section-padding);
-        padding-inline-start: var(--cr-section-padding);
-      }
+    #clearAllContainer {
+      align-items: center;
+      display: flex;
+      height: var(--cr-section-two-line-min-height);
+      justify-content: space-between;
+      margin: 0 var(--cr-icon-button-margin-start);
+      padding-inline-end: var(--cr-section-padding);
+      padding-inline-start: var(--cr-section-padding);
+    }
 
-      #relatedWebsiteSetsLearnMore {
-        margin: 0 var(--cr-icon-button-margin-start);
-        padding-bottom: 16px;
-        padding-inline-end: var(--cr-section-padding);
-        padding-inline-start: var(--cr-section-padding);
-        width: 60%;
-      }
+    #relatedWebsiteSetsLearnMore {
+      margin: 0 var(--cr-icon-button-margin-start);
+      padding-bottom: 16px;
+      padding-inline-end: var(--cr-section-padding);
+      padding-inline-start: var(--cr-section-padding);
+      width: 60%;
+    }
 
-      #clearAllButton cr-button {
-        white-space: nowrap;
-      }
-    </style>
+    #relatedWebsiteSetsDescription {
+      margin: 0 var(--cr-icon-button-margin-start);
+      padding-bottom: 8px;
+      padding-inline-end: var(--cr-section-padding);
+      padding-inline-start: var(--cr-section-padding);
+    }
+
+    #clearAllButton cr-button {
+      white-space: nowrap;
+    }
+  </style>
+  <settings-subpage page-title="$i18n{siteSettingsAllSites}"
+      search-label="$i18n{siteSettingsAllSitesFilter}"
+      search-icon="settings20:filter-list"
+      search-term="{{filter}}" preserve-search-term route-path$="[[routePath]]">
     <div id="sort">
       <label id="sortLabel">$i18n{siteSettingsAllSitesSort}</label>
       <select id="sortMethod" class="md-select" aria-labelledby="sortLabel"
           on-change="onSortMethodChanged_">
-        <option value="[[sortMethods_.MOST_VISITED]]">
+        <option value="[[sortMethodEnum_.MOST_VISITED]]">
           $i18n{siteSettingsAllSitesSortMethodMostVisited}
         </option>
-        <option value="[[sortMethods_.STORAGE]]">
+        <option value="[[sortMethodEnum_.STORAGE]]">
           $i18n{siteSettingsAllSitesSortMethodStorage}
         </option>
-        <option value="[[sortMethods_.NAME]]">
+        <option value="[[sortMethodEnum_.NAME]]">
           $i18n{siteSettingsAllSitesSortMethodName}
         </option>
       </select>
     </div>
     <div id="clearAllContainer">
       <div id="clearLabel">
-          [[getClearStorageDescription_(totalUsage_, filter)]]
+          [[getClearStorageDescription_(totalUsage_, filter, filteredList_)]]
       </div>
       <div id="clearAllButton"
           hidden$="[[!shouldShowClearAllButton_(filteredList_.length)]]">
@@ -70,7 +81,7 @@
       </div>
     </div>
     <div id="relatedWebsiteSetsLearnMore"
-        hidden$="[[!shouldShowRwsLearnMore_(filter, filteredList_)]]">
+        hidden$="[[!hasFilteredRwsSites_(filter, filteredList_)]]">
       [[getRwsLearnMoreLabel_(filter)]]
       <a href="$i18n{relatedWebsiteSetsLearnMoreURL}"
           aria-label="$i18n{siteSettingsRelatedWebsiteSetsLearnMoreAccessibility}">
@@ -81,7 +92,7 @@
       <div class="list-item secondary">$i18n{emptyAllSitesPage}</div>
     </div>
     <div id="noSitesFoundText" class="list-frame"
-     hidden$="[[!noSearchResultFound_(filteredList_)]]">
+        hidden$="[[!noSearchResultFound_(filteredList_)]]">
       <div class="list-item secondary">$i18n{noSitesFound}</div>
     </div>
     <div class="list-frame without-heading" id="listContainer">
@@ -108,7 +119,7 @@
         <cr-action-menu role-description="$i18n{menu}">
           <button class="dropdown-item" role="menuitem"
               on-click="onShowRelatedSites_">
-            [[getShowRwsButtonLabel_()]]
+            $i18n{relatedWebsiteSetsShowRelatedSitesButton}
           </button>
           <button class="dropdown-item" role="menuitem" on-click="onRemove_">
             $i18n{relatedWebsiteSetsSiteDeleteStorageButton}
@@ -187,3 +198,4 @@
         </cr-dialog>
       </template>
     </cr-lazy-render>
+  </settings-subpage>

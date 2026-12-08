@@ -4,11 +4,11 @@
 
 #include "services/network/public/cpp/parsed_headers.h"
 
-#include <set>
+#include <algorithm>
 #include <string>
 #include <vector>
 
-#include "base/containers/contains.h"
+#include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 #include "build/build_config.h"
 #include "net/base/features.h"
@@ -19,6 +19,8 @@
 #include "services/network/public/cpp/avail_language_header_parser.h"
 #include "services/network/public/cpp/browsing_topics_parser.h"
 #include "services/network/public/cpp/client_hints.h"
+#include "services/network/public/cpp/connection_allowlist.h"
+#include "services/network/public/cpp/connection_allowlist_parser.h"
 #include "services/network/public/cpp/content_language_parser.h"
 #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
 #include "services/network/public/cpp/cross_origin_embedder_policy_parser.h"
@@ -26,6 +28,8 @@
 #include "services/network/public/cpp/document_isolation_policy_parser.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/fence_event_reporting_parser.h"
+#include "services/network/public/cpp/integrity_policy.h"
+#include "services/network/public/cpp/integrity_policy_parser.h"
 #include "services/network/public/cpp/link_header_parser.h"
 #include "services/network/public/cpp/no_vary_search_header_parser.h"
 #include "services/network/public/cpp/origin_agent_cluster_parser.h"
@@ -56,6 +60,19 @@ mojom::ParsedHeadersPtr PopulateParsedHeaders(
   parsed_headers->document_isolation_policy =
       ParseDocumentIsolationPolicy(*headers);
 
+  if (base::FeatureList::IsEnabled(network::features::kConnectionAllowlists)) {
+    parsed_headers->connection_allowlists =
+        ParseConnectionAllowlistsFromHeaders(*headers, url);
+  }
+
+  if (base::FeatureList::IsEnabled(network::features::kIntegrityPolicyScript)) {
+    parsed_headers->integrity_policy = ParseIntegrityPolicyFromHeaders(
+        *headers, IntegrityPolicyHeaderType::kEnforce);
+    parsed_headers->integrity_policy_report_only =
+        ParseIntegrityPolicyFromHeaders(*headers,
+                                        IntegrityPolicyHeaderType::kReportOnly);
+  }
+
   std::string origin_agent_cluster =
       headers->GetNormalizedHeader("Origin-Agent-Cluster")
           .value_or(std::string());
@@ -70,16 +87,12 @@ mojom::ParsedHeadersPtr PopulateParsedHeaders(
           .value_or(std::string());
   std::vector<std::string> clear_site_data_types =
       net::ClearSiteDataHeaderContents(clear_site_data_header);
-  std::set<std::string> clear_site_data_set(clear_site_data_types.begin(),
-                                            clear_site_data_types.end());
-  if (clear_site_data_set.find(net::kDatatypeCache) !=
-          clear_site_data_set.end() ||
-      clear_site_data_set.find(net::kDatatypeClientHints) !=
-          clear_site_data_set.end() ||
-      clear_site_data_set.find(net::kDatatypeCookies) !=
-          clear_site_data_set.end() ||
-      clear_site_data_set.find(net::kDatatypeWildcard) !=
-          clear_site_data_set.end()) {
+  base::flat_set<std::string> clear_site_data_set(
+      std::move(clear_site_data_types));
+  if (clear_site_data_set.contains(net::kDatatypeCache) ||
+      clear_site_data_set.contains(net::kDatatypeClientHints) ||
+      clear_site_data_set.contains(net::kDatatypeCookies) ||
+      clear_site_data_set.contains(net::kDatatypeWildcard)) {
     parsed_headers->client_hints_ignored_due_to_clear_site_data_header = true;
   }
   if (!features::ShouldBlockAcceptClientHintsFor(url::Origin::Create(url)) &&
@@ -107,11 +120,20 @@ mojom::ParsedHeadersPtr PopulateParsedHeaders(
 
   network::mojom::SupportsLoadingModePtr result =
       network::ParseSupportsLoadingMode(*headers);
-  if (!result.is_null() &&
-      base::Contains(result->supported_modes,
-                     network::mojom::LoadingMode::kCredentialedPrerender)) {
-    parsed_headers->supports_loading_mode.push_back(
-        network::mojom::LoadingMode::kCredentialedPrerender);
+  if (!result.is_null()) {
+    if (std::ranges::contains(
+            result->supported_modes,
+            network::mojom::LoadingMode::kCredentialedPrerender)) {
+      parsed_headers->supports_loading_mode.push_back(
+          network::mojom::LoadingMode::kCredentialedPrerender);
+    }
+
+    if (std::ranges::contains(
+            result->supported_modes,
+            network::mojom::LoadingMode::kPrerenderCrossOriginFrames)) {
+      parsed_headers->supports_loading_mode.push_back(
+          network::mojom::LoadingMode::kPrerenderCrossOriginFrames);
+    }
   }
 
 #if BUILDFLAG(ENABLE_REPORTING)

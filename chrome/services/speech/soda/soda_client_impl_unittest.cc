@@ -17,6 +17,7 @@
 #include "chrome/services/speech/soda/soda_test_paths.h"
 #include "media/audio/wav_audio_handler.h"
 #include "media/base/audio_bus.h"
+#include "media/base/audio_sample_types.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -68,7 +69,7 @@ void OnSodaResponse(const char* serialized_proto,
 void SodaClientImplUnitTest::AddRecognitionResult(std::string result) {
   // The language pack used by the MacOS builder is newer and has punctuation
   // enabled whereas the one used by the Linux builder does not.
-  result.erase(std::remove(result.begin(), result.end(), ','), result.end());
+  std::erase(result, ',');
   recognition_results_.push_back(std::move(result));
 }
 

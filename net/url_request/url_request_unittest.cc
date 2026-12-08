@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "net/url_request/url_request.h"
 
 #include <stdint.h>
@@ -19,6 +14,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/android/android_info.h"
 #include "base/base64.h"
 #include "base/base64url.h"
 #include "base/compiler_specific.h"
@@ -41,6 +37,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -53,8 +50,9 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
-#include "crypto/sha2.h"
+#include "crypto/hash.h"
 #include "net/base/chunked_upload_data_stream.h"
+#include "net/base/cronet_buildflags.h"
 #include "net/base/directory_listing.h"
 #include "net/base/elements_upload_data_stream.h"
 #include "net/base/features.h"
@@ -113,6 +111,7 @@
 #include "net/http/http_status_code.h"
 #include "net/http/http_transaction_test_util.h"
 #include "net/http/http_util.h"
+#include "net/http/no_vary_search_cache_storage_file_operations.h"
 #include "net/http/transport_security_state.h"
 #include "net/http/transport_security_state_source.h"
 #include "net/log/file_net_log_observer.h"
@@ -138,7 +137,6 @@
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "net/test/gtest_util.h"
-#include "net/test/spawned_test_server/spawned_test_server.h"
 #include "net/test/test_data_directory.h"
 #include "net/test/test_with_task_environment.h"
 #include "net/test/url_request/url_request_failed_job.h"
@@ -147,6 +145,7 @@
 #include "net/url_request/redirect_util.h"
 #include "net/url_request/referrer_policy.h"
 #include "net/url_request/static_http_user_agent_settings.h"
+#include "net/url_request/storage_access_status_cache.h"
 #include "net/url_request/url_request_context.h"
 #include "net/url_request/url_request_context_builder.h"
 #include "net/url_request/url_request_filter.h"
@@ -195,7 +194,9 @@ using net::test_server::RegisterDefaultHandlers;
 using testing::_;
 using testing::AnyOf;
 using testing::ElementsAre;
+using testing::HasSubstr;
 using testing::IsEmpty;
+using testing::Not;
 using testing::Optional;
 using testing::UnorderedElementsAre;
 
@@ -441,7 +442,8 @@ class BlockingNetworkDelegate : public TestNetworkDelegate {
       const HttpResponseHeaders* original_response_headers,
       scoped_refptr<HttpResponseHeaders>* override_response_headers,
       const IPEndPoint& endpoint,
-      std::optional<GURL>* preserve_fragment_on_redirect_url) override;
+      std::optional<GURL>* preserve_fragment_on_redirect_url,
+      const std::optional<net::SSLInfo>& ssl_info) override;
 
   // Resets the callbacks and |stage_blocked_for_callback_|.
   void Reset();
@@ -548,13 +550,14 @@ int BlockingNetworkDelegate::OnHeadersReceived(
     const HttpResponseHeaders* original_response_headers,
     scoped_refptr<HttpResponseHeaders>* override_response_headers,
     const IPEndPoint& endpoint,
-    std::optional<GURL>* preserve_fragment_on_redirect_url) {
+    std::optional<GURL>* preserve_fragment_on_redirect_url,
+    const std::optional<net::SSLInfo>& ssl_info) {
   // TestNetworkDelegate always completes synchronously.
   CHECK_NE(ERR_IO_PENDING,
            TestNetworkDelegate::OnHeadersReceived(
                request, base::NullCallback(), original_response_headers,
                override_response_headers, endpoint,
-               preserve_fragment_on_redirect_url));
+               preserve_fragment_on_redirect_url, ssl_info));
 
   return MaybeBlockStage(ON_HEADERS_RECEIVED, std::move(callback));
 }
@@ -629,19 +632,15 @@ class OCSPErrorTestDelegate : public TestDelegate {
 #if !BUILDFLAG(IS_IOS)
 // Compute the root cert's SPKI hash on the fly, to avoid hardcoding it within
 // tests.
-bool GetTestRootCertSPKIHash(SHA256HashValue* root_hash) {
+std::array<uint8_t, crypto::hash::kSha256Size> GetTestRootCertSPKIHash() {
   scoped_refptr<X509Certificate> root_cert =
       ImportCertFromFile(GetTestCertsDirectory(), "root_ca_cert.pem");
-  if (!root_cert)
-    return false;
+  CHECK(root_cert);
   std::string_view root_spki;
-  if (!asn1::ExtractSPKIFromDERCert(
-          x509_util::CryptoBufferAsStringPiece(root_cert->cert_buffer()),
-          &root_spki)) {
-    return false;
-  }
-  crypto::SHA256HashString(root_spki, root_hash, sizeof(SHA256HashValue));
-  return true;
+  CHECK(asn1::ExtractSPKIFromDERCert(
+      x509_util::CryptoBufferAsStringPiece(root_cert->cert_buffer()),
+      &root_spki));
+  return crypto::hash::Sha256(root_spki);
 }
 #endif
 
@@ -2072,7 +2071,7 @@ TEST_F(URLRequestTest, DoNotSendCookies) {
     TestDelegate d;
     std::unique_ptr<URLRequest> req = CreateFirstPartyRequest(
         default_context(), test_server.GetURL("/echoheader?Cookie"), &d);
-    req->set_allow_credentials(false);
+    req->set_disallow_credentials();
     req->Start();
     d.RunUntilComplete();
 
@@ -2200,13 +2199,7 @@ TEST_F(URLRequestTest, DoNotSendCookies_ViaPolicy) {
   }
 }
 
-// TODO(crbug.com/41225288) This test is flaky on iOS.
-#if BUILDFLAG(IS_IOS)
-#define MAYBE_DoNotSaveCookies_ViaPolicy FLAKY_DoNotSaveCookies_ViaPolicy
-#else
-#define MAYBE_DoNotSaveCookies_ViaPolicy DoNotSaveCookies_ViaPolicy
-#endif
-TEST_F(URLRequestTest, MAYBE_DoNotSaveCookies_ViaPolicy) {
+TEST_F(URLRequestTest, DoNotSaveCookies_ViaPolicy) {
   HttpTestServer test_server;
   ASSERT_TRUE(test_server.Start());
 
@@ -2741,40 +2734,13 @@ TEST_P(URLRequestSameSiteCookiesTest, SameSiteCookies_Redirect) {
   }
 
   // If redirect chains are considered:
-  // Verify that the Strict cookie may or may not be sent for a cross-scheme
-  // (same-registrable-domain) redirected top level navigation, depending on the
-  // status of Schemeful Same-Site. The Lax cookie is sent regardless, because
-  // this is a top-level navigation.
+  // Verify that the Strict cookie may not be sent for a cross-scheme
+  // (same-registrable-domain) redirected top level navigation. The Lax cookie
+  // is sent regardless, because this is a top-level navigation.
   //
   // If redirect chains are not considered:
   // Verify that both cookies are sent, because this is a top-level navigation.
   {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndDisableFeature(features::kSchemefulSameSite);
-    TestDelegate d;
-    GURL url = http_server.GetURL(
-        kHost, "/server-redirect?" +
-                   https_server.GetURL(kHost, "/echoheader?Cookie").spec());
-    std::unique_ptr<URLRequest> req(default_context().CreateRequest(
-        url, DEFAULT_PRIORITY, &d, TRAFFIC_ANNOTATION_FOR_TESTS));
-    req->set_isolation_info(
-        IsolationInfo::Create(IsolationInfo::RequestType::kMainFrame,
-                              kHttpOrigin, kHttpOrigin, kHttpSiteForCookies));
-    req->set_first_party_url_policy(
-        RedirectInfo::FirstPartyURLPolicy::UPDATE_URL_ON_REDIRECT);
-    req->set_site_for_cookies(kHttpSiteForCookies);
-    req->set_initiator(kOrigin);
-    req->Start();
-    d.RunUntilComplete();
-
-    EXPECT_EQ(2u, req->url_chain().size());
-    EXPECT_NE(std::string::npos,
-              d.data_received().find("StrictSameSiteCookie=1"));
-    EXPECT_NE(std::string::npos, d.data_received().find("LaxSameSiteCookie=1"));
-  }
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndEnableFeature(features::kSchemefulSameSite);
     TestDelegate d;
     GURL url = http_server.GetURL(
         kHost, "/server-redirect?" +
@@ -3434,39 +3400,9 @@ TEST_P(URLRequestSameSiteCookiesTest, SettingSameSiteCookies_Redirect) {
     EXPECT_EQ(expected_set_cookie_count, network_delegate.set_cookie_count());
   }
 
-  // Verify that SameSite cookies may or may not be set for a cross-scheme
-  // (same-registrable-domain) redirected subresource request, depending on the
-  // status of Schemeful Same-Site and whether redirect chains are considered.
+  // Verify that SameSite cookies may not be set for a cross-scheme
+  // (same-registrable-domain) redirected subresource request.
   {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndDisableFeature(features::kSchemefulSameSite);
-    TestDelegate d;
-    GURL set_cookie_url = https_server.GetURL(
-        kHost, "/set-cookie?Strict8=1;SameSite=Strict&Lax8=1;SameSite=Lax");
-    GURL url =
-        http_server.GetURL(kHost, "/server-redirect?" + set_cookie_url.spec());
-    std::unique_ptr<URLRequest> req(default_context().CreateRequest(
-        url, DEFAULT_PRIORITY, &d, TRAFFIC_ANNOTATION_FOR_TESTS));
-    req->set_isolation_info(
-        IsolationInfo::Create(IsolationInfo::RequestType::kOther, kHttpOrigin,
-                              kHttpOrigin, kHttpSiteForCookies));
-    req->set_first_party_url_policy(
-        RedirectInfo::FirstPartyURLPolicy::UPDATE_URL_ON_REDIRECT);
-    req->set_site_for_cookies(kHttpSiteForCookies);
-    req->set_initiator(kOrigin);
-
-    expected_cookies += 2;
-    expected_set_cookie_count += 2;
-
-    req->Start();
-    d.RunUntilComplete();
-    EXPECT_EQ(expected_cookies,
-              static_cast<int>(GetAllCookies(&default_context()).size()));
-    EXPECT_EQ(expected_set_cookie_count, network_delegate.set_cookie_count());
-  }
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndEnableFeature(features::kSchemefulSameSite);
     TestDelegate d;
     GURL set_cookie_url = https_server.GetURL(
         kHost, "/set-cookie?Strict9=1;SameSite=Strict&Lax9=1;SameSite=Lax");
@@ -3751,7 +3687,8 @@ class FixedDateNetworkDelegate : public TestNetworkDelegate {
       const HttpResponseHeaders* original_response_headers,
       scoped_refptr<HttpResponseHeaders>* override_response_headers,
       const IPEndPoint& endpoint,
-      std::optional<GURL>* preserve_fragment_on_redirect_url) override;
+      std::optional<GURL>* preserve_fragment_on_redirect_url,
+      const std::optional<net::SSLInfo>& ssl_info) override;
 
  private:
   std::string fixed_date_;
@@ -3763,7 +3700,8 @@ int FixedDateNetworkDelegate::OnHeadersReceived(
     const HttpResponseHeaders* original_response_headers,
     scoped_refptr<HttpResponseHeaders>* override_response_headers,
     const IPEndPoint& endpoint,
-    std::optional<GURL>* preserve_fragment_on_redirect_url) {
+    std::optional<GURL>* preserve_fragment_on_redirect_url,
+    const std::optional<net::SSLInfo>& ssl_info) {
   *override_response_headers = base::MakeRefCounted<HttpResponseHeaders>(
       original_response_headers->raw_headers());
 
@@ -3771,7 +3709,8 @@ int FixedDateNetworkDelegate::OnHeadersReceived(
 
   return TestNetworkDelegate::OnHeadersReceived(
       request, std::move(callback), original_response_headers,
-      override_response_headers, endpoint, preserve_fragment_on_redirect_url);
+      override_response_headers, endpoint, preserve_fragment_on_redirect_url,
+      ssl_info);
 }
 
 // Test that cookie expiration times are adjusted for server/client clock
@@ -4013,15 +3952,15 @@ class URLRequestTestHTTP : public URLRequestTest {
   void HTTPUploadDataOperationTest(const std::string& method) {
     const int kMsgSize = 20000;  // multiple of 10
     const int kIterations = 50;
-    auto uploadBytes = base::HeapArray<char>::Uninit(kMsgSize);
-    char* ptr = uploadBytes.data();
+    auto upload_bytes = base::HeapArray<char>::Uninit(kMsgSize);
     char marker = 'a';
-    for (int idx = 0; idx < kMsgSize / 10; idx++) {
-      memcpy(ptr, "----------", 10);
-      ptr += 10;
+    const size_t kStrideSize = 10;
+    for (size_t idx = 0; idx < kMsgSize / kStrideSize; idx++) {
+      auto span =
+          upload_bytes.as_span().subspan(idx * kStrideSize, kStrideSize);
+      std::ranges::fill(span, '-');
       if (idx % 100 == 0) {
-        ptr--;
-        *ptr++ = marker;
+        span[kStrideSize - 1] = marker;
         if (++marker > 'z')
           marker = 'a';
       }
@@ -4035,7 +3974,7 @@ class URLRequestTestHTTP : public URLRequestTest {
       r->set_method(method);
 
       r->set_upload(
-          CreateSimpleUploadData(base::as_bytes(uploadBytes.as_span())));
+          CreateSimpleUploadData(base::as_bytes(upload_bytes.as_span())));
 
       r->Start();
       EXPECT_TRUE(r->is_pending());
@@ -4046,7 +3985,8 @@ class URLRequestTestHTTP : public URLRequestTest {
           << "request failed. Error: " << d.request_status();
 
       EXPECT_FALSE(d.received_data_before_response());
-      EXPECT_EQ(base::as_string_view(uploadBytes.as_span()), d.data_received());
+      EXPECT_EQ(base::as_string_view(upload_bytes.as_span()),
+                d.data_received());
     }
   }
 
@@ -4822,17 +4762,17 @@ TEST_F(URLRequestTestHTTP, GetTestLoadTiming) {
 namespace {
 
 // Sends the correct Content-Length matching the compressed length.
-const char kZippedContentLengthCompressed[] = "C";
+constexpr std::string_view kZippedContentLengthCompressed = "C";
 // Sends an incorrect Content-Length matching the uncompressed length.
-const char kZippedContentLengthUncompressed[] = "U";
+constexpr std::string_view kZippedContentLengthUncompressed = "U";
 // Sends an incorrect Content-Length shorter than the compressed length.
-const char kZippedContentLengthShort[] = "S";
+constexpr std::string_view kZippedContentLengthShort = "S";
 // Sends an incorrect Content-Length between the compressed and uncompressed
 // lengths.
-const char kZippedContentLengthMedium[] = "M";
+constexpr std::string_view kZippedContentLengthMedium = "M";
 // Sends an incorrect Content-Length larger than both compressed and
 // uncompressed lengths.
-const char kZippedContentLengthLong[] = "L";
+constexpr std::string_view kZippedContentLengthLong = "L";
 
 // Sends |compressed_content| which, when decoded with deflate, should have
 // length |uncompressed_length|. The Content-Length header will be sent based on
@@ -4842,19 +4782,20 @@ std::unique_ptr<test_server::HttpResponse> HandleZippedRequest(
     size_t uncompressed_length,
     const test_server::HttpRequest& request) {
   GURL url = request.GetURL();
-  if (url.path_piece() != "/compressedfiles/BullRunSpeech.txt")
+  if (url.path() != "/compressedfiles/BullRunSpeech.txt") {
     return nullptr;
+  }
 
   size_t length;
-  if (url.query_piece() == kZippedContentLengthCompressed) {
+  if (url.query() == kZippedContentLengthCompressed) {
     length = compressed_content.size();
-  } else if (url.query_piece() == kZippedContentLengthUncompressed) {
+  } else if (url.query() == kZippedContentLengthUncompressed) {
     length = uncompressed_length;
-  } else if (url.query_piece() == kZippedContentLengthShort) {
+  } else if (url.query() == kZippedContentLengthShort) {
     length = compressed_content.size() / 2;
-  } else if (url.query_piece() == kZippedContentLengthMedium) {
+  } else if (url.query() == kZippedContentLengthMedium) {
     length = (compressed_content.size() + uncompressed_length) / 2;
-  } else if (url.query_piece() == kZippedContentLengthLong) {
+  } else if (url.query() == kZippedContentLengthLong) {
     length = compressed_content.size() + uncompressed_length;
   } else {
     return nullptr;
@@ -4888,7 +4829,7 @@ TEST_F(URLRequestTestHTTP, GetZippedTest) {
   ASSERT_TRUE(http_test_server()->Start());
 
   static const struct {
-    const char* parameter;
+    std::string_view parameter;
     bool expect_success;
   } kTests[] = {
       // Sending the compressed Content-Length is correct.
@@ -4930,7 +4871,7 @@ TEST_F(URLRequestTestHTTP, GetZippedTest) {
     if (test.expect_success) {
       EXPECT_EQ(OK, d.request_status())
           << " Parameter = \"" << test_file << "\"";
-      if (strcmp(test.parameter, kZippedContentLengthShort) == 0) {
+      if (test.parameter == kZippedContentLengthShort) {
         // When content length is smaller than both compressed length and
         // uncompressed length, HttpStreamParser might not read the full
         // response body.
@@ -5210,13 +5151,14 @@ class AsyncLoggingNetworkDelegate : public TestNetworkDelegate {
       const HttpResponseHeaders* original_response_headers,
       scoped_refptr<HttpResponseHeaders>* override_response_headers,
       const IPEndPoint& endpoint,
-      std::optional<GURL>* preserve_fragment_on_redirect_url) override {
+      std::optional<GURL>* preserve_fragment_on_redirect_url,
+      const std::optional<net::SSLInfo>& ssl_info) override {
     // TestNetworkDelegate always completes synchronously.
     CHECK_NE(ERR_IO_PENDING,
              TestNetworkDelegate::OnHeadersReceived(
                  request, base::NullCallback(), original_response_headers,
                  override_response_headers, endpoint,
-                 preserve_fragment_on_redirect_url));
+                 preserve_fragment_on_redirect_url, ssl_info));
     return RunCallbackAsynchronously(request, std::move(callback));
   }
 
@@ -6167,7 +6109,7 @@ TEST_F(URLRequestTestHTTP, STSNotProcessedOnIP) {
   // Make sure this test fails if the test server is changed to not
   // listen on an IP by default.
   ASSERT_TRUE(https_test_server.GetURL("/").HostIsIPAddress());
-  std::string test_server_hostname = https_test_server.GetURL("/").host();
+  std::string test_server_hostname = https_test_server.GetURL("/").GetHost();
 
   TestDelegate d;
   std::unique_ptr<URLRequest> request(default_context().CreateRequest(
@@ -6194,7 +6136,7 @@ TEST_F(URLRequestTestHTTP, STSNotProcessedOnLocalhost) {
   ASSERT_TRUE(https_test_server.Start());
   // Make sure this test fails if the test server is changed to not
   // use `localhost` as the hostname for CERT_COMMON_NAME_IS_DOMAIN.
-  ASSERT_TRUE(net::IsLocalHostname(https_test_server.GetURL("/").host()));
+  ASSERT_TRUE(net::IsLocalHostname(https_test_server.GetURL("/").GetHost()));
 
   TestDelegate d;
   std::unique_ptr<URLRequest> request(default_context().CreateRequest(
@@ -6220,7 +6162,7 @@ TEST_F(URLRequestTestHTTP, STSProcessedOnLocalhostWhenFeatureDisabled) {
   ASSERT_TRUE(https_test_server.Start());
   // Make sure this test fails if the test server is changed to not
   // use `localhost` as the hostname for CERT_COMMON_NAME_IS_DOMAIN.
-  ASSERT_TRUE(net::IsLocalHostname(https_test_server.GetURL("/").host()));
+  ASSERT_TRUE(net::IsLocalHostname(https_test_server.GetURL("/").GetHost()));
 
   TestDelegate d;
   std::unique_ptr<URLRequest> request(default_context().CreateRequest(
@@ -6252,9 +6194,8 @@ TEST_F(URLRequestTestHTTP, PKPBypassRecorded) {
   CertVerifyResult verify_result;
   verify_result.verified_cert = cert;
   verify_result.is_issued_by_known_root = false;
-  HashValue hash;
-  ASSERT_TRUE(
-      hash.FromString("sha256/1111111111111111111111111111111111111111111="));
+  SHA256HashValue hash;
+  hash.fill(1);
   verify_result.public_key_hashes.push_back(hash);
   auto cert_verifier = std::make_unique<MockCertVerifier>();
   cert_verifier->AddResultForCert(cert.get(), verify_result, OK);
@@ -6704,6 +6645,28 @@ TEST_F(URLRequestTestHTTP, DataRedirect) {
 
   EXPECT_EQ(ERR_UNKNOWN_URL_SCHEME, d.request_status());
   EXPECT_EQ(1, d.received_redirect_count());
+}
+
+// Test that redirects to data: URLs are allowed when
+// treat_all_redirects_as_safe is set. This is used by fetch() with
+// redirect: "manual" to return opaque-redirect responses per the Fetch spec.
+TEST_F(URLRequestTestHTTP, DataRedirectAllowedWhenTreatAllRedirectsAsSafe) {
+  ASSERT_TRUE(http_test_server()->Start());
+
+  TestDelegate d;
+  std::unique_ptr<URLRequest> req(default_context().CreateRequest(
+      http_test_server()->GetURL("/redirect-to-data.html"), DEFAULT_PRIORITY,
+      &d, TRAFFIC_ANNOTATION_FOR_TESTS));
+  req->set_treat_all_redirects_as_safe(true);
+  req->Start();
+  d.RunUntilComplete();
+
+  // With treat_all_redirects_as_safe, the redirect is reported to the caller
+  // instead of being rejected with ERR_UNKNOWN_URL_SCHEME.
+  EXPECT_EQ(1, d.received_redirect_count());
+  // The request will still fail because data: URLs are not supported by
+  // URLRequest, but the redirect itself was allowed.
+  EXPECT_EQ(ERR_UNKNOWN_URL_SCHEME, d.request_status());
 }
 
 TEST_F(URLRequestTestHTTP, RestrictUnsafeRedirect) {
@@ -7539,6 +7502,58 @@ TEST_F(URLRequestTestHTTP, AuthWithNetworkAnonymizationKey) {
   }
 }
 
+TEST_F(URLRequestTestHTTP, EmbeddedAuthCredentialsRedacted) {
+  ASSERT_TRUE(http_test_server()->Start());
+  const std::string_view kUsername = "jiminy";
+  // Default password for "/auth-basic".
+  const std::string_view kPassword = "secret";
+
+  RecordingNetLogObserver redacted_net_log_observer(
+      NetLogCaptureMode::kDefault);
+
+  GURL url_without_credentials = http_test_server()->GetURL("/auth-basic");
+  GURL::Replacements replacements;
+  replacements.SetUsernameStr(kUsername);
+  replacements.SetPasswordStr(kPassword);
+  GURL url = url_without_credentials.ReplaceComponents(replacements);
+
+  TestDelegate d;
+  std::unique_ptr<URLRequest> req(default_context().CreateRequest(
+      url, DEFAULT_PRIORITY, &d, TRAFFIC_ANNOTATION_FOR_TESTS));
+  req->Start();
+  d.RunUntilComplete();
+  EXPECT_THAT(d.request_status(), IsOk());
+  ASSERT_TRUE(req->response_headers());
+  EXPECT_EQ(200, req->response_headers()->response_code());
+
+  // Make sure the NetLogObservers are hooked up properly.
+  EXPECT_GT(redacted_net_log_observer.GetSize(), 0u);
+  EXPECT_GT(net_log_observer_.GetSize(), 0u);
+
+  // Check that only the version of the URL with credentials redacted appears
+  // was passed to the NetLogObserver with the default capture mode.
+  std::string url_with_redacted_credentials =
+      url_without_credentials.spec() + " (credentials redacted)";
+  std::string observed_redacted_json = redacted_net_log_observer.GetJson();
+  EXPECT_THAT(observed_redacted_json, Not(HasSubstr(url.spec())));
+  EXPECT_THAT(observed_redacted_json, HasSubstr(url_with_redacted_credentials));
+  // Also search individually for the username and password. While this doesn't
+  // guarantee there's no code that logs the unredacted HTTP auth credentials,
+  // either embedded in the URLs or provided in some other way, it does provide
+  // some defence against it.
+  EXPECT_THAT(observed_redacted_json, Not(HasSubstr(kUsername)));
+  EXPECT_THAT(observed_redacted_json, Not(HasSubstr(kPassword)));
+
+  // Check that the NetLogObserver set to receive sensitive information
+  // never displays the redacted URL string (though at some layers, the URL
+  // may appear without credentials, it never logs the redacted message),
+  // and the full URL appears in at least some locations.
+  std::string observed_json = net_log_observer_.GetJson();
+  EXPECT_NE(observed_json.find(url.spec()), std::string::npos);
+  EXPECT_EQ(observed_json.find(url_with_redacted_credentials),
+            std::string::npos);
+}
+
 TEST_F(URLRequestTest, ReportCookieActivity) {
   EmbeddedTestServer test_server(EmbeddedTestServer::TYPE_HTTPS);
   RegisterDefaultHandlers(&test_server);
@@ -7593,33 +7608,33 @@ TEST_F(URLRequestTest, ReportCookieActivity) {
     auto entries = net_log_observer.GetEntriesWithType(
         NetLogEventType::COOKIE_INCLUSION_STATUS);
     EXPECT_EQ(5u, entries.size());
-    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.host() +
+    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.GetHost() +
                   R"x(","name":"not_stored_cookie","operation":"store",)x"
                   R"x("partition_key":"(none)","path":"/",)x"
                   R"x("status":"EXCLUDE_USER_PREFERENCES, )x"
                   R"x(DO_NOT_WARN, NO_EXEMPTION"})x",
               SerializeNetLogValueToJson(entries[0].params));
-    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.host() +
+    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.GetHost() +
                   R"x(","name":"stored_cookie","operation":"store",)x"
                   R"x("partition_key":"(none)","path":"/",)x"
                   R"x("status":"INCLUDE, DO_NOT_WARN, NO_EXEMPTION"})x",
               SerializeNetLogValueToJson(entries[1].params));
-    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.host() +
+    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.GetHost() +
                   R"x(","name":"path_cookie","operation":"store",)x"
                   R"x("partition_key":"(none)",)x"
                   R"x("path":"/set-cookie","status":"INCLUDE, DO_NOT_WARN, )x"
                   R"x(NO_EXEMPTION"})x",
               SerializeNetLogValueToJson(entries[2].params));
-    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.host() +
+    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.GetHost() +
                   R"x(","name":"partitioned_cookie","operation":"store",)x"
                   R"x("partition_key":")x" +
-                  set_cookie_test_url.scheme() + "://" +
-                  set_cookie_test_url.host() +
+                  set_cookie_test_url.GetScheme() + "://" +
+                  set_cookie_test_url.GetHost() +
                   ", same-site"
                   R"x(","path":"/","status":"INCLUDE, DO_NOT_WARN, )x"
                   R"x(NO_EXEMPTION"})x",
               SerializeNetLogValueToJson(entries[3].params));
-    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.host() +
+    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.GetHost() +
                   R"x(","name":"expired_cookie","operation":"expire",)x"
                   R"x("partition_key":"(none)",)x"
                   R"x("path":"/","status":"INCLUDE, DO_NOT_WARN, )x"
@@ -7659,23 +7674,23 @@ TEST_F(URLRequestTest, ReportCookieActivity) {
     auto entries = net_log_observer.GetEntriesWithType(
         NetLogEventType::COOKIE_INCLUSION_STATUS);
     EXPECT_EQ(3u, entries.size());
-    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.host() +
+    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.GetHost() +
                   R"x(","name":"path_cookie","operation":"send",)x"
                   R"x("partition_key":"(none)","path":)x"
                   R"x("/set-cookie","status":"EXCLUDE_NOT_ON_PATH, )x"
                   R"x(EXCLUDE_USER_PREFERENCES, DO_NOT_WARN, NO_EXEMPTION"})x",
               SerializeNetLogValueToJson(entries[0].params));
-    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.host() +
+    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.GetHost() +
                   R"x(","name":"stored_cookie","operation":"send",)x"
                   R"x("partition_key":"(none)","path":"/)x"
                   R"x(","status":"EXCLUDE_USER_PREFERENCES, DO_NOT_WARN, )x"
                   R"x(NO_EXEMPTION"})x",
               SerializeNetLogValueToJson(entries[1].params));
-    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.host() +
+    EXPECT_EQ("{\"domain\":\"" + set_cookie_test_url.GetHost() +
                   R"x(","name":"partitioned_cookie","operation":"send",)x"
                   R"x("partition_key":")x" +
-                  set_cookie_test_url.scheme() + "://" +
-                  set_cookie_test_url.host() +
+                  set_cookie_test_url.GetScheme() + "://" +
+                  set_cookie_test_url.GetHost() +
                   ", same-site"
                   R"x(","path":"/)x"
                   R"x(","status":"EXCLUDE_USER_PREFERENCES, DO_NOT_WARN, )x"
@@ -7710,8 +7725,8 @@ TEST_F(URLRequestTest, ReportCookieActivity) {
               R"x(DO_NOT_WARN, NO_EXEMPTION"})x",
               SerializeNetLogValueToJson(entries[1].params));
     EXPECT_EQ(R"x({"operation":"send","partition_key":")x" +
-                  set_cookie_test_url.scheme() + "://" +
-                  set_cookie_test_url.host() +
+                  set_cookie_test_url.GetScheme() + "://" +
+                  set_cookie_test_url.GetHost() +
                   ", same-site"
                   R"x(","status":"EXCLUDE_USER_PREFERENCES, )x"
                   R"x(DO_NOT_WARN, NO_EXEMPTION"})x",
@@ -7747,23 +7762,24 @@ TEST_F(URLRequestTest, ReportCookieActivity) {
         NetLogEventType::COOKIE_INCLUSION_STATUS);
     EXPECT_EQ(3u, entries.size());
     EXPECT_EQ(
-        "{\"domain\":\"" + set_cookie_test_url.host() +
+        "{\"domain\":\"" + set_cookie_test_url.GetHost() +
             R"x(","name":"path_cookie","operation":"send",)x"
             R"x("partition_key":"(none)","path":"/)x"
             R"x(set-cookie","status":"EXCLUDE_NOT_ON_PATH, DO_NOT_WARN, )x"
             R"x(NO_EXEMPTION"})x",
         SerializeNetLogValueToJson(entries[0].params));
     EXPECT_EQ(
-        "{\"domain\":\"" + set_cookie_test_url.host() +
+        "{\"domain\":\"" + set_cookie_test_url.GetHost() +
             R"x(","name":"stored_cookie","operation":"send",)x"
             R"x("partition_key":"(none)",)x"
             R"x("path":"/","status":"INCLUDE, DO_NOT_WARN, NO_EXEMPTION"})x",
         SerializeNetLogValueToJson(entries[1].params));
     EXPECT_EQ(
-        "{\"domain\":\"" + set_cookie_test_url.host() +
+        "{\"domain\":\"" + set_cookie_test_url.GetHost() +
             R"x(","name":"partitioned_cookie","operation":"send",)x"
             R"x("partition_key":")x" +
-            set_cookie_test_url.scheme() + "://" + set_cookie_test_url.host() +
+            set_cookie_test_url.GetScheme() + "://" +
+            set_cookie_test_url.GetHost() +
             ", same-site"
             R"x(","path":"/","status":"INCLUDE, DO_NOT_WARN, NO_EXEMPTION"})x",
         SerializeNetLogValueToJson(entries[2].params));
@@ -8755,15 +8771,7 @@ TEST_F(URLRequestTestHTTP, DefaultUserAgent) {
             d.data_received());
 }
 
-// Check that if request overrides the User-Agent header,
-// the default is not appended.
-// TODO(crbug.com/41225288) This test is flaky on iOS.
-#if BUILDFLAG(IS_IOS)
-#define MAYBE_OverrideUserAgent FLAKY_OverrideUserAgent
-#else
-#define MAYBE_OverrideUserAgent OverrideUserAgent
-#endif
-TEST_F(URLRequestTestHTTP, MAYBE_OverrideUserAgent) {
+TEST_F(URLRequestTestHTTP, OverrideUserAgent) {
   ASSERT_TRUE(http_test_server()->Start());
 
   TestDelegate d;
@@ -8846,18 +8854,18 @@ TEST_F(URLRequestTestHTTP, SetSubsequentJobPriority) {
 }
 
 // Check that creating a network request while entering/exiting suspend mode
-// fails as it should.  This is the only case where an HttpTransactionFactory
-// does not return an HttpTransaction.
+// fails as it should.  This is the only case where an HttpTransaction fails
+// with ERR_NETWORK_IO_SUSPENDED error.
 TEST_F(URLRequestTestHTTP, NetworkSuspendTest) {
   auto context_builder = CreateTestURLRequestContextBuilder();
-  context_builder->SetCreateHttpTransactionFactoryCallback(
-      base::BindOnce([](HttpNetworkSession* session) {
-        // Create a new HttpNetworkLayer that thinks it's suspended.
-        auto network_layer = std::make_unique<HttpNetworkLayer>(session);
-        network_layer->OnSuspend();
+  context_builder->SetWrapHttpNetworkLayerCallback(
+      base::BindOnce([](std::unique_ptr<HttpNetworkLayer> network_layer) {
+        // Make the HttpNetworkLayer think it's suspended.
+        network_layer->GetSession()->OnSuspend();
         std::unique_ptr<HttpTransactionFactory> factory =
             std::make_unique<HttpCache>(std::move(network_layer),
-                                        HttpCache::DefaultBackend::InMemory(0));
+                                        HttpCache::DefaultBackend::InMemory(0),
+                                        /*file_operations=*/nullptr);
         return factory;
       }));
   auto context = context_builder->Build();
@@ -8871,77 +8879,6 @@ TEST_F(URLRequestTestHTTP, NetworkSuspendTest) {
 
   EXPECT_TRUE(d.request_failed());
   EXPECT_EQ(ERR_NETWORK_IO_SUSPENDED, d.request_status());
-}
-
-namespace {
-
-// HttpTransactionFactory that synchronously fails to create transactions.
-class FailingHttpTransactionFactory : public HttpTransactionFactory {
- public:
-  explicit FailingHttpTransactionFactory(HttpNetworkSession* network_session)
-      : network_session_(network_session) {}
-
-  FailingHttpTransactionFactory(const FailingHttpTransactionFactory&) = delete;
-  FailingHttpTransactionFactory& operator=(
-      const FailingHttpTransactionFactory&) = delete;
-
-  ~FailingHttpTransactionFactory() override = default;
-
-  // HttpTransactionFactory methods:
-  int CreateTransaction(RequestPriority priority,
-                        std::unique_ptr<HttpTransaction>* trans) override {
-    return ERR_FAILED;
-  }
-
-  HttpCache* GetCache() override { return nullptr; }
-
-  HttpNetworkSession* GetSession() override { return network_session_; }
-
- private:
-  raw_ptr<HttpNetworkSession> network_session_;
-};
-
-}  // namespace
-
-// Check that when a request that fails to create an HttpTransaction can be
-// cancelled while the failure notification is pending, and doesn't send two
-// failure notifications.
-//
-// This currently only happens when in suspend mode and there's no cache, but
-// just use a special HttpTransactionFactory, to avoid depending on those
-// behaviors.
-TEST_F(URLRequestTestHTTP, NetworkCancelAfterCreateTransactionFailsTest) {
-  auto context_builder = CreateTestURLRequestContextBuilder();
-  context_builder->SetCreateHttpTransactionFactoryCallback(
-      base::BindOnce([](HttpNetworkSession* session) {
-        std::unique_ptr<HttpTransactionFactory> factory =
-            std::make_unique<FailingHttpTransactionFactory>(session);
-        return factory;
-      }));
-  auto& network_delegate = *context_builder->set_network_delegate(
-      std::make_unique<TestNetworkDelegate>());
-  auto context = context_builder->Build();
-
-  TestDelegate d;
-  std::unique_ptr<URLRequest> req(
-      context->CreateRequest(GURL("http://127.0.0.1/"), DEFAULT_PRIORITY, &d,
-                             TRAFFIC_ANNOTATION_FOR_TESTS));
-  // Don't send cookies (Collecting cookies is asynchronous, and need request to
-  // try to create an HttpNetworkTransaction synchronously on start).
-  req->set_allow_credentials(false);
-  req->Start();
-  req->Cancel();
-  d.RunUntilComplete();
-  // Run pending error task, if there is one.
-  base::RunLoop().RunUntilIdle();
-
-  EXPECT_TRUE(d.request_failed());
-  EXPECT_EQ(1, d.response_started_count());
-  EXPECT_EQ(ERR_ABORTED, d.request_status());
-
-  // NetworkDelegate should see the cancellation, but not the error.
-  EXPECT_EQ(1, network_delegate.canceled_requests());
-  EXPECT_EQ(0, network_delegate.error_count());
 }
 
 TEST_F(URLRequestTestHTTP, NetworkAccessedSetOnNetworkRequest) {
@@ -9695,7 +9632,7 @@ TEST_F(HTTPSRequestTest, HSTSPreservesPosts) {
   req->Start();
   d.RunUntilComplete();
 
-  EXPECT_EQ("https", req->url().scheme());
+  EXPECT_EQ("https", req->url().GetScheme());
   EXPECT_EQ("POST", req->method());
   EXPECT_EQ(kData, d.data_received());
 
@@ -10240,7 +10177,9 @@ TEST_F(HTTPSRequestTest, NoSessionResumptionBetweenPrivacyModes) {
     TestDelegate d;
     std::unique_ptr<URLRequest> r(default_context().CreateRequest(
         url, DEFAULT_PRIORITY, &d, TRAFFIC_ANNOTATION_FOR_TESTS));
-    r->set_allow_credentials(allow_credentials);
+    if (!allow_credentials) {
+      r->set_disallow_credentials();
+    }
 
     // Start the request and check the SSL handshake type.
     r->Start();
@@ -10432,6 +10371,8 @@ TEST_F(HTTPSSessionTest, DontResumeSessionsForInvalidCertificates) {
   }
 }
 
+#endif  // !BUILDFLAG(IS_IOS)
+
 // Interceptor to check that secure DNS has been disabled. Secure DNS should be
 // disabled for any network fetch triggered during certificate verification as
 // it could cause a deadlock.
@@ -10550,6 +10491,8 @@ class HTTPSCertNetFetchingTest : public HTTPSRequestTest {
   raw_ptr<CertVerifierWithUpdatableProc> updatable_cert_verifier_;
 };
 
+#if !BUILDFLAG(IS_IOS)
+
 // The test EV policy OID used for generated certs.
 static const char kEVTestCertPolicy[] = "1.3.6.1.4.1.11129.2.4.1";
 
@@ -10584,8 +10527,7 @@ class HTTPSOCSPTest : public HTTPSCertNetFetchingTest {
 };
 
 static bool UsingBuiltinCertVerifier() {
-#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
-    BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
   return true;
 #else
   return false;
@@ -11161,6 +11103,17 @@ class HTTPSOCSPVerifyTest
       public testing::WithParamInterface<OCSPVerifyTestData> {};
 
 TEST_P(HTTPSOCSPVerifyTest, VerifyResult) {
+#if BUILDFLAG(CRONET_BUILD)
+  // Previously, OCSP stapling would never be passed to the platform verifier
+  // which meant that the only layer performing the verification was BoringSSL.
+  // However, this has changed with Android 16 where we started passing the OCSP
+  // stapling data to Conscrypt. This meant certificates with bad OCSP stapling
+  // that were previously passing the Conscrypt check are now failing the check.
+  // See crbug.com/408137065 for more information.
+  if (base::android::android_info::sdk_int() >= 36) {
+    GTEST_SKIP();
+  }
+#endif
   OCSPVerifyTestData test = GetParam();
 
   scoped_refptr<X509Certificate> root_cert =
@@ -11197,6 +11150,8 @@ INSTANTIATE_TEST_SUITE_P(OCSPVerify,
                          HTTPSOCSPVerifyTest,
                          testing::ValuesIn(kOCSPVerifyData));
 
+#endif  // !BUILDFLAG(IS_IOS)
+
 class HTTPSAIATest : public HTTPSCertNetFetchingTest {};
 
 TEST_F(HTTPSAIATest, AIAFetching) {
@@ -11228,6 +11183,8 @@ TEST_F(HTTPSAIATest, AIAFetching) {
   ASSERT_TRUE(r->ssl_info().unverified_cert);
   EXPECT_EQ(0u, r->ssl_info().unverified_cert->intermediate_buffers().size());
 }
+
+#if !BUILDFLAG(IS_IOS)
 
 class HTTPSHardFailTest : public HTTPSOCSPTest {
  protected:
@@ -11554,8 +11511,7 @@ TEST_F(HTTPSCRLSetTest, CRLSetRevoked) {
   ASSERT_TRUE(test_server.Start());
 
   CertVerifier::Config cert_verifier_config = GetCertVerifierConfig();
-  SHA256HashValue root_cert_spki_hash;
-  ASSERT_TRUE(GetTestRootCertSPKIHash(&root_cert_spki_hash));
+  auto root_cert_spki_hash = GetTestRootCertSPKIHash();
   auto crl_set =
       CRLSet::ForTesting(false, &root_cert_spki_hash,
                          test_server.GetCertificate()->serial_number(), "", {});
@@ -11598,7 +11554,10 @@ TEST_F(HTTPSCRLSetTest, CRLSetRevokedBySubject) {
   std::string common_name = test_server.GetCertificate()->subject().common_name;
 
   {
-    auto crl_set = CRLSet::ForTesting(false, nullptr, "", common_name, {});
+    auto crl_set = CRLSet::ForTesting(
+        /*is_expired=*/false, /*issuer_spki=*/nullptr, /*serial_number=*/{},
+        common_name,
+        /*acceptable_spki_hashes_for_cn=*/{});
     ASSERT_TRUE(crl_set);
     UpdateCertVerifier(crl_set);
 
@@ -11620,14 +11579,14 @@ TEST_F(HTTPSCRLSetTest, CRLSetRevokedBySubject) {
     EXPECT_FALSE(cert_status & CERT_STATUS_REV_CHECKING_ENABLED);
   }
 
-  HashValue spki_hash_value;
+  SHA256HashValue spki_hash_value;
   ASSERT_TRUE(x509_util::CalculateSha256SpkiHash(
       test_server.GetCertificate()->cert_buffer(), &spki_hash_value));
-  std::string spki_hash(spki_hash_value.data(),
-                        spki_hash_value.data() + spki_hash_value.size());
+  std::string spki_hash(base::as_string_view(spki_hash_value));
   {
-    auto crl_set =
-        CRLSet::ForTesting(false, nullptr, "", common_name, {spki_hash});
+    auto crl_set = CRLSet::ForTesting(
+        /*is_expired=*/false, /*issuer_spki=*/nullptr, /*serial_number=*/{},
+        common_name, {spki_hash});
     ASSERT_TRUE(crl_set);
     UpdateCertVerifier(crl_set);
 
@@ -11750,9 +11709,8 @@ TEST_F(HTTPSLocalCRLSetTest, InterceptionBlockedAllowOverrideOnHSTS) {
   scoped_refptr<X509Certificate> cert = https_server.GetCertificate();
   ASSERT_TRUE(cert);
 
-  HashValue filler_hash;
-  ASSERT_TRUE(filler_hash.FromString(
-      "sha256/3333333333333333333333333333333333333333333="));
+  SHA256HashValue filler_hash;
+  filler_hash.fill(3);
 
   CertVerifyResult fake_result;
   fake_result.verified_cert = cert;
@@ -11775,9 +11733,7 @@ TEST_F(HTTPSLocalCRLSetTest, InterceptionBlockedAllowOverrideOnHSTS) {
 
   // Configure for kHSTSSubdomainWithKnownInterception
   CertVerifyResult sts_sub_result = fake_result;
-  SHA256HashValue root_hash;
-  ASSERT_TRUE(GetTestRootCertSPKIHash(&root_hash));
-  sts_sub_result.public_key_hashes.push_back(HashValue(root_hash));
+  sts_sub_result.public_key_hashes.push_back(GetTestRootCertSPKIHash());
   sts_sub_result.cert_status |=
       CERT_STATUS_REVOKED | CERT_STATUS_KNOWN_INTERCEPTION_BLOCKED;
   cert_verifier->AddResultForCertAndHost(
@@ -11896,15 +11852,9 @@ TEST_F(URLRequestTest, URLRequestRedirectJobCancelRequest) {
   EXPECT_EQ(0, d.received_redirect_count());
 }
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_HeadersCallbacks DISABLED_HeadersCallbacks
-#else
-#define MAYBE_HeadersCallbacks HeadersCallbacks
-#endif
-TEST_F(URLRequestTestHTTP, MAYBE_HeadersCallbacks) {
+TEST_F(URLRequestTestHTTP, HeadersCallbacks) {
   ASSERT_TRUE(http_test_server()->Start());
   GURL url(http_test_server()->GetURL("/cachetime"));
-  TestDelegate delegate;
   HttpRequestHeaders extra_headers;
   extra_headers.SetHeader("X-Foo", "bar");
 
@@ -11912,15 +11862,25 @@ TEST_F(URLRequestTestHTTP, MAYBE_HeadersCallbacks) {
     HttpRawRequestHeaders raw_req_headers;
     scoped_refptr<const HttpResponseHeaders> raw_resp_headers;
 
+    TestDelegate delegate;
     std::unique_ptr<URLRequest> r(default_context().CreateRequest(
         url, DEFAULT_PRIORITY, &delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
     r->SetExtraRequestHeaders(extra_headers);
-    r->SetRequestHeadersCallback(base::BindRepeating(
-        &HttpRawRequestHeaders::Assign, base::Unretained(&raw_req_headers)));
-    r->SetResponseHeadersCallback(base::BindRepeating(
-        [](scoped_refptr<const HttpResponseHeaders>* left,
-           scoped_refptr<const HttpResponseHeaders> right) { *left = right; },
-        base::Unretained(&raw_resp_headers)));
+    r->SetRequestHeadersCallback(base::BindLambdaForTesting(
+        [&delegate, &raw_req_headers](HttpRawRequestHeaders request_headers) {
+          // This should happen before the delegate is informed the response has
+          // started.
+          EXPECT_EQ(delegate.response_started_count(), 0);
+          raw_req_headers = std::move(request_headers);
+        }));
+    r->SetResponseHeadersCallback(base::BindLambdaForTesting(
+        [&delegate, &raw_resp_headers](
+            scoped_refptr<const HttpResponseHeaders> response_headers) {
+          // This should happen before the delegate is informed the response has
+          // started.
+          EXPECT_EQ(delegate.response_started_count(), 0);
+          raw_resp_headers = response_headers;
+        }));
     r->set_isolation_info(isolation_info1_);
     r->Start();
     delegate.RunUntilComplete();
@@ -11936,6 +11896,7 @@ TEST_F(URLRequestTestHTTP, MAYBE_HeadersCallbacks) {
     EXPECT_EQ(raw_resp_headers.get(), r->response_headers());
   }
   {
+    TestDelegate delegate;
     std::unique_ptr<URLRequest> r(default_context().CreateRequest(
         url, DEFAULT_PRIORITY, &delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
     r->SetExtraRequestHeaders(extra_headers);
@@ -12133,7 +12094,7 @@ TEST_F(URLRequestTest, UpgradeIfInsecureFlagSetExplicitPort80) {
   d.RunUntilRedirect();
   GURL::Replacements replacements;
   // The URL host should have not been changed.
-  EXPECT_EQ(d.redirect_info().new_url.host(), kRedirectUrl.host());
+  EXPECT_EQ(d.redirect_info().new_url.GetHost(), kRedirectUrl.GetHost());
   // The scheme should now be https, and the effective port should now be 443.
   EXPECT_TRUE(d.redirect_info().new_url.SchemeIs("https"));
   EXPECT_EQ(d.redirect_info().new_url.EffectiveIntPort(), 443);
@@ -12311,11 +12272,12 @@ std::unique_ptr<test_server::HttpResponse> HandleZeroRTTRequest(
     const test_server::HttpRequest& request) {
   DCHECK(request.ssl_info);
 
-  if (request.GetURL().path() != "/zerortt")
+  if (request.GetURL().GetPath() != "/zerortt") {
     return nullptr;
+  }
   return std::make_unique<ZeroRTTResponse>(
       request.ssl_info->early_data_received, false,
-      request.GetURL().query() == "ws=1");
+      request.GetURL().GetQuery() == "ws=1");
 }
 
 }  // namespace
@@ -12621,8 +12583,9 @@ std::unique_ptr<test_server::HttpResponse> HandleTooEarly(
     const test_server::HttpRequest& request) {
   DCHECK(request.ssl_info);
 
-  if (request.GetURL().path() != "/tooearly")
+  if (request.GetURL().GetPath() != "/tooearly") {
     return nullptr;
+  }
   if (request.ssl_info->early_data_received)
     *sent_425 = true;
   return std::make_unique<ZeroRTTResponse>(
@@ -13047,7 +13010,7 @@ TEST_F(URLRequestTest, SetIsolationInfoFromNak) {
   r->set_isolation_info_from_network_anonymization_key(
       populated_cross_site_nak);
   r->SetLoadFlags(LOAD_DISABLE_CACHE);
-  r->set_allow_credentials(false);
+  r->set_disallow_credentials();
   EXPECT_TRUE(r->is_created_from_network_anonymization_key());
   EXPECT_EQ(r->isolation_info().network_anonymization_key(),
             populated_cross_site_nak);
@@ -13076,10 +13039,6 @@ TEST_F(URLRequestTest, SetIsolationInfoFromNak) {
 }
 
 TEST_F(URLRequestTest, CookiePartitionKey) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      features::kAncestorChainBitEnabledInPartitionedCookies);
-
   const url::Origin kOrigin = url::Origin::Create(GURL("http://foo.test/"));
   const url::Origin kCrossSiteOrigin =
       url::Origin::Create(GURL("http://b.test/"));
@@ -13262,7 +13221,7 @@ TEST_F(PartitionConnectionsByNetworkAnonymizationKey,
     r1->set_isolation_info_from_network_anonymization_key(
         network_anonymization_key1);
     r1->SetLoadFlags(LOAD_DISABLE_CACHE);
-    r1->set_allow_credentials(false);
+    r1->set_disallow_credentials();
 
     // Verify NetworkAnonymizationKey is set correctly
     EXPECT_TRUE(r1->is_created_from_network_anonymization_key());
@@ -13288,7 +13247,7 @@ TEST_F(PartitionConnectionsByNetworkAnonymizationKey,
     r2->set_isolation_info_from_network_anonymization_key(
         network_anonymization_key2);
     r2->SetLoadFlags(LOAD_DISABLE_CACHE);
-    r2->set_allow_credentials(false);
+    r2->set_disallow_credentials();
 
     // Verify NetworkAnonymizationKey is set correctly.
     EXPECT_TRUE(r2->is_created_from_network_anonymization_key());
@@ -13324,7 +13283,7 @@ TEST_F(PartitionConnectionsByNetworkAnonymizationKey,
     r1->set_isolation_info_from_network_anonymization_key(
         network_anonymization_key1);
     r1->SetLoadFlags(LOAD_DISABLE_CACHE);
-    r1->set_allow_credentials(false);
+    r1->set_disallow_credentials();
 
     // Verify NetworkAnonymizationKey is set correctly
     EXPECT_TRUE(r1->is_created_from_network_anonymization_key());
@@ -13349,7 +13308,7 @@ TEST_F(PartitionConnectionsByNetworkAnonymizationKey,
     r2->set_isolation_info_from_network_anonymization_key(
         network_anonymization_key2);
     r2->SetLoadFlags(LOAD_DISABLE_CACHE);
-    r2->set_allow_credentials(false);
+    r2->set_disallow_credentials();
 
     // Verify NetworkAnonymizationKey is set correctly.
     EXPECT_TRUE(r2->is_created_from_network_anonymization_key());
@@ -13386,7 +13345,7 @@ TEST_F(
     r1->set_isolation_info_from_network_anonymization_key(
         network_anonymization_key1);
     r1->SetLoadFlags(LOAD_DISABLE_CACHE);
-    r1->set_allow_credentials(false);
+    r1->set_disallow_credentials();
 
     // Verify NetworkAnonymizationKey is set correctly
     EXPECT_TRUE(r1->is_created_from_network_anonymization_key());
@@ -13413,7 +13372,7 @@ TEST_F(
     r2->set_isolation_info_from_network_anonymization_key(
         network_anonymization_key2);
     r2->SetLoadFlags(LOAD_DISABLE_CACHE);
-    r2->set_allow_credentials(false);
+    r2->set_disallow_credentials();
 
     // Verify NetworkAnonymizationKey is set correctly.
     EXPECT_TRUE(r2->is_created_from_network_anonymization_key());
@@ -13451,7 +13410,7 @@ TEST_F(PartitionConnectionsByNetworkAnonymizationKey,
     r1->set_isolation_info_from_network_anonymization_key(
         network_anonymization_key1);
     r1->SetLoadFlags(LOAD_DISABLE_CACHE);
-    r1->set_allow_credentials(false);
+    r1->set_disallow_credentials();
 
     // Verify NetworkAnonymizationKey is set correctly
     EXPECT_TRUE(r1->is_created_from_network_anonymization_key());
@@ -13478,7 +13437,7 @@ TEST_F(PartitionConnectionsByNetworkAnonymizationKey,
     r2->set_isolation_info_from_network_anonymization_key(
         network_anonymization_key2);
     r2->SetLoadFlags(LOAD_DISABLE_CACHE);
-    r2->set_allow_credentials(false);
+    r2->set_disallow_credentials();
 
     // Verify NetworkAnonymizationKey is set correctly.
     EXPECT_TRUE(r2->is_created_from_network_anonymization_key());
@@ -13549,7 +13508,7 @@ TEST_F(URLRequestTest, RedirectClearsPerHopLoadFlags) {
   req->FollowDeferredRedirect(/*removed_headers=*/{}, /*modified_headers=*/{});
   d.RunUntilComplete();
 
-  EXPECT_EQ(req->url().path(), "/echo");
+  EXPECT_EQ(req->url().GetPath(), "/echo");
 }
 
 TEST_F(URLRequestTest, DelegateCanSetPerHopLoadFlagsDuringRedirect) {
@@ -13581,7 +13540,7 @@ TEST_F(URLRequestTest, DelegateCanSetPerHopLoadFlagsDuringRedirect) {
   req->FollowDeferredRedirect(/*removed_headers=*/{}, /*modified_headers=*/{});
   d.RunUntilComplete();
 
-  EXPECT_EQ(req->url().path(), "/echo");
+  EXPECT_EQ(req->url().GetPath(), "/echo");
 }
 
 class StorageAccessHeaderURLRequestTest : public URLRequestTestHTTP {
@@ -13629,7 +13588,8 @@ class StorageAccessHeaderURLRequestTest : public URLRequestTestHTTP {
  private:
   std::unique_ptr<test_server::HttpResponse> HandleRetryRequest(
       const test_server::HttpRequest& request) {
-    if (!base::StartsWith(request.GetURL().path(), kStorageAccessRetryPath)) {
+    if (!base::StartsWith(request.GetURL().GetPath(),
+                          kStorageAccessRetryPath)) {
       return nullptr;
     }
     auto http_response = std::make_unique<test_server::BasicHttpResponse>();
@@ -13670,7 +13630,7 @@ class StorageAccessHeaderURLRequestTest : public URLRequestTestHTTP {
   static std::unique_ptr<test_server::HttpResponse> HandleAuthChallenge(
       const test_server::HttpRequest& request,
       std::unique_ptr<test_server::BasicHttpResponse> http_response) {
-    EXPECT_FALSE(base::Contains(request.headers, "Authorization"));
+    EXPECT_FALSE(request.headers.contains("Authorization"));
 
     http_response->set_code(HTTP_UNAUTHORIZED);
     http_response->AddCustomHeader("WWW-Authenticate", "Basic realm=\"REALM\"");
@@ -13684,9 +13644,9 @@ class StorageAccessHeaderURLRequestTest : public URLRequestTestHTTP {
     // //net/test/embedded_test_server/default_handlers.cc
     // (HandleBasicAuth).
 
-    EXPECT_TRUE(base::Contains(request.headers, "Authorization"));
+    EXPECT_TRUE(request.headers.contains("Authorization"));
     std::string auth = request.headers.at("Authorization");
-    EXPECT_TRUE(base::Contains(auth, "Basic"));
+    EXPECT_TRUE(auth.contains("Basic"));
     std::string b64str = auth.substr(std::string("Basic ").size());
     std::string userpass;
     base::Base64Decode(b64str, &userpass);
@@ -13733,7 +13693,6 @@ TEST_P(StorageAccessHeaderRetryURLRequestTest, Retry) {
   auto context_builder = CreateTestURLRequestContextBuilder();
   auto& network_delegate = *context_builder->set_network_delegate(
       std::make_unique<PatternedExpectBypassCacheNetworkDelegate>(pattern));
-  network_delegate.set_is_storage_access_header_enabled(true);
   if (test.expect_retry) {
     // The network delegate is only consulted for the Storage Access status
     // during a retry; it should claim that storage access is active at that
@@ -13753,7 +13712,8 @@ TEST_P(StorageAccessHeaderRetryURLRequestTest, Retry) {
                                      test.origin_header->Serialize(),
                                      /*overwrite=*/true);
   }
-  req->set_storage_access_status(cookie_util::StorageAccessStatus::kInactive);
+  req->set_storage_access_status(
+      StorageAccessStatusCache(cookie_util::StorageAccessStatus::kInactive));
 
   req->Start();
   d.RunUntilComplete();
@@ -13875,7 +13835,6 @@ TEST_F(StorageAccessHeaderURLRequestTest, RedirectPrioritizesRetryHeader) {
   auto& network_delegate = *context_builder->set_network_delegate(
       std::make_unique<PatternedExpectBypassCacheNetworkDelegate>(
           std::vector({false, true, false})));
-  network_delegate.set_is_storage_access_header_enabled(true);
   network_delegate.set_storage_access_status(
       cookie_util::StorageAccessStatus::kActive);
   auto context = context_builder->Build();
@@ -13884,13 +13843,15 @@ TEST_F(StorageAccessHeaderURLRequestTest, RedirectPrioritizesRetryHeader) {
   std::unique_ptr<URLRequest> req(context->CreateRequest(
       http_test_server()->GetURL(kStorageAccessRetryPath), DEFAULT_PRIORITY, &d,
       TRAFFIC_ANNOTATION_FOR_TESTS));
-  req->set_storage_access_status(cookie_util::StorageAccessStatus::kInactive);
+  req->set_storage_access_status(
+      StorageAccessStatusCache(cookie_util::StorageAccessStatus::kInactive));
 
   req->Start();
   d.RunUntilRedirect();
 
-  EXPECT_EQ(req->url().path(), kStorageAccessRetryPath);
-  req->set_storage_access_status(cookie_util::StorageAccessStatus::kActive);
+  EXPECT_EQ(req->url().GetPath(), kStorageAccessRetryPath);
+  req->set_storage_access_status(
+      StorageAccessStatusCache(cookie_util::StorageAccessStatus::kActive));
   req->FollowDeferredRedirect(/*removed_headers=*/{}, /*modified_headers=*/{});
 
   d.RunUntilComplete();
@@ -13913,7 +13874,7 @@ TEST_F(StorageAccessHeaderURLRequestTest, RedirectPrioritizesRetryHeader) {
               {CookieSettingOverride::kStorageAccessGrantEligibleViaHeader}),
           CookieSettingOverrides(
               {CookieSettingOverride::kStorageAccessGrantEligibleViaHeader})));
-  EXPECT_EQ(req->url().path(), "/echo");
+  EXPECT_EQ(req->url().GetPath(), "/echo");
 }
 
 TEST_F(StorageAccessHeaderURLRequestTest, AuthChallengeIgnoresRetryHeader) {
@@ -13925,7 +13886,6 @@ TEST_F(StorageAccessHeaderURLRequestTest, AuthChallengeIgnoresRetryHeader) {
   auto& network_delegate = *context_builder->set_network_delegate(
       std::make_unique<PatternedExpectBypassCacheNetworkDelegate>(
           std::vector({false, true})));
-  network_delegate.set_is_storage_access_header_enabled(true);
   network_delegate.set_storage_access_status(
       cookie_util::StorageAccessStatus::kActive);
   auto context = context_builder->Build();
@@ -13935,7 +13895,8 @@ TEST_F(StorageAccessHeaderURLRequestTest, AuthChallengeIgnoresRetryHeader) {
   std::unique_ptr<URLRequest> req(context->CreateRequest(
       http_test_server()->GetURL(kStorageAccessRetryPath), DEFAULT_PRIORITY, &d,
       TRAFFIC_ANNOTATION_FOR_TESTS));
-  req->set_storage_access_status(cookie_util::StorageAccessStatus::kInactive);
+  req->set_storage_access_status(
+      StorageAccessStatusCache(cookie_util::StorageAccessStatus::kInactive));
 
   req->Start();
   d.RunUntilComplete();
@@ -13969,7 +13930,6 @@ TEST_F(StorageAccessHeaderURLRequestTest,
   auto& network_delegate = *context_builder->set_network_delegate(
       std::make_unique<PatternedExpectBypassCacheNetworkDelegate>(
           std::vector({false, true})));
-  network_delegate.set_is_storage_access_header_enabled(true);
   network_delegate.set_storage_access_status(
       cookie_util::StorageAccessStatus::kActive);
   auto context = context_builder->Build();
@@ -13979,7 +13939,8 @@ TEST_F(StorageAccessHeaderURLRequestTest,
   std::unique_ptr<URLRequest> req(context->CreateRequest(
       http_test_server()->GetURL(kStorageAccessRetryPath), DEFAULT_PRIORITY, &d,
       TRAFFIC_ANNOTATION_FOR_TESTS));
-  req->set_storage_access_status(cookie_util::StorageAccessStatus::kInactive);
+  req->set_storage_access_status(
+      StorageAccessStatusCache(cookie_util::StorageAccessStatus::kInactive));
 
   req->Start();
   d.RunUntilComplete();
@@ -14007,7 +13968,6 @@ TEST_F(StorageAccessHeaderURLRequestTest, SurvivesPostAuthRetries) {
   auto& network_delegate = *context_builder->set_network_delegate(
       std::make_unique<PatternedExpectBypassCacheNetworkDelegate>(
           std::vector({false, true})));
-  network_delegate.set_is_storage_access_header_enabled(true);
   network_delegate.set_storage_access_status(
       cookie_util::StorageAccessStatus::kActive);
   auto context = context_builder->Build();
@@ -14017,7 +13977,8 @@ TEST_F(StorageAccessHeaderURLRequestTest, SurvivesPostAuthRetries) {
   std::unique_ptr<URLRequest> req(context->CreateRequest(
       http_test_server()->GetURL(kStorageAccessRetryPath), DEFAULT_PRIORITY, &d,
       TRAFFIC_ANNOTATION_FOR_TESTS));
-  req->set_storage_access_status(cookie_util::StorageAccessStatus::kInactive);
+  req->set_storage_access_status(
+      StorageAccessStatusCache(cookie_util::StorageAccessStatus::kInactive));
 
   req->Start();
   d.RunUntilComplete();
@@ -14040,37 +14001,6 @@ TEST_F(StorageAccessHeaderURLRequestTest, SurvivesPostAuthRetries) {
           CookieSettingOverrides(
               {CookieSettingOverride::kStorageAccessGrantEligibleViaHeader})));
   EXPECT_TRUE(d.auth_required_called());
-}
-
-TEST_F(StorageAccessHeaderURLRequestTest, NoRetryWhenDisabled) {
-  set_response_sequence({ResponseKind::kOk});
-
-  auto context_builder = CreateTestURLRequestContextBuilder();
-  auto& network_delegate = *context_builder->set_network_delegate(
-      std::make_unique<PatternedExpectBypassCacheNetworkDelegate>(
-          std::vector({false})));
-  network_delegate.set_is_storage_access_header_enabled(false);
-  auto context = context_builder->Build();
-  TestDelegate d;
-  base::HistogramTester histogram_tester;
-
-  std::unique_ptr<URLRequest> req(context->CreateRequest(
-      http_test_server()->GetURL(kStorageAccessRetryPath), DEFAULT_PRIORITY, &d,
-      TRAFFIC_ANNOTATION_FOR_TESTS));
-
-  req->Start();
-  d.RunUntilComplete();
-
-  // This expects 2 records for 1 request, since it should not have been
-  // retried.
-  EXPECT_THAT(network_delegate.cookie_setting_overrides_records(),
-              ElementsAre(CookieSettingOverrides(), CookieSettingOverrides()));
-  histogram_tester.ExpectUniqueSample(
-      "API.StorageAccessHeader.ActivateStorageAccessRetryOutcome",
-      /*sample=*/
-      net::cookie_util::ActivateStorageAccessRetryOutcome::
-          kFailureHeaderDisabled,
-      /*expected_bucket_count=*/1);
 }
 
 }  // namespace net

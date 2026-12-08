@@ -54,7 +54,9 @@ if there is evidence of active exploitation.
 
 Example bugs:
 
-* Memory corruption in the browser process ([319125](https://crbug.com/319125#c10)).
+* Memory corruption in the browser process
+  ([319125](https://crbug.com/319125#c10)) which is directly or indirectly
+  reachable from web content.
 * Memory corruption in an unsandboxed GPU process when it is reachable directly from web
   content without compromising the renderer.
   ([1420130](https://crbug.com/1420130), [1427865](https://crbug.com/1427865)).
@@ -129,6 +131,9 @@ information that an attacker can exfiltrate. Bugs that would normally be rated
 at a higher severity level with unusual mitigating factors may be rated as
 medium severity.
 
+Certain vulnerabilities in [sandboxed GPU shader compilers](#TOC-Sandboxed-shader-compilers)
+should be marked as medium severity.
+
 They are normally assigned Priority **P1** and assigned to the current stable
 milestone (or earliest milestone affected). If the fix seems too complicated to
 merge to the current stable milestone, they may be assigned to the next stable
@@ -148,20 +153,24 @@ passed to a compromised renderer via IPC ([469151](https://crbug.com/469151)).
   user interaction ([1255332](https://crbug.com/1255332)).
 * An HSTS bypass ([461481](https://crbug.com/461481)).
 * A bypass of the same origin policy for pages that meet several preconditions
-([419383](https://crbug.com/419383)).
+  ([419383](https://crbug.com/419383)).
 * A bug that allows web content to tamper with trusted browser UI
-([550047](https://crbug.com/550047)).
+  ([550047](https://crbug.com/550047)).
 * A bug that reduces the effectiveness of the sandbox
-([338538](https://crbug.com/338538)).
+  ([338538](https://crbug.com/338538)).
 * A bug that allows arbitrary pages to bypass security interstitials
-([540949](https://crbug.com/540949)).
+  ([540949](https://crbug.com/540949)).
 * A bug that allows an attacker to reliably read or infer browsing history
-([381808](https://crbug.com/381808)).
+  ([381808](https://crbug.com/381808)).
 * An address bar spoof where only certain URLs can be displayed, or with other
-mitigating factors ([265221](https://crbug.com/265221)).
+  mitigating factors ([265221](https://crbug.com/265221)).
 * Memory corruption in a renderer process that requires specific user
-interaction, such as dragging an object ([303772](https://crbug.com/303772)).
-
+  interaction, such as dragging an object ([303772](https://crbug.com/303772)).
+* A clickjacking bug that does **not** require convincing the user to do
+  something unusual (click repeated and quickly, hold down Enter, similar)
+  ([364508693](https://issues.chromium.org/issues/364508693))
+* A UI spoof on primary security UI surfaces other than the address bar
+  (permission prompts, site info dialog) ([418214610](https://issues.chromium.org/issues/418214610))
 
 ## Low severity (S3) {#TOC-Low-severity}
 
@@ -169,9 +178,20 @@ Low severity (S3) vulnerabilities are usually bugs that would normally be a
 higher severity, but which have extreme mitigating factors or highly limited
 scope.
 
-They are normally assigned Priority **P2**. Milestones can be assigned to low
-severity bugs on a case-by-case basis, but they are not normally merged to
-stable or beta branches.
+They are normally initially assigned Priority **P3**. Milestones can be assigned
+to low severity bugs on a case-by-case basis, but they are not normally merged
+to Stable or Beta branches.
+
+After a bug has been at low severity (S3) for 30 days:
+
+* It becomes exempt from the usual rule requiring security bugs to be assigned
+  to a developer.
+* It will be made visible to everyone in edit-bug-access@chromium.org (i.e.,
+  all chromium committers), rather than just the security team.
+
+This policy is intended to strike a balance between ensuring bugs are triaged
+and fixed in a timely manner and ensuring that low severity bugs are visible for
+opportunistic fixes by engineers who happen to be working in the affected area.
 
 Example bugs:
 
@@ -179,7 +199,11 @@ Example bugs:
 * Partial CSP bypass ([534570](https://crbug.com/534570)).
 * A limited extension permission bypass ([169632](https://crbug.com/169632)).
 * An uncontrolled single-byte out-of-bounds read
-([128163](https://crbug.com/128163)).
+  ([128163](https://crbug.com/128163)).
+* A UI spoof on a surface that isn't primary security UI
+  ([421690383](https://issues.chromium.org/issues/421690383))
+* Clickjacking bugs that require unusual user behavior (rapid clicks, holding
+  down a key, etc) ([400923](https://issues.chromium.org/issues/40092362))
 
 ## Priority for in the wild vulnerabilities {#TOC-itw-pri}
 
@@ -196,6 +220,12 @@ the **Security-Impact_None** hotlist (hotlistID: 5433277). See
 for more information. The bug should still have a severity set according
 to these guidelines.
 
+Bugs which have **Security-Impact_None** are exempt from the usual fix timelines
+given in this document. These bugs are often in experimental, prototype, or
+unfinished features, some of which have very long development timelines, and
+setting fix deadlines for them doesn't improve security outcomes for users.
+Instead, teams are expected to fix these bugs before default-enabling these
+features.
 
 ## Not a security bug {#TOC-Not-a-security-bug}
 
@@ -232,3 +262,20 @@ BRP is now enabled in all active release channels.
 As of 128, if a bug is marked `MiraclePtr Status:PROTECTED`, it is not
 considered a security issue. It should be converted to type:Bug and assigned to
 the appropriate engineering team as functional issue.
+
+## Sandboxed GPU Shader Compilers {#TOC-Sandboxed-shader-compilers}
+
+If a GPU shader compiler is in a separate process outside the GPU process and sandboxed, the
+overall attack surface of a vulnerability in that specific compiler may be much lower than an
+in-GPU-process shader compiler. Unlike the renderer process, which can make hundreds of different
+IPCs to the browser process, a well sandboxed shader compiler process can make a very limited number
+of IPCs back to the GPU process. Furthermore, code execution in a sandboxed GPU shader compiler
+is now limited to writing arbitrary shaders, which is a much lower threat surface than code execution
+in the GPU process as a whole.
+
+Currently, only the Metal shader compiler is in its own sandboxed process, so vulnerabilities that would
+otherwise be high severity should be considered medium severity if they are specific to that compiler.
+
+Vulnerabilities specific to the Metal shader compiler will typically call into the `MTLCompiler` in
+the stack trace, and a PoC will only be reproducible on MacOS devices. An example of a stack trace
+specific to the metal shader compiler can be found at ([40074630](https://crbug.com/40074630)).

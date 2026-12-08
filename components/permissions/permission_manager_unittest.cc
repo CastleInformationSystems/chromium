@@ -10,16 +10,21 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/features.h"
+#include "components/permissions/content_setting_permission_context_base.h"
 #include "components/permissions/features.h"
-#include "components/permissions/permission_context_base.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/test/mock_permission_prompt_factory.h"
 #include "components/permissions/test/permission_test_util.h"
 #include "components/permissions/test/test_permissions_client.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/permission_request_description.h"
 #include "content/public/browser/permission_result.h"
 #include "content/public/common/content_client.h"
@@ -35,11 +40,21 @@
 #include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "url/origin.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/test/metrics/histogram_tester.h"
+#include "ui/android/display_android_manager.h"
+#endif  // IS_ANDROID
+
 using blink::PermissionType;
 using network::mojom::PermissionsPolicyFeature;
 
 namespace permissions {
 namespace {
+
+#if BUILDFLAG(IS_ANDROID)
+constexpr char kWindowManagementHistogramName[] =
+    "Permissions.WindowManagementApi.Android.Allowed";
+#endif  // IS_ANDROID
 
 class ScopedPartitionedOriginBrowserClient
     : public content::ContentBrowserClient {
@@ -73,12 +88,13 @@ class ScopedPartitionedOriginBrowserClient
 
 class PermissionManagerTest : public content::RenderViewHostTestHarness {
  public:
-  void OnPermissionChange(PermissionStatus permission) {
-    if (!quit_closure_.is_null())
+  void OnPermissionChange(content::PermissionResult result) {
+    if (!quit_closure_.is_null()) {
       std::move(quit_closure_).Run();
+    }
     callback_called_ = true;
     callback_count_++;
-    callback_result_ = permission;
+    callback_result_ = result.status;
   }
 
  protected:
@@ -100,7 +116,8 @@ class PermissionManagerTest : public content::RenderViewHostTestHarness {
     EXPECT_EQ(expected,
               GetPermissionManager()
                   ->GetPermissionStatusInternal(
-                      PermissionUtil::PermissionTypeToContentSettingsType(type),
+                      content::PermissionDescriptorUtil::
+                          CreatePermissionDescriptorForPermissionType(type),
                       /*render_process_host=*/nullptr,
                       /*render_frame_host=*/nullptr, url_, url_,
                       should_include_device_status)
@@ -113,7 +130,9 @@ class PermissionManagerTest : public content::RenderViewHostTestHarness {
       content::PermissionStatusSource expected_status_source) {
     content::PermissionResult result =
         GetPermissionManager()->GetPermissionResultForOriginWithoutContext(
-            type, url::Origin::Create(url_), url::Origin::Create(url_));
+            content::PermissionDescriptorUtil::
+                CreatePermissionDescriptorForPermissionType(type),
+            url::Origin::Create(url_), url::Origin::Create(url_));
     EXPECT_EQ(expected_status, result.status);
     EXPECT_EQ(expected_status_source, result.source);
   }
@@ -145,13 +164,14 @@ class PermissionManagerTest : public content::RenderViewHostTestHarness {
     GetPermissionManager()->RequestPermissionsFromCurrentDocument(
         rfh,
         std::move(content::PermissionRequestDescription(
-            std::vector(1, type),
+            content::PermissionDescriptorUtil::
+                CreatePermissionDescriptorForPermissionType(type),
             /*user_gesture=*/true, rfh->GetLastCommittedOrigin().GetURL())),
         base::BindOnce(
-            [](base::OnceCallback<void(PermissionStatus)> callback,
-               const std::vector<PermissionStatus>& state) {
-              DCHECK_EQ(state.size(), 1U);
-              std::move(callback).Run(state[0]);
+            [](base::OnceCallback<void(content::PermissionResult)> callback,
+               const std::vector<content::PermissionResult>& result) {
+              DCHECK_EQ(result.size(), 1U);
+              std::move(callback).Run(result[0]);
             },
             base::BindOnce(&PermissionManagerTest::OnPermissionChange,
                            base::Unretained(this))));
@@ -164,13 +184,14 @@ class PermissionManagerTest : public content::RenderViewHostTestHarness {
     GetPermissionManager()->RequestPermissionsFromCurrentDocument(
         rfh,
         content::PermissionRequestDescription(
-            type, /*user_gesture=*/true,
-            rfh->GetLastCommittedOrigin().GetURL()),
+            content::PermissionDescriptorUtil::
+                CreatePermissionDescriptorForPermissionType(type),
+            /*user_gesture=*/true, rfh->GetLastCommittedOrigin().GetURL()),
         base::BindOnce(
-            [](base::OnceCallback<void(PermissionStatus)> callback,
-               const std::vector<PermissionStatus>& state) {
-              DCHECK_EQ(state.size(), 1U);
-              std::move(callback).Run(state[0]);
+            [](base::OnceCallback<void(content::PermissionResult)> callback,
+               const std::vector<content::PermissionResult>& result) {
+              DCHECK_EQ(result.size(), 1U);
+              std::move(callback).Run(result[0]);
             },
             base::BindOnce(&PermissionManagerTest::OnPermissionChange,
                            base::Unretained(this))));
@@ -179,28 +200,39 @@ class PermissionManagerTest : public content::RenderViewHostTestHarness {
   PermissionStatus GetPermissionStatusForCurrentDocument(
       PermissionType permission,
       content::RenderFrameHost* render_frame_host) {
-    return GetPermissionManager()->GetPermissionStatusForCurrentDocument(
-        permission, render_frame_host, /*should_include_device_status*/ false);
+    return GetPermissionManager()
+        ->GetPermissionResultForCurrentDocument(
+            content::PermissionDescriptorUtil::
+                CreatePermissionDescriptorForPermissionType(permission),
+            render_frame_host, /*should_include_device_status*/ false)
+        .status;
   }
 
   content::PermissionResult GetPermissionResultForCurrentDocument(
       PermissionType permission,
       content::RenderFrameHost* render_frame_host) {
     return GetPermissionManager()->GetPermissionResultForCurrentDocument(
-        permission, render_frame_host, /*should_include_device_status*/ false);
+        content::PermissionDescriptorUtil::
+            CreatePermissionDescriptorForPermissionType(permission),
+        render_frame_host, /*should_include_device_status*/ false);
   }
 
   PermissionStatus GetPermissionStatusForWorker(
       PermissionType permission,
       content::RenderProcessHost* render_process_host,
       const GURL& worker_origin) {
-    return GetPermissionManager()->GetPermissionStatusForWorker(
-        permission, render_process_host, worker_origin);
+    return GetPermissionManager()
+        ->GetPermissionResultForWorker(
+            content::PermissionDescriptorUtil::
+                CreatePermissionDescriptorForPermissionType(permission),
+            render_process_host, worker_origin)
+        .status;
   }
 
   bool IsPermissionOverridable(PermissionType permission,
                                const std::optional<url::Origin>& origin) {
-    return GetPermissionManager()->IsPermissionOverridable(permission, origin);
+    return GetPermissionManager()->IsPermissionOverridable(permission, origin,
+                                                           origin);
   }
 
   void ResetPermission(PermissionType permission,
@@ -353,6 +385,67 @@ TEST_F(PermissionManagerTest, GetPermissionStatusAfterSet) {
                         PermissionStatus::GRANTED);
 #endif
 }
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(PermissionManagerTest, AndroidWindowManagementPermissionDenied) {
+  SetPermission(PermissionType::WINDOW_MANAGEMENT, PermissionStatus::GRANTED);
+
+  // Feature flag and Display Topology are disabled.
+  CheckPermissionStatus(PermissionType::WINDOW_MANAGEMENT,
+                        PermissionStatus::DENIED);
+
+  ui::DisplayAndroidManager::SetIsDisplayTopologyAvailableForTesting(true);
+
+  // Display Topology is enabled, but Feature flag is disabled.
+  CheckPermissionStatus(PermissionType::WINDOW_MANAGEMENT,
+                        PermissionStatus::DENIED);
+
+  // Enable kAndroidWindowManagementWebApi flag.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatureState(
+      permissions::features::kAndroidWindowManagementWebApi, true);
+  ui::DisplayAndroidManager::SetIsDisplayTopologyAvailableForTesting(false);
+
+  // Feature flag is enabled, but Display Topology is disabled.
+  CheckPermissionStatus(PermissionType::WINDOW_MANAGEMENT,
+                        PermissionStatus::DENIED);
+}
+
+TEST_F(PermissionManagerTest, AndroidWindowManagementPermission) {
+  // Enable kAndroidWindowManagementWebApi flag.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatureState(
+      permissions::features::kAndroidWindowManagementWebApi, true);
+
+  // Set display topology availability
+  ui::DisplayAndroidManager::SetIsDisplayTopologyAvailableForTesting(true);
+
+  CheckPermissionStatus(PermissionType::WINDOW_MANAGEMENT,
+                        PermissionStatus::ASK);
+
+  {
+    base::HistogramTester histogram_tester;
+
+    SetPermission(PermissionType::WINDOW_MANAGEMENT, PermissionStatus::GRANTED);
+    CheckPermissionStatus(PermissionType::WINDOW_MANAGEMENT,
+                          PermissionStatus::GRANTED);
+
+    histogram_tester.ExpectUniqueSample(kWindowManagementHistogramName, true,
+                                        1);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+
+    SetPermission(PermissionType::WINDOW_MANAGEMENT, PermissionStatus::DENIED);
+    CheckPermissionStatus(PermissionType::WINDOW_MANAGEMENT,
+                          PermissionStatus::DENIED);
+
+    histogram_tester.ExpectUniqueSample(kWindowManagementHistogramName, false,
+                                        1);
+  }
+}
+#endif
 
 TEST_F(PermissionManagerTest, CheckPermissionResultDefault) {
   CheckPermissionResult(PermissionType::MIDI_SYSEX, PermissionStatus::ASK,
@@ -527,8 +620,9 @@ TEST_F(PermissionManagerTest, GetPermissionStatusDelegation) {
   // By default the parent should be able to request access, but not the child.
   EXPECT_EQ(PermissionStatus::ASK, GetPermissionStatusForCurrentDocument(
                                        PermissionType::GEOLOCATION, parent));
-  // Permission policy is no longer verified in PermissionContextBase, hence in
-  // this code a cross-origin iframe is allowed to use permission.
+  // Permission policy is no longer verified in
+  // PermissionContextBase, hence in this code a cross-origin
+  // iframe is allowed to use permission.
   EXPECT_EQ(PermissionStatus::ASK, GetPermissionStatusForCurrentDocument(
                                        PermissionType::GEOLOCATION, child));
 
@@ -710,6 +804,54 @@ TEST_F(PermissionManagerTest,
 
   // Context is null because it is not added to PermissionContextMap.
   EXPECT_TRUE(!context);
+}
+
+class PermissionManagerWithGeolocationTest : public PermissionManagerTest {
+ public:
+  PermissionManagerWithGeolocationTest() {
+    feature_list_.InitAndEnableFeature(
+        content_settings::features::kApproximateGeolocationPermission);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+TEST_F(PermissionManagerWithGeolocationTest, GetGeolocationPermissionStatus) {
+  auto content_settings_type = ContentSettingsType::GEOLOCATION_WITH_OPTIONS;
+  auto permission_type = PermissionType::GEOLOCATION;
+
+  GetHostContentSettingsMap()->SetPermissionSettingDefaultScope(
+      url(), url(), content_settings_type,
+      GeolocationSetting{PermissionOption::kAllowed,
+                         PermissionOption::kAllowed});
+  CheckPermissionStatus(permission_type, PermissionStatus::GRANTED);
+
+  GetHostContentSettingsMap()->SetPermissionSettingDefaultScope(
+      url(), url(), content_settings_type,
+      GeolocationSetting{PermissionOption::kAllowed,
+                         PermissionOption::kDenied});
+  CheckPermissionStatus(permission_type, PermissionStatus::GRANTED);
+
+  GetHostContentSettingsMap()->SetPermissionSettingDefaultScope(
+      url(), url(), content_settings_type,
+      GeolocationSetting{PermissionOption::kAllowed, PermissionOption::kAsk});
+  CheckPermissionStatus(permission_type, PermissionStatus::ASK);
+
+  GetHostContentSettingsMap()->SetPermissionSettingDefaultScope(
+      url(), url(), content_settings_type,
+      GeolocationSetting{PermissionOption::kAsk, PermissionOption::kAsk});
+  CheckPermissionStatus(permission_type, PermissionStatus::ASK);
+
+  GetHostContentSettingsMap()->SetPermissionSettingDefaultScope(
+      url(), url(), content_settings_type,
+      GeolocationSetting{PermissionOption::kAsk, PermissionOption::kDenied});
+  CheckPermissionStatus(permission_type, PermissionStatus::ASK);
+
+  GetHostContentSettingsMap()->SetPermissionSettingDefaultScope(
+      url(), url(), content_settings_type,
+      GeolocationSetting{PermissionOption::kDenied, PermissionOption::kDenied});
+  CheckPermissionStatus(permission_type, PermissionStatus::DENIED);
 }
 
 }  // namespace permissions

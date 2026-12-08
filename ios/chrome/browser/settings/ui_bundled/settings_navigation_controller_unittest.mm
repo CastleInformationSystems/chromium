@@ -14,15 +14,17 @@
 #import "components/password_manager/core/browser/password_manager_test_utils.h"
 #import "components/password_manager/core/browser/password_store/test_password_store.h"
 #import "components/search_engines/template_url_service.h"
+#import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_browser_agent.h"
+#import "ios/chrome/browser/keyboard/ui_bundled/UIKeyCommand+Chrome.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/popup_menu_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
@@ -56,14 +58,14 @@ class SettingsNavigationControllerTest : public PlatformTest {
         ios::TemplateURLServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         IOSChromeProfilePasswordStoreFactory::GetInstance(),
-        base::BindRepeating(
-            &password_manager::BuildPasswordStore<
-                web::BrowserState, password_manager::TestPasswordStore>));
+        base::BindOnce(&password_manager::BuildPasswordStore<
+                       ProfileIOS, password_manager::TestPasswordStore>));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
     browser_ = std::make_unique<TestBrowser>(profile_.get());
+    DiscoverFeedVisibilityBrowserAgent::CreateForBrowser(browser_.get());
 
     NSArray<Protocol*>* command_protocols = @[
-      @protocol(ApplicationCommands), @protocol(BrowserCommands),
+      @protocol(SceneCommands), @protocol(BrowserCommands),
       @protocol(SettingsCommands), @protocol(SnackbarCommands),
       @protocol(PopupMenuCommands)
     ];
@@ -192,12 +194,11 @@ TEST_F(SettingsNavigationControllerTest, Metrics) {
           mainSettingsControllerForBrowser:browser_.get()
                                   delegate:mockDelegate_
                   hasDefaultBrowserBlueDot:NO];
-  std::string user_action = "MobileKeyCommandClose";
-  ASSERT_EQ(user_action_tester.GetActionCount(user_action), 0);
+  ASSERT_EQ(user_action_tester.GetActionCount(kMobileKeyCommandClose), 0);
 
   [settingsController keyCommand_close];
 
-  EXPECT_EQ(user_action_tester.GetActionCount(user_action), 1);
+  EXPECT_EQ(user_action_tester.GetActionCount(kMobileKeyCommandClose), 1);
   [settingsController cleanUpSettings];
 }
 

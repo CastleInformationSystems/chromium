@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import '//resources/cr_elements/cr_button/cr_button.js';
+
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {Time} from '//resources/mojo/mojo/public/mojom/base/time.mojom-webui.js';
 
@@ -30,19 +32,19 @@ function convertMojoTimeToJs(mojoTime: Time): Date {
 
 export class EventLogMessage {
   eventTime: Date;
-  sourceLinkText: string;
-  sourceLinkURL: string;
+  sourceLinkText: string = '';
+  sourceLinkURL: string = '';
   message: string;
 
   constructor(
-      eventTime: Time, sourceFile: string, sourceLine: number,
+      eventTime: Time, sourceFile: string, sourceLine: bigint,
       message: string) {
     this.eventTime = convertMojoTimeToJs(eventTime);
     this.message = message;
     this.setSourceLink(sourceFile, sourceLine);
   }
 
-  setSourceLink(sourceFile: string, sourceLine: number) {
+  setSourceLink(sourceFile: string, sourceLine: bigint) {
     if (!sourceFile.startsWith('../../')) {
       this.sourceLinkText = `${sourceFile}(${sourceLine})`;
       return;
@@ -85,7 +87,7 @@ export class OnDeviceInternalsEventLogElement extends CrLitElement {
     };
   }
 
-  protected eventLogMessages_: EventLogMessage[] = [];
+  protected accessor eventLogMessages_: EventLogMessage[] = [];
 
   override connectedCallback() {
     super.connectedCallback();
@@ -116,7 +118,7 @@ export class OnDeviceInternalsEventLogElement extends CrLitElement {
   }
 
   private onLogMessageAdded_(
-      eventTime: Time, sourceFile: string, sourceLine: number,
+      eventTime: Time, sourceFile: string, sourceLine: bigint,
       message: string) {
     this.eventLogMessages_.push(
         new EventLogMessage(eventTime, sourceFile, sourceLine, message));

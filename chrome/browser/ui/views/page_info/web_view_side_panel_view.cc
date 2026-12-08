@@ -41,7 +41,7 @@ std::unique_ptr<views::WebView> CreateWebView(
   // Set background of webview to the same background as the toolbar. This is to
   // prevent personal color themes from showing in the side panel when
   // navigating to a new results panel.
-  web_view->SetBackground(views::CreateThemedSolidBackground(kColorToolbar));
+  web_view->SetBackground(views::CreateSolidBackground(kColorToolbar));
   return web_view;
 }
 }  // namespace
@@ -190,7 +190,7 @@ GURL WebViewSidePanelView::CleanUpQueryParams(const GURL& url) {
   // Override eventual parameter for navigations to a real tab.
   if (url::IsSameOriginWith(url, last_url_) &&
       param_name_to_cleanup_.has_value() &&
-      url.query_piece().find(param_name_to_cleanup_.value()) !=
+      url.query().find(param_name_to_cleanup_.value()) !=
           std::string_view::npos) {
     return net::AppendOrReplaceQueryParameter(
         url, param_name_to_cleanup_.value(), std::string());

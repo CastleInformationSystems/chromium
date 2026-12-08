@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.fullscreen;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
@@ -11,7 +13,6 @@ import android.app.Activity;
 import android.view.View;
 
 import androidx.annotation.ColorInt;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ActivityState;
@@ -19,9 +20,15 @@ import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ApplicationStatus.ActivityStateListener;
 import org.chromium.base.ObserverList;
 import org.chromium.base.TraceEvent;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.build.annotations.EnsuresNonNullIf;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.NullUnmarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.cc.input.BrowserControlsState;
 import org.chromium.chrome.browser.ActivityTabProvider;
 import org.chromium.chrome.browser.ActivityTabProvider.ActivityTabTabObserver;
@@ -32,6 +39,7 @@ import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider
 import org.chromium.chrome.browser.browser_controls.BrowserControlsUtils;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
 import org.chromium.chrome.browser.tab.SadTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabBrowserControlsConstraintsHelper;
@@ -39,7 +47,6 @@ import org.chromium.chrome.browser.tab.TabBrowserControlsOffsetHelper;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabObserver;
 import org.chromium.chrome.browser.toolbar.ControlContainer;
-import org.chromium.chrome.browser.toolbar.ToolbarFeatures;
 import org.chromium.components.browser_ui.util.BrowserControlsVisibilityDelegate;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.BrowserControlsOffsetTagConstraints;
@@ -49,6 +56,7 @@ import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.util.TokenHolder;
 
 /** A class that manages browser control visibility and positioning. */
+@NullMarked
 public class BrowserControlsManager implements ActivityStateListener, BrowserControlsSizer {
     // The amount of time to delay the control show request after returning to a once visible
     // activity.  This delay is meant to allow Android to run its Activity focusing animation and
@@ -71,15 +79,16 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
      * An observable for browser controls being at its minimum height or not. This is as good as the
      * controls being hidden when both min heights are 0.
      */
-    private final ObservableSupplierImpl<Boolean> mControlsAtMinHeight =
-            new ObservableSupplierImpl<>();
+    private final SettableNonNullObservableSupplier<Boolean> mControlsAtMinHeight =
+            ObservableSuppliers.createNonNull(false);
 
-    private TabModelSelectorTabObserver mTabControlsObserver;
-    @Nullable private ControlContainer mControlContainer;
+    private @Nullable TabModelSelectorTabObserver mTabControlsObserver;
+    private @Nullable ControlContainer mControlContainer;
     private int mTopControlsHeight;
     private int mTopControlsMinHeight;
     private int mBottomControlsHeight;
     private int mBottomControlsMinHeight;
+    private int mBottomControlsAdditionalHeight;
     private boolean mAnimateBrowserControlsHeightChanges;
 
     private int mRendererTopControlOffset;
@@ -91,19 +100,19 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
     private boolean mRendererBottomControlsMinHeightChanged;
 
     private float mControlOffsetRatio;
-    private ActivityTabTabObserver mActiveTabObserver;
+    private @Nullable ActivityTabTabObserver mActiveTabObserver;
 
     private final ObserverList<BrowserControlsStateProvider.Observer> mControlsObservers =
             new ObserverList<>();
-    private FullscreenHtmlApiHandlerBase mHtmlApiHandler;
-    @Nullable private Tab mTab;
+    private final FullscreenHtmlApiHandlerBase mHtmlApiHandler;
+    private @Nullable Tab mTab;
 
     /** The animator for the Android browser controls. */
-    private ValueAnimator mControlsAnimator;
+    private @Nullable ValueAnimator mControlsAnimator;
 
     /**
-     * Indicates if control offset is in the overridden state by animation. Stays {@code true}
-     * from animation start till the next offset update from compositor arrives.
+     * Indicates if control offset is in the overridden state by animation. Stays {@code true} from
+     * animation start till the next offset update from compositor arrives.
      */
     private boolean mOffsetOverridden;
 
@@ -123,6 +132,8 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
     private boolean mHasTopControlsHeightAnimation;
     private boolean mHasBottomControlsHeightAnimation;
 
+    private boolean mDisableSyncMinHeightWithTotalHeight;
+
     private final Runnable mUpdateVisibilityRunnable =
             new Runnable() {
                 @Override
@@ -133,8 +144,11 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
                         return;
                     } else if (visibility == View.VISIBLE
                             && mContentViewScrolling
-                            && ToolbarFeatures.shouldSuppressCaptures()
-                            && mBrowserVisibilityDelegate.get() == BrowserControlsState.BOTH) {
+                            && assumeNonNull(mBrowserVisibilityDelegate.get())
+                                    == BrowserControlsState.BOTH) {
+                        // TODO(crbug.com/430320400): mBrowserVisibilityDelegate.get() never
+                        // returns null, but ObservableSupplier.get() returns @Nullable.
+
                         // Don't make the controls visible until scrolling has stopped to avoid
                         // doing it more often than we need to. onContentViewScrollingStateChanged
                         // will schedule us again when scrolling ceases.
@@ -148,9 +162,7 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
                         for (BrowserControlsStateProvider.Observer obs : mControlsObservers) {
                             obs.onAndroidControlsVisibilityChanged(visibility);
                         }
-                        if (!ToolbarFeatures.shouldSuppressCaptures()
-                                || (mForceRelayoutOnVisibilityChange
-                                        && shouldShowAndroidControls())) {
+                        if (mForceRelayoutOnVisibilityChange && shouldShowAndroidControls()) {
                             // requestLayout is required to trigger a new gatherTransparentRegion(),
                             // which only occurs together with a layout and let's SurfaceFlinger
                             // trim overlays.
@@ -170,45 +182,46 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
 
     /**
      * Creates an instance of the browser controls manager.
+     *
      * @param activity The activity that supports browser controls.
      * @param controlsPosition Where the browser controls are.
-     */
-    public BrowserControlsManager(Activity activity, @ControlsPosition int controlsPosition) {
-        this(activity, controlsPosition, true);
-    }
-
-    /**
-     * Creates an instance of the browser controls manager.
-     * @param activity The activity that supports browser controls.
-     * @param controlsPosition Where the browser controls are.
-     * @param exitFullscreenOnStop Whether fullscreen mode should exit on stop - should be
-     *                             true for Activities that are not always fullscreen.
+     * @param multiWindowDispatcher The multi-window mode observer for exiting fullscreen when the
+     *     user drags the window out of edge-to-edge fullscreen
      */
     public BrowserControlsManager(
             Activity activity,
             @ControlsPosition int controlsPosition,
-            boolean exitFullscreenOnStop) {
+            MultiWindowModeStateDispatcher multiWindowDispatcher) {
+        this(activity, controlsPosition, true, multiWindowDispatcher);
+    }
+
+    /**
+     * Creates an instance of the browser controls manager.
+     *
+     * @param activity The activity that supports browser controls.
+     * @param controlsPosition Where the browser controls are.
+     * @param exitFullscreenOnStop Whether fullscreen mode should exit on stop - should be true for
+     *     Activities that are not always fullscreen.
+     * @param multiWindowDispatcher The multi-window mode observer for exiting fullscreen when the
+     *     user drags the window out of edge-to-edge fullscreen
+     */
+    public BrowserControlsManager(
+            Activity activity,
+            @ControlsPosition int controlsPosition,
+            boolean exitFullscreenOnStop,
+            MultiWindowModeStateDispatcher multiWindowDispatcher) {
         mActivity = activity;
         mControlsPosition = controlsPosition;
-        mControlsAtMinHeight.set(false);
         mHtmlApiHandler =
                 FullscreenHtmlApiHandlerFactory.createInstance(
-                        activity, mControlsAtMinHeight, exitFullscreenOnStop);
+                        activity,
+                        mControlsAtMinHeight,
+                        exitFullscreenOnStop,
+                        multiWindowDispatcher);
         mBrowserVisibilityDelegate =
                 new BrowserStateBrowserControlsVisibilityDelegate(
                         mHtmlApiHandler.getPersistentFullscreenModeSupplier());
-        mBrowserVisibilityDelegate.addObserver(
-                (constraints) -> {
-                    if (constraints == BrowserControlsState.SHOWN) {
-                        setPositionsForTabToNonFullscreen();
-
-                        // If controls become locked, it's possible we've previously delayed
-                        // actually setting visibility until a touch event is over. In this case, we
-                        // need to trigger an update again now, which should go through due to
-                        // constraints.
-                        scheduleVisibilityUpdate();
-                    }
-                });
+        mBrowserVisibilityDelegate.addSyncObserverAndPostIfNonNull(this::onConstraintsChanged);
     }
 
     /**
@@ -229,11 +242,12 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         mActiveTabObserver =
                 new ActivityTabTabObserver(activityTabProvider) {
                     @Override
-                    protected void onObservingDifferentTab(Tab tab, boolean hint) {
+                    protected void onObservingDifferentTab(@Nullable Tab tab) {
                         setTab(tab);
 
                         // The tab that's been switched away from is never going to update us that
                         // the scroll event stopped.
+                        assumeNonNull(mTabControlsObserver);
                         mTabControlsObserver.onContentViewScrollingStateChanged(false);
                     }
                 };
@@ -286,12 +300,12 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
                     }
 
                     @Override
-                    public void onBrowserControlsConstraintsChanged(
+                    public void onOffsetTagsInfoChanged(
                             Tab tab,
                             BrowserControlsOffsetTagsInfo oldOffsetTagsInfo,
                             BrowserControlsOffsetTagsInfo offsetTagsInfo,
                             @BrowserControlsState int constraints) {
-                        int hairlineHeight = mControlContainer.getToolbarHairlineHeight();
+                        int hairlineHeight = getTopControlsHairlineHeight();
                         offsetTagsInfo.mTopControlsAdditionalHeight = hairlineHeight;
                         offsetTagsInfo.mContentConstraints =
                                 new OffsetTagConstraints(0, 0, -mTopControlsHeight, 0);
@@ -299,10 +313,15 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
                                 new OffsetTagConstraints(
                                         0, 0, -(mTopControlsHeight + hairlineHeight), 0);
 
+                        onConstraintsChanged(constraints);
                         // Notify observers of changes before passing tags to native so observers
                         // can set their relevant fields in offsetTagsInfo.
-                        notifyConstraintsChanged(oldOffsetTagsInfo, offsetTagsInfo, constraints);
+                        notifyOffsetTagsChanged(oldOffsetTagsInfo, offsetTagsInfo, constraints);
 
+                        offsetTagsInfo
+                                .getConstraints()
+                                .assertAndFixConstraints(
+                                        "BrowserControlsManager constraints changed ");
                         updateOffsetTagDefinitions(
                                 new BrowserControlsOffsetTagDefinitions(
                                         offsetTagsInfo.getTags(), offsetTagsInfo.getConstraints()));
@@ -312,7 +331,6 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
                     public void onContentViewScrollingStateChanged(boolean scrolling) {
                         mContentViewScrolling = scrolling;
                         if (!scrolling
-                                && ToolbarFeatures.shouldSuppressCaptures()
                                 && shouldShowAndroidControls()
                                 && mControlContainer.getView().getVisibility() != View.VISIBLE) {
                             scheduleVisibilityUpdate();
@@ -339,6 +357,10 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
                 break;
         }
 
+        if (doSyncMinHeightWithTotalHeight()) {
+            mTopControlsMinHeight = mTopControlsHeight;
+        }
+
         mRendererTopContentOffset = mTopControlsHeight;
         updateControlOffset();
         scheduleVisibilityUpdate();
@@ -359,9 +381,8 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
     /**
      * @return The currently selected tab for fullscreen.
      */
-    @Nullable
-    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
-    public Tab getTab() {
+    @VisibleForTesting
+    public @Nullable Tab getTab() {
         return mTab;
     }
 
@@ -375,7 +396,8 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
             }
         }
 
-        if (tab == null && mBrowserVisibilityDelegate.get() != BrowserControlsState.HIDDEN) {
+        if (tab == null
+                && assumeNonNull(mBrowserVisibilityDelegate.get()) != BrowserControlsState.HIDDEN) {
             setPositionsForTabToNonFullscreen();
         }
     }
@@ -401,20 +423,22 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
 
     /**
      * @return True if the browser controls are showing as much as the min height. Note that this is
-     * the same as
-     * {@link BrowserControlsUtils#areBrowserControlsOffScreen(BrowserControlsStateProvider)} when
-     * both min-heights are 0.
+     *     the same as {@link
+     *     BrowserControlsUtils#areBrowserControlsOffScreen(BrowserControlsStateProvider)} when both
+     *     min-heights are 0.
      */
-    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+    @VisibleForTesting
     public boolean areBrowserControlsAtMinHeight() {
         return mControlsAtMinHeight.get();
     }
 
-    private void bottomControlsAnimationStarted(
+    private void bottomControlsAnimationMaybeStarted(
             int oldHeight, int oldMinHeight, int newHeight, int newMinHeight) {
         mHasBottomControlsHeightAnimation = shouldAnimateBrowserControlsHeightChanges();
-        mBottomAnimationInitialOffset = getBottomControlOffset();
-        if (ChromeFeatureList.sBcivBottomControls.isEnabled() && !isVisibilityForced()) {
+        if (mHasBottomControlsHeightAnimation) {
+            mBottomAnimationInitialOffset = getBottomControlOffset();
+        }
+        if (!isVisibilityForced()) {
             updateBottomControlsOffsetTagConstraints(
                     oldHeight, oldMinHeight, newHeight, newMinHeight);
         }
@@ -422,7 +446,7 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
 
     private void bottomControlsAnimationEnded() {
         mHasBottomControlsHeightAnimation = false;
-        if (ChromeFeatureList.sBcivBottomControls.isEnabled() && !isVisibilityForced()) {
+        if (!isVisibilityForced()) {
             updateBottomControlsOffsetTagConstraints(
                     mBottomControlsHeight,
                     mBottomControlsMinHeight,
@@ -461,13 +485,11 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
             // Signal that the animation started even if canAnimateNativeBrowserControls() returns
             // false in the previous block, in case the browser driven animation changes to a
             // renderer driven animation.
-            if (shouldAnimateBrowserControlsHeightChanges()) {
-                bottomControlsAnimationStarted(
-                        oldBottomControlsHeight,
-                        oldBottomControlsMinHeight,
-                        bottomControlsHeight,
-                        bottomControlsMinHeight);
-            }
+            bottomControlsAnimationMaybeStarted(
+                    oldBottomControlsHeight,
+                    oldBottomControlsMinHeight,
+                    bottomControlsHeight,
+                    bottomControlsMinHeight);
 
             for (BrowserControlsStateProvider.Observer obs : mControlsObservers) {
                 obs.onBottomControlsHeightChanged(mBottomControlsHeight, mBottomControlsMinHeight);
@@ -475,18 +497,25 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         }
     }
 
-    private void topControlsAnimationStarted(
+    @Override
+    public void setBottomControlsAdditionalHeight(int height) {
+        mBottomControlsAdditionalHeight = height;
+    }
+
+    private void topControlsAnimationMaybeStarted(
             int oldHeight, int oldMinHeight, int newHeight, int newMinHeight) {
         mHasTopControlsHeightAnimation = shouldAnimateBrowserControlsHeightChanges();
-        mTopAnimationInitialOffset = getTopControlOffset();
-        if (ChromeFeatureList.sBrowserControlsInViz.isEnabled() && !isVisibilityForced()) {
+        if (mHasTopControlsHeightAnimation) {
+            mTopAnimationInitialOffset = getTopControlOffset();
+        }
+        if (!isVisibilityForced()) {
             updateTopControlsOffsetTagConstraints(oldHeight, oldMinHeight, newHeight, newMinHeight);
         }
     }
 
     private void topControlsAnimationEnded() {
         mHasTopControlsHeightAnimation = false;
-        if (ChromeFeatureList.sBrowserControlsInViz.isEnabled() && !isVisibilityForced()) {
+        if (!isVisibilityForced()) {
             updateTopControlsOffsetTagConstraints(
                     mTopControlsHeight,
                     mTopControlsMinHeight,
@@ -497,6 +526,10 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
 
     @Override
     public void setTopControlsHeight(int topControlsHeight, int topControlsMinHeight) {
+        if (doSyncMinHeightWithTotalHeight()) {
+            topControlsMinHeight = topControlsHeight;
+        }
+
         if (mTopControlsHeight == topControlsHeight
                 && mTopControlsMinHeight == topControlsMinHeight) {
             return;
@@ -518,10 +551,8 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
             // Signal that the animation started even if canAnimateNativeBrowserControls() returns
             // false in the previous block, in case the browser driven animation changes to a
             // renderer driven animation.
-            if (shouldAnimateBrowserControlsHeightChanges()) {
-                topControlsAnimationStarted(
-                        oldTopHeight, oldTopMinHeight, topControlsHeight, topControlsMinHeight);
-            }
+            topControlsAnimationMaybeStarted(
+                    oldTopHeight, oldTopMinHeight, topControlsHeight, topControlsMinHeight);
 
             for (BrowserControlsStateProvider.Observer obs : mControlsObservers) {
                 obs.onTopControlsHeightChanged(mTopControlsHeight, mTopControlsMinHeight);
@@ -538,6 +569,15 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
     @Override
     public int getTopControlsHeight() {
         return mTopControlsHeight;
+    }
+
+    @Override
+    public int getTopControlsHairlineHeight() {
+        if (mControlContainer == null) {
+            return 0;
+        } else {
+            return mControlContainer.getToolbarHairlineHeight();
+        }
     }
 
     @Override
@@ -560,8 +600,8 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         return mAnimateBrowserControlsHeightChanges;
     }
 
-    @Override
-    public boolean shouldUpdateOffsetsWhenConstraintsChange() {
+    private boolean shouldUpdateOffsetsWhenConstraintsChange(
+            @BrowserControlsState int constraints) {
         // With BCIV enabled, scrolls will not update the offsets in the browser's property models
         // anymore. The browser compositor frame will always show the controls in their fully
         // visible state. When the controls become locked, their offset tags will be removed, which
@@ -577,11 +617,16 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         // - If we transition to a SHOWN state, the browser also needs to update the offsets,
         // otherwise the animation to show the controls will start with a frame where the controls
         // are fully visible.
-        @BrowserControlsState
-        int constraints = TabBrowserControlsConstraintsHelper.getConstraints(getTab());
-        return (constraints == BrowserControlsState.HIDDEN
-                        || constraints == BrowserControlsState.SHOWN)
-                && getContentOffset() == getTopControlsMinHeight();
+        boolean areControlsOffscreen = false;
+        if (getControlsPosition() == ControlsPosition.TOP) {
+            areControlsOffscreen = getContentOffset() == getTopControlsMinHeight();
+        } else if (getControlsPosition() == ControlsPosition.BOTTOM) {
+            areControlsOffscreen = getBottomContentOffset() == getBottomControlsMinHeight();
+        }
+
+        return (areControlsOffscreen
+                && (constraints == BrowserControlsState.HIDDEN
+                        || constraints == BrowserControlsState.SHOWN));
     }
 
     @Override
@@ -652,6 +697,24 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
     }
 
     @Override
+    public boolean isVisibilityForced() {
+        Tab tab = getTab();
+
+        // If the tab gets destroyed, we should be transitioning to a state
+        // where there are no tabs (in which case we show the grid tab
+        // switcher) or we change to another tab (in which case we force the
+        // controls to be visible for a while.)
+        if (tab != null && tab.isDestroyed()) {
+            return true;
+        }
+
+        @BrowserControlsState
+        int constraints = TabBrowserControlsConstraintsHelper.getConstraints(tab);
+        return constraints == BrowserControlsState.HIDDEN
+                || constraints == BrowserControlsState.SHOWN;
+    }
+
+    @Override
     public void setControlsPosition(
             @ControlsPosition int controlsPosition,
             int newTopControlsHeight,
@@ -665,18 +728,16 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
                 : "Cannot change to ControlPosition.NONE after initialization";
         if (mControlsPosition == controlsPosition) return;
         try (TraceEvent e = TraceEvent.scoped("BrowserControlsManager.setControlsPosition")) {
-            if (shouldAnimateBrowserControlsHeightChanges()) {
-                topControlsAnimationStarted(
-                        mTopControlsHeight,
-                        mTopControlsMinHeight,
-                        newTopControlsHeight,
-                        newTopControlsMinHeight);
-                bottomControlsAnimationStarted(
-                        mBottomControlsHeight,
-                        mBottomControlsMinHeight,
-                        newBottomControlsHeight,
-                        newBottomControlsMinHeight);
-            }
+            topControlsAnimationMaybeStarted(
+                    mTopControlsHeight,
+                    mTopControlsMinHeight,
+                    newTopControlsHeight,
+                    newTopControlsMinHeight);
+            bottomControlsAnimationMaybeStarted(
+                    mBottomControlsHeight,
+                    mBottomControlsMinHeight,
+                    newBottomControlsHeight,
+                    newBottomControlsMinHeight);
 
             // Only one pending update to browser controls params can be in-flight at once, so we
             // need to fully update all params before notifying that the params have changed via
@@ -710,11 +771,11 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
 
             updateControlOffset();
 
-            // If there's an animation, updating offsets here causes incorrect animation frames
-            // because the browser submits a frame with the height update before the offsets in the
-            // renderer and browser are updated.
-            if (ChromeFeatureList.sBcivBottomControls.isEnabled()
-                    && !shouldAnimateBrowserControlsHeightChanges()) {
+            // With BCIV, if there's an animation, updating offsets here causes incorrect animation
+            // frames because the browser submits a frame with the height update before the offsets
+            // in the renderer and browser are updated.
+            // When visibility is forced, BCIV doesn't apply, so offsets should still be updated.
+            if (!shouldAnimateBrowserControlsHeightChanges() || isVisibilityForced()) {
                 notifyControlOffsetChanged();
             }
             notifyControlsPositionChanged();
@@ -747,7 +808,9 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
             return;
         }
         final int desiredVisibility = shouldShowAndroidControls() ? View.VISIBLE : View.INVISIBLE;
-        if (mControlContainer.getView().getVisibility() == desiredVisibility) return;
+        if (mControlContainer.getView().getVisibility() == desiredVisibility) {
+            return;
+        }
         mControlContainer.getView().removeCallbacks(mUpdateVisibilityRunnable);
         mControlContainer.getView().postOnAnimation(mUpdateVisibilityRunnable);
     }
@@ -775,6 +838,7 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         mHidingTokenHolder.releaseToken(token);
     }
 
+    @EnsuresNonNullIf({"mControlContainer"})
     private boolean shouldShowAndroidControls() {
         if (mControlContainer == null) return false;
         if (mHidingTokenHolder.hasTokens()) {
@@ -862,13 +926,6 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         notifyControlOffsetChanged();
     }
 
-    private boolean isVisibilityForced() {
-        @BrowserControlsState
-        int constraints = TabBrowserControlsConstraintsHelper.getConstraints(getTab());
-        return constraints == BrowserControlsState.HIDDEN
-                || constraints == BrowserControlsState.SHOWN;
-    }
-
     private void notifyControlOffsetChanged() {
         try (TraceEvent e =
                 TraceEvent.scoped("BrowserControlsManager.notifyControlOffsetChanged")) {
@@ -925,12 +982,54 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         }
     }
 
-    private void notifyConstraintsChanged(
+    private void onConstraintsChanged(@BrowserControlsState int constraints) {
+        if (constraints == BrowserControlsState.SHOWN) {
+            // When compositor can drive the animation to show controls, do not call
+            // setPositionsForTabToNonFullscreen to avoid control offset being forced
+            // set to 0 before the render-driven animation kicks in.
+            boolean allowRenderDrivenShowConstraint =
+                    ChromeFeatureList.sBrowserControlsRenderDrivenShowConstraint.isEnabled();
+            boolean renderDrivenShowConstraint =
+                    allowRenderDrivenShowConstraint && canAnimateNativeBrowserControls();
+            if (!renderDrivenShowConstraint) {
+                setPositionsForTabToNonFullscreen();
+            }
+
+            // TODO(https://crbug.com/449011189): Maybe cleanup
+            if (allowRenderDrivenShowConstraint) {
+                RecordHistogram.recordBooleanHistogram(
+                        "Android.BrowserControls.RenderDrivenShowConstraint",
+                        renderDrivenShowConstraint);
+            }
+
+            // If controls become locked, it's possible we've previously delayed
+            // actually setting visibility until a touch event is over. In this case, we
+            // need to trigger an update again now, which should go through due to
+            // constraints.
+            scheduleVisibilityUpdate();
+        }
+
+        // From https://crbug.com/452885338, https://crbug.com/461532432: When changing
+        // controls visibility when exiting fullscreen, the visibility change might not
+        // honor a redraw. We do this through forcing a relayout to avoid the toolbar
+        // remains hidden.
+        if ((constraints == BrowserControlsState.SHOWN || constraints == BrowserControlsState.BOTH)
+                && getAndroidControlsVisibility() != View.VISIBLE) {
+            mForceRelayoutOnVisibilityChange = true;
+            scheduleVisibilityUpdate();
+        }
+    }
+
+    private void notifyOffsetTagsChanged(
             BrowserControlsOffsetTagsInfo oldOffsetTagsInfo,
             BrowserControlsOffsetTagsInfo offsetTagsInfo,
             @BrowserControlsState int constraints) {
         for (BrowserControlsStateProvider.Observer obs : mControlsObservers) {
-            obs.onControlsConstraintsChanged(oldOffsetTagsInfo, offsetTagsInfo, constraints);
+            obs.onOffsetTagsInfoChanged(
+                    oldOffsetTagsInfo,
+                    offsetTagsInfo,
+                    constraints,
+                    shouldUpdateOffsetsWhenConstraintsChange(constraints));
         }
     }
 
@@ -960,6 +1059,7 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         resetControlsOffsetOverridden();
 
         Tab tab = getTab();
+        assert tab != null;
         if (SadTab.isShowing(tab) || tab.isNativePage()) {
             showAndroidControls(false);
         } else {
@@ -1228,14 +1328,14 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         }
 
         OffsetTagConstraints newTopConstraints =
-                new OffsetTagConstraints(
-                        0, 0, minY - mControlContainer.getToolbarHairlineHeight(), maxY);
+                new OffsetTagConstraints(0, 0, minY - getTopControlsHairlineHeight(), maxY);
         OffsetTagConstraints newContentConstraints = new OffsetTagConstraints(0, 0, minY, maxY);
         BrowserControlsOffsetTagConstraints constraints =
                 new BrowserControlsOffsetTagConstraints(
                         newTopConstraints,
                         newContentConstraints,
                         mOffsetTagDefinitions.getConstraints().getBottomControlsConstraints());
+        constraints.assertAndFixConstraints("BrowserControlsManager updating top constraints ");
         updateOffsetTagDefinitions(
                 new BrowserControlsOffsetTagDefinitions(
                         mOffsetTagDefinitions.getTags(), constraints));
@@ -1245,6 +1345,10 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
             int oldHeight, int oldMinHeight, int newHeight, int newMinHeight) {
         int minY = 0;
         int maxY = newHeight - newMinHeight;
+
+        // crbug.com/406429149: unlike other browser controls, the height for the custom tabs bottom
+        // controls is inclusive of the shadow's height, so newHeight can be negative.
+        maxY = Math.max(0, maxY);
 
         // See comment in updateTopControlsOffsetTagConstraints(), the logic is similar.
         if (mHasBottomControlsHeightAnimation) {
@@ -1257,16 +1361,14 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
             }
         }
 
-        OffsetTagConstraints currentBottomConstraints =
-                mOffsetTagDefinitions.getConstraints().getBottomControlsConstraints();
-        int additionalHeight = (int) currentBottomConstraints.maxY() - (oldHeight - oldMinHeight);
         OffsetTagConstraints newBottomConstraints =
-                new OffsetTagConstraints(0, 0, minY, maxY + additionalHeight);
+                new OffsetTagConstraints(0, 0, minY, maxY + mBottomControlsAdditionalHeight);
         BrowserControlsOffsetTagConstraints constraints =
                 new BrowserControlsOffsetTagConstraints(
                         mOffsetTagDefinitions.getConstraints().getTopControlsConstraints(),
                         mOffsetTagDefinitions.getConstraints().getContentConstraints(),
                         newBottomConstraints);
+        constraints.assertAndFixConstraints("BrowserControlsManager updating bottom constraints ");
         updateOffsetTagDefinitions(
                 new BrowserControlsOffsetTagDefinitions(
                         mOffsetTagDefinitions.getTags(), constraints));
@@ -1281,10 +1383,29 @@ public class BrowserControlsManager implements ActivityStateListener, BrowserCon
         if (mTabControlsObserver != null) mTabControlsObserver.destroy();
     }
 
+    /**
+     * Disables locking the top control height. Used in TWAs with display modes that want
+     * flexibility on whether to show a custom tab bar (notably MINIMAL_UI and
+     * WINDOW_CONTROLS_OVERLAY).
+     */
+    public void disableSyncMinHeightWithTotalHeight() {
+        mDisableSyncMinHeightWithTotalHeight = true;
+    }
+
+    private boolean doSyncMinHeightWithTotalHeight() {
+        // When V2 flag is enabled, this logic is coordinated in TopControlsStacker.
+        if (BrowserControlsUtils.doSyncMinHeightWithTotalHeightV2(mActivity)) return false;
+        if (mDisableSyncMinHeightWithTotalHeight) return false;
+
+        return BrowserControlsUtils.doSyncMinHeightWithTotalHeight(mActivity);
+    }
+
+    @NullUnmarked
     public TabModelSelectorTabObserver getTabControlsObserverForTesting() {
         return mTabControlsObserver;
     }
 
+    @NullUnmarked
     ValueAnimator getControlsAnimatorForTesting() {
         return mControlsAnimator;
     }

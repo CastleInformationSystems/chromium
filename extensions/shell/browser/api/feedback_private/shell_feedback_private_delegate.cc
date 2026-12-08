@@ -6,7 +6,7 @@
 
 #include <string>
 
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/values.h"
 #include "build/chromeos_buildflags.h"
 #include "components/feedback/content/feedback_uploader_factory.h"
@@ -21,7 +21,7 @@ namespace extensions {
 ShellFeedbackPrivateDelegate::ShellFeedbackPrivateDelegate() = default;
 ShellFeedbackPrivateDelegate::~ShellFeedbackPrivateDelegate() = default;
 
-base::Value::Dict ShellFeedbackPrivateDelegate::GetStrings(
+base::DictValue ShellFeedbackPrivateDelegate::GetStrings(
     content::BrowserContext* browser_context,
     bool from_crash) const {
   NOTIMPLEMENTED();

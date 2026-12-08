@@ -31,6 +31,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/permission_controller_delegate.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/ssl_status.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_client.h"
@@ -63,8 +64,10 @@
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/clipboard_non_backed.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/gl/gl_switches.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
 
 #if !BUILDFLAG(IS_FUCHSIA)
@@ -277,28 +280,28 @@ IN_PROC_BROWSER_TEST_F(HeadlessBrowserTestWithProxy, MAYBE_SetProxyConfig) {
   EXPECT_TRUE(browser_context->GetAllWebContents().empty());
 }
 
-IN_PROC_BROWSER_TEST_F(HeadlessBrowserTest, WebGLSupported) {
+// WebGL is not guaranteed to be supported everywhere except when using
+// --enable-unsafe-swiftshader.
+class HeadlessWebGLAvailabilityTest : public HeadlessBrowserTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    command_line->AppendSwitch(::switches::kEnableUnsafeSwiftShader);
+    HeadlessBrowserTest::SetUpCommandLine(command_line);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(HeadlessWebGLAvailabilityTest, WebGLSupported) {
   HeadlessBrowserContext* browser_context =
       browser()->CreateBrowserContextBuilder().Build();
 
   HeadlessWebContents* web_contents =
       browser_context->CreateWebContentsBuilder().Build();
 
-  bool expected_support = true;
-#if BUILDFLAG(IS_APPLE)
-  LOG(INFO) << "CPU type: " << static_cast<int>(base::mac::GetCPUType());
-  if (base::mac::GetCPUType() == base::mac::CPUType::kArm) {
-    expected_support = false;
-  }
-#elif BUILDFLAG(IS_WIN) && defined(ARCH_CPU_ARM64)
-  expected_support = false;
-#endif  // BUILDFLAG(IS_APPLE)
-
   EXPECT_THAT(
       EvaluateScript(web_contents,
                      "(document.createElement('canvas').getContext('webgl')"
                      "    instanceof WebGLRenderingContext)"),
-      DictHasValue("result.result.value", expected_support));
+      DictHasValue("result.result.value", true));
 }
 
 IN_PROC_BROWSER_TEST_F(HeadlessBrowserTest, ClipboardCopyPasteText) {
@@ -323,8 +326,8 @@ IN_PROC_BROWSER_TEST_F(HeadlessBrowserTest, ClipboardCopyPasteText) {
       ui::ScopedClipboardWriter writer(buffer);
       writer.WriteText(paste_text);
     }
-    std::u16string copy_text;
-    clipboard->ReadText(buffer, /* data_dst = */ nullptr, &copy_text);
+    std::u16string copy_text = ui::clipboard_test_util::ReadText(
+        clipboard, buffer, /* data_dst = */ nullptr);
     EXPECT_EQ(paste_text, copy_text);
   }
 
@@ -333,8 +336,8 @@ IN_PROC_BROWSER_TEST_F(HeadlessBrowserTest, ClipboardCopyPasteText) {
     if (!ui::Clipboard::IsSupportedClipboardBuffer(buffer)) {
       continue;
     }
-    std::u16string copy_text;
-    clipboard->ReadText(buffer, /* data_dst = */ nullptr, &copy_text);
+    std::u16string copy_text = ui::clipboard_test_util::ReadText(
+        clipboard, buffer, /* data_dst = */ nullptr);
     EXPECT_EQ(paste_text, copy_text);
   }
 }
@@ -350,44 +353,6 @@ IN_PROC_BROWSER_TEST_F(HeadlessBrowserTest, DefaultSizes) {
 
   const int expected_width = kDefaultOptions.window_size.width();
   const int expected_height = kDefaultOptions.window_size.height();
-
-  EXPECT_THAT(EvaluateScript(web_contents, "screen.width"),
-              DictHasValue("result.result.value", expected_width));
-  EXPECT_THAT(EvaluateScript(web_contents, "screen.height"),
-              DictHasValue("result.result.value", expected_height));
-
-  EXPECT_THAT(EvaluateScript(web_contents, "window.outerWidth"),
-              DictHasValue("result.result.value", expected_width));
-  EXPECT_THAT(EvaluateScript(web_contents, "window.outerHeight"),
-              DictHasValue("result.result.value", expected_height));
-
-  EXPECT_THAT(EvaluateScript(web_contents, "window.innerWidth"),
-              DictHasValue("result.result.value", expected_width));
-  EXPECT_THAT(EvaluateScript(web_contents, "window.innerHeight"),
-              DictHasValue("result.result.value", expected_height));
-}
-
-class HeadlessBrowserWindowSizeTest : public HeadlessBrowserTest {
- public:
-  static constexpr gfx::Size kWindowSize = {1920, 1080};
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    HeadlessBrowserTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitchASCII(
-        switches::kWindowSize,
-        base::StringPrintf("%u,%u", kWindowSize.width(), kWindowSize.height()));
-  }
-};
-
-IN_PROC_BROWSER_TEST_F(HeadlessBrowserWindowSizeTest, WindowSize) {
-  HeadlessBrowserContext* browser_context =
-      browser()->CreateBrowserContextBuilder().Build();
-
-  HeadlessWebContents* web_contents =
-      browser_context->CreateWebContentsBuilder().Build();
-
-  const int expected_width = kWindowSize.width();
-  const int expected_height = kWindowSize.height();
 
   EXPECT_THAT(EvaluateScript(web_contents, "screen.width"),
               DictHasValue("result.result.value", expected_width));
@@ -502,7 +467,7 @@ class CrashReporterTest : public HeadlessBrowserTest,
                             base::Unretained(this)));
   }
 
-  void OnTargetCrashed(const base::Value::Dict&) { FinishAsynchronousTest(); }
+  void OnTargetCrashed(const base::DictValue&) { FinishAsynchronousTest(); }
 
  protected:
   raw_ptr<content::WebContents> web_contents_ = nullptr;
@@ -582,7 +547,10 @@ IN_PROC_BROWSER_TEST_F(HeadlessBrowserTest, PermissionManagerAlwaysASK) {
   // Check that the permission manager returns ASK for a given permission type.
   EXPECT_EQ(blink::mojom::PermissionStatus::ASK,
             permission_controller_delegate->GetPermissionStatus(
-                blink::PermissionType::NOTIFICATIONS, url, url));
+                content::PermissionDescriptorUtil::
+                    CreatePermissionDescriptorForPermissionType(
+                        blink::PermissionType::NOTIFICATIONS),
+                url, url));
 }
 
 class BrowserTargetTracingTest : public HeadlessBrowserTest {
@@ -614,12 +582,12 @@ class BrowserTargetTracingTest : public HeadlessBrowserTest {
   }
 
  private:
-  void OnTracingStarted(base::Value::Dict) {
+  void OnTracingStarted(base::DictValue) {
     browser_devtools_client_.SendCommand("Tracing.end");
   }
 
-  void OnDataCollected(const base::Value::Dict& params) {
-    const base::Value::List* value_list =
+  void OnDataCollected(const base::DictValue& params) {
+    const base::ListValue* value_list =
         params.FindListByDottedPath("params.value");
     ASSERT_NE(value_list, nullptr);
     for (const auto& value : *value_list) {
@@ -627,7 +595,7 @@ class BrowserTargetTracingTest : public HeadlessBrowserTest {
     }
   }
 
-  void OnTracingComplete(const base::Value::Dict&) {
+  void OnTracingComplete(const base::DictValue&) {
     EXPECT_LT(0u, tracing_data_.size());
 
     FinishAsynchronousTest();
@@ -635,7 +603,7 @@ class BrowserTargetTracingTest : public HeadlessBrowserTest {
 
   SimpleDevToolsProtocolClient browser_devtools_client_;
 
-  base::Value::List tracing_data_;
+  base::ListValue tracing_data_;
 };
 
 // Flaky, http://crbug.com/1269261.

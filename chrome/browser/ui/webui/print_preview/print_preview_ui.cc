@@ -46,7 +46,6 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/grit/generated_resources.h"
-#include "chrome/grit/pdf_resources_map.h"
 #include "chrome/grit/print_preview_resources.h"
 #include "chrome/grit/print_preview_resources_map.h"
 #include "components/device_event_log/device_event_log.h"
@@ -66,6 +65,7 @@
 #include "printing/mojom/print.mojom.h"
 #include "printing/nup_parameters.h"
 #include "printing/print_job_constants.h"
+#include "printing/printing_features.h"
 #include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/webui/web_ui_util.h"
@@ -161,7 +161,9 @@ void AddPrintPreviewStrings(content::WebUIDataSource* source) {
        IDS_PRINT_PREVIEW_ADVANCED_SETTINGS_DIALOG_TITLE},
       {"advancedSettingsSearchBoxPlaceholder",
        IDS_PRINT_PREVIEW_ADVANCED_SETTINGS_SEARCH_BOX_PLACEHOLDER},
+#if BUILDFLAG(IS_CHROMEOS)
       {"borderlessLabel", IDS_PRINT_PREVIEW_BORDERLESS_LABEL},
+#endif
       {"bottom", IDS_PRINT_PREVIEW_BOTTOM_MARGIN_LABEL},
       {"cancel", IDS_CANCEL},
       {"clearSearch", IDS_CLEAR_SEARCH},
@@ -189,7 +191,9 @@ void AddPrintPreviewStrings(content::WebUIDataSource* source) {
       {"managedSettings", IDS_PRINT_PREVIEW_MANAGED_SETTINGS_TEXT},
       {"marginsLabel", IDS_PRINT_PREVIEW_MARGINS_LABEL},
       {"mediaSizeLabel", IDS_PRINT_PREVIEW_MEDIA_SIZE_LABEL},
+#if BUILDFLAG(IS_CHROMEOS)
       {"mediaTypeLabel", IDS_PRINT_PREVIEW_MEDIA_TYPE_LABEL},
+#endif
       {"minimumMargins", IDS_PRINT_PREVIEW_MINIMUM_MARGINS},
       {"moreOptionsLabel", IDS_MORE_OPTIONS_LABEL},
       {"newShowAdvancedOptions", IDS_PRINT_PREVIEW_NEW_SHOW_ADVANCED_OPTIONS},
@@ -199,6 +203,7 @@ void AddPrintPreviewStrings(content::WebUIDataSource* source) {
       {"noMargins", IDS_PRINT_PREVIEW_NO_MARGINS},
       {"nonIsotropicDpiItemLabel",
        IDS_PRINT_PREVIEW_NON_ISOTROPIC_DPI_ITEM_LABEL},
+      {"optionActualSize", IDS_PRINT_PREVIEW_OPTION_ACTUAL_SIZE},
       {"optionAllPages", IDS_PRINT_PREVIEW_OPTION_ALL_PAGES},
       {"optionBackgroundColorsAndImages",
        IDS_PRINT_PREVIEW_OPTION_BACKGROUND_COLORS_AND_IMAGES},
@@ -316,9 +321,8 @@ void AddPrintPreviewStrings(content::WebUIDataSource* source) {
 #endif
 
   // Register strings for the PDF viewer, so that $i18n{} replacements work.
-  base::Value::Dict pdf_strings;
-  pdf_extension_util::AddStrings(
-      pdf_extension_util::PdfViewerContext::kPrintPreview, &pdf_strings);
+  base::DictValue pdf_strings = pdf_extension_util::GetStrings(
+      pdf_extension_util::PdfViewerContext::kPrintPreview);
   source->AddLocalizedStrings(pdf_strings);
 }
 
@@ -331,13 +335,17 @@ void AddPrintPreviewFlags(content::WebUIDataSource* source, Profile* profile) {
   source->AddBoolean("useSystemDefaultPrinter", system_default_printer);
 #endif
 
+  source->AddBoolean("alignPdfDefaultPrintSettingsWithHTML",
+                     base::FeatureList::IsEnabled(
+                         features::kAlignPdfDefaultPrintSettingsWithHTML));
+
   source->AddBoolean(
       "isEnterpriseManaged",
       policy::ManagementServiceFactory::GetForPlatform()->IsManaged());
 
-  source->AddBoolean("isBorderlessPrintingEnabled", BUILDFLAG(IS_CHROMEOS));
 
 #if BUILDFLAG(IS_CHROMEOS)
+  source->AddBoolean("isBorderlessPrintingEnabled", true);
   source->AddBoolean("isUseManagedPrintJobOptionsInPrintPreviewEnabled",
                      base::FeatureList::IsEnabled(
                          ::features::kUseManagedPrintJobOptionsInPrintPreview));
@@ -365,7 +373,8 @@ void CreateAndAddPrintPreviewUISource(Profile* profile) {
       base::StrCat({webui::kDefaultTrustedTypesPolicies,
                     " print-preview-plugin-loader;"}));
   AddPrintPreviewStrings(source);
-  source->AddResourcePaths(kPdfResources);
+  source->AddResourcePaths(pdf_extension_util::GetResources(
+      pdf_extension_util::PdfViewerContext::kPrintPreview));
   SetupPrintPreviewPlugin(source);
   AddPrintPreviewFlags(source, profile);
 }
@@ -408,7 +417,7 @@ bool PrintPreviewUIConfig::IsWebUIEnabled(
 }
 
 bool PrintPreviewUIConfig::ShouldHandleURL(const GURL& url) {
-  return url.path() == "/" || url.path() == "/test_loader.html";
+  return url.GetPath() == "/" || url.GetPath() == "/test_loader.html";
 }
 
 PrintPreviewUIConfig::~PrintPreviewUIConfig() = default;
@@ -494,10 +503,9 @@ void PrintPreviewUI::ClearPreviewUIId() {
   id_.reset();
 }
 
-void PrintPreviewUI::GetPrintPreviewDataForIndex(
-    int index,
-    scoped_refptr<base::RefCountedMemory>* data) const {
-  PrintPreviewDataService::GetInstance()->GetDataEntry(*id_, index, data);
+scoped_refptr<base::RefCountedMemory>
+PrintPreviewUI::GetPrintPreviewDataForIndex(int index) const {
+  return PrintPreviewDataService::GetInstance()->GetDataEntry(*id_, index);
 }
 
 void PrintPreviewUI::SetPrintPreviewDataForIndex(
@@ -894,7 +902,7 @@ void PrintPreviewUI::DidGetDefaultPageLayout(
     return;
   }
 
-  base::Value::Dict layout;
+  base::DictValue layout;
   layout.Set(kSettingMarginTop, page_layout_in_points->margin_top);
   layout.Set(kSettingMarginLeft, page_layout_in_points->margin_left);
   layout.Set(kSettingMarginBottom, page_layout_in_points->margin_bottom);

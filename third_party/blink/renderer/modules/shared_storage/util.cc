@@ -6,8 +6,11 @@
 
 #include "base/feature_list.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "components/aggregation_service/aggregation_coordinator_utils.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+#include "services/network/public/mojom/shared_storage.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/shared_storage/shared_storage_utils.h"
 #include "third_party/blink/public/mojom/shared_storage/shared_storage.mojom-blink.h"
@@ -36,7 +39,24 @@ bool StringFromV8(v8::Isolate* isolate, v8::Local<v8::Value> val, String* out) {
 }
 
 bool IsReservedLockName(const String& lock_name) {
-  return lock_name.StartsWith('-');
+  return lock_name.starts_with('-');
+}
+
+bool IsValidSharedStorageBatchUpdateMethodsArgument(
+    const Vector<
+        network::mojom::blink::SharedStorageModifierMethodWithOptionsPtr>&
+        methods_with_options) {
+  if (!base::FeatureList::IsEnabled(
+          network::features::kSharedStorageTransactionalBatchUpdate)) {
+    return true;
+  }
+
+  for (const auto& method : methods_with_options) {
+    if (method->with_lock) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool CheckBrowsingContextIsValid(ScriptState& script_state,
@@ -90,7 +110,7 @@ bool CheckPrivateAggregationConfig(
     mojom::blink::PrivateAggregationConfigPtr& out_private_aggregation_config) {
   out_private_aggregation_config = mojom::blink::PrivateAggregationConfig::New();
 
-  WTF::String& out_context_id = out_private_aggregation_config->context_id;
+  String& out_context_id = out_private_aggregation_config->context_id;
   scoped_refptr<const SecurityOrigin>& out_aggregation_coordinator_origin =
       out_private_aggregation_config->aggregation_coordinator_origin;
   uint32_t& out_filtering_id_max_bytes =
@@ -171,21 +191,29 @@ bool CheckPrivateAggregationConfig(
         options.privateAggregationConfig()->filteringIdMaxBytes());
   }
 
-  if (options.privateAggregationConfig()->hasMaxContributions() &&
-      base::FeatureList::IsEnabled(
+  if (base::FeatureList::IsEnabled(
           features::kPrivateAggregationApiMaxContributions)) {
-    const auto requested_max_contributions =
-        options.privateAggregationConfig()->maxContributions();
-    if (requested_max_contributions == 0) {
-      resolver.Reject(V8ThrowDOMException::CreateOrEmpty(
-          script_state.GetIsolate(), DOMExceptionCode::kDataError,
-          "maxContributions must be positive"));
-      return false;
+    base::UmaHistogramBoolean(
+        "Storage.SharedStorage.PrivateAggregationConfig.HasMaxContributions",
+        options.privateAggregationConfig()->hasMaxContributions());
+    if (options.privateAggregationConfig()->hasMaxContributions()) {
+      const auto requested_max_contributions =
+          options.privateAggregationConfig()->maxContributions();
+      base::UmaHistogramCounts10000(
+          "Storage.SharedStorage.PrivateAggregationConfig."
+          "RequestedMaxContributions",
+          requested_max_contributions);
+      if (requested_max_contributions == 0) {
+        resolver.Reject(V8ThrowDOMException::CreateOrEmpty(
+            script_state.GetIsolate(), DOMExceptionCode::kDataError,
+            "maxContributions must be positive"));
+        return false;
+      }
+      const uint16_t max_contributions_clamped =
+          base::ClampedNumeric(requested_max_contributions);
+      out_private_aggregation_config->max_contributions =
+          max_contributions_clamped;
     }
-    const uint16_t max_contributions_clamped =
-        base::MakeClampedNum(requested_max_contributions);
-    out_private_aggregation_config->max_contributions =
-        max_contributions_clamped;
   }
 
   return true;

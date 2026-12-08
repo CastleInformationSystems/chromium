@@ -15,7 +15,7 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
@@ -464,6 +464,9 @@ class POLICY_EXPORT CloudPolicyValidator final
 
 using UserCloudPolicyValidator =
     CloudPolicyValidator<enterprise_management::CloudPolicySettings>;
+
+using ExtensionInstallCloudPolicyValidator =
+    CloudPolicyValidator<enterprise_management::ExtensionInstallPolicies>;
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 using ComponentCloudPolicyValidator =

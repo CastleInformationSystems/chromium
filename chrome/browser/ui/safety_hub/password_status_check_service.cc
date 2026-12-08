@@ -14,13 +14,16 @@
 #include "base/rand_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
+#include "base/values.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/password_manager/account_password_store_factory.h"
-#include "chrome/browser/password_manager/bulk_leak_check_service_factory.h"
+#include "chrome/browser/password_manager/factories/bulk_leak_check_service_factory.h"
 #include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/safety_hub/password_status_check_result.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_constants.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_prefs.h"
+#include "chrome/browser/ui/safety_hub/safety_hub_result.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
@@ -31,6 +34,9 @@
 #include "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "components/safety_check/features.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "content/public/browser/browser_thread.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/l10n/time_format.h"
@@ -42,19 +48,19 @@ namespace {
 // The map for each day to hold pref name as key and weight as the value.
 std::map<std::string, int> GetDayPrefWeightMap() {
   return {{safety_hub_prefs::kPasswordCheckMonWeight,
-           features::kPasswordCheckMonWeight.Get()},
+           safety_check::features::kPasswordCheckMonWeight.Get()},
           {safety_hub_prefs::kPasswordCheckTueWeight,
-           features::kPasswordCheckTueWeight.Get()},
+           safety_check::features::kPasswordCheckTueWeight.Get()},
           {safety_hub_prefs::kPasswordCheckWedWeight,
-           features::kPasswordCheckWedWeight.Get()},
+           safety_check::features::kPasswordCheckWedWeight.Get()},
           {safety_hub_prefs::kPasswordCheckThuWeight,
-           features::kPasswordCheckThuWeight.Get()},
+           safety_check::features::kPasswordCheckThuWeight.Get()},
           {safety_hub_prefs::kPasswordCheckFriWeight,
-           features::kPasswordCheckFriWeight.Get()},
+           safety_check::features::kPasswordCheckFriWeight.Get()},
           {safety_hub_prefs::kPasswordCheckSatWeight,
-           features::kPasswordCheckSatWeight.Get()},
+           safety_check::features::kPasswordCheckSatWeight.Get()},
           {safety_hub_prefs::kPasswordCheckSunWeight,
-           features::kPasswordCheckSunWeight.Get()}};
+           safety_check::features::kPasswordCheckSunWeight.Get()}};
 }
 
 // Password check will be scheduled randomly but based on the weights of the
@@ -69,18 +75,19 @@ base::TimeDelta FindNewCheckTime() {
   int tomorrow_day_of_week = tomorrow_midnight_exploded.day_of_week;
 
   // Hold the weights of days in a vector.
-  std::vector<int> weight_for_days{features::kPasswordCheckSunWeight.Get(),
-                                   features::kPasswordCheckMonWeight.Get(),
-                                   features::kPasswordCheckTueWeight.Get(),
-                                   features::kPasswordCheckWedWeight.Get(),
-                                   features::kPasswordCheckThuWeight.Get(),
-                                   features::kPasswordCheckFriWeight.Get(),
-                                   features::kPasswordCheckSatWeight.Get()};
+  std::vector<int> weight_for_days{
+      safety_check::features::kPasswordCheckSunWeight.Get(),
+      safety_check::features::kPasswordCheckMonWeight.Get(),
+      safety_check::features::kPasswordCheckTueWeight.Get(),
+      safety_check::features::kPasswordCheckWedWeight.Get(),
+      safety_check::features::kPasswordCheckThuWeight.Get(),
+      safety_check::features::kPasswordCheckFriWeight.Get(),
+      safety_check::features::kPasswordCheckSatWeight.Get()};
 
   // Generate weighted random distribution for the following N days, where N is
   // kBackgroundPasswordCheckInterval.
   const int update_interval_in_days =
-      features::kBackgroundPasswordCheckInterval.Get().InDays();
+      safety_check::features::kBackgroundPasswordCheckInterval.Get().InDays();
   std::vector<int> weights(update_interval_in_days);
   for (int i = 0; i < update_interval_in_days; i++) {
     int day_of_week = tomorrow_day_of_week + i;
@@ -128,7 +135,7 @@ bool ShouldFindNewCheckTime(Profile* profile) {
   //   },
   //   ...
   // }
-  const base::Value::Dict& check_schedule_dict = profile->GetPrefs()->GetDict(
+  const base::DictValue& check_schedule_dict = profile->GetPrefs()->GetDict(
       safety_hub_prefs::kBackgroundPasswordCheckTimeAndInterval);
 
   // If the check time is not set yet, a new check time should be found.
@@ -142,7 +149,7 @@ bool ShouldFindNewCheckTime(Profile* profile) {
   // If the current check interval length is different than the scheduled one, a
   // new check time should be found.
   base::TimeDelta update_interval =
-      features::kBackgroundPasswordCheckInterval.Get();
+      safety_check::features::kBackgroundPasswordCheckInterval.Get();
   std::optional<base::TimeDelta> interval_used_for_scheduling =
       base::ValueToTimeDelta(check_schedule_dict.Find(
           safety_hub_prefs::kPasswordCheckIntervalKey));
@@ -172,8 +179,8 @@ bool ShouldFindNewCheckTime(Profile* profile) {
 }
 
 // Helper functions for displaying passwords in the UI
-base::Value::Dict GetCompromisedPasswordCardData(int compromised_count) {
-  base::Value::Dict result;
+base::DictValue GetCompromisedPasswordCardData(int compromised_count) {
+  base::DictValue result;
 
   result.Set(safety_hub::kCardHeaderKey,
              l10n_util::GetPluralStringFUTF16(
@@ -188,8 +195,8 @@ base::Value::Dict GetCompromisedPasswordCardData(int compromised_count) {
   return result;
 }
 
-base::Value::Dict GetReusedPasswordCardData(int reused_count, bool signed_in) {
-  base::Value::Dict result;
+base::DictValue GetReusedPasswordCardData(int reused_count, bool signed_in) {
+  base::DictValue result;
 
   result.Set(safety_hub::kCardHeaderKey,
              l10n_util::GetPluralStringFUTF16(
@@ -205,8 +212,8 @@ base::Value::Dict GetReusedPasswordCardData(int reused_count, bool signed_in) {
   return result;
 }
 
-base::Value::Dict GetWeakPasswordCardData(int weak_count, bool signed_in) {
-  base::Value::Dict result;
+base::DictValue GetWeakPasswordCardData(int weak_count, bool signed_in) {
+  base::DictValue result;
 
   result.Set(safety_hub::kCardHeaderKey,
              l10n_util::GetPluralStringFUTF16(
@@ -222,8 +229,8 @@ base::Value::Dict GetWeakPasswordCardData(int weak_count, bool signed_in) {
   return result;
 }
 
-base::Value::Dict GetSafePasswordCardData(base::Time last_check) {
-  base::Value::Dict result;
+base::DictValue GetSafePasswordCardData(base::Time last_check) {
+  base::DictValue result;
 
   result.Set(safety_hub::kCardHeaderKey,
              l10n_util::GetPluralStringFUTF16(
@@ -250,8 +257,8 @@ base::Value::Dict GetSafePasswordCardData(base::Time last_check) {
   return result;
 }
 
-base::Value::Dict GetNoWeakOrReusedPasswordCardData(bool signed_in) {
-  base::Value::Dict result;
+base::DictValue GetNoWeakOrReusedPasswordCardData(bool signed_in) {
+  base::DictValue result;
   result.Set(
       safety_hub::kCardHeaderKey,
       l10n_util::GetStringUTF16(
@@ -267,8 +274,8 @@ base::Value::Dict GetNoWeakOrReusedPasswordCardData(bool signed_in) {
   return result;
 }
 
-base::Value::Dict GetNoPasswordCardData(bool password_saving_allowed) {
-  base::Value::Dict result;
+base::DictValue GetNoPasswordCardData(bool password_saving_allowed) {
+  base::DictValue result;
 
   result.Set(safety_hub::kCardHeaderKey,
              l10n_util::GetStringUTF16(
@@ -378,8 +385,8 @@ void PasswordStatusCheckService::StartRepeatedUpdates() {
   base::TimeDelta password_check_run_delta =
       GetScheduledPasswordCheckTime() - base::Time::Now();
   if (password_check_run_delta.is_negative()) {
-    password_check_run_delta =
-        base::RandTimeDeltaUpTo(features::kPasswordCheckOverdueInterval.Get());
+    password_check_run_delta = base::RandTimeDeltaUpTo(
+        safety_check::features::kPasswordCheckOverdueInterval.Get());
   }
 
   // Check compromised passwords with the interval of password_check_run_delta.
@@ -675,9 +682,9 @@ bool PasswordStatusCheckService::IsInfrastructureReady() const {
 void PasswordStatusCheckService::SetPasswordCheckSchedulePrefsWithInterval(
     base::Time check_time) {
   base::TimeDelta check_interval =
-      features::kBackgroundPasswordCheckInterval.Get();
+      safety_check::features::kBackgroundPasswordCheckInterval.Get();
 
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(safety_hub_prefs::kNextPasswordCheckTimeKey,
            base::TimeToValue(check_time));
   dict.Set(safety_hub_prefs::kPasswordCheckIntervalKey,
@@ -694,7 +701,7 @@ void PasswordStatusCheckService::SetPasswordCheckSchedulePrefsWithInterval(
 }
 
 base::Time PasswordStatusCheckService::GetScheduledPasswordCheckTime() const {
-  const base::Value::Dict& check_schedule_dict = profile_->GetPrefs()->GetDict(
+  const base::DictValue& check_schedule_dict = profile_->GetPrefs()->GetDict(
       safety_hub_prefs::kBackgroundPasswordCheckTimeAndInterval);
   std::optional<base::Time> check_time = base::ValueToTime(
       check_schedule_dict.Find(safety_hub_prefs::kNextPasswordCheckTimeKey));
@@ -704,7 +711,7 @@ base::Time PasswordStatusCheckService::GetScheduledPasswordCheckTime() const {
 
 base::TimeDelta PasswordStatusCheckService::GetScheduledPasswordCheckInterval()
     const {
-  const base::Value::Dict& check_schedule_dict = profile_->GetPrefs()->GetDict(
+  const base::DictValue& check_schedule_dict = profile_->GetPrefs()->GetDict(
       safety_hub_prefs::kBackgroundPasswordCheckTimeAndInterval);
   std::optional<base::TimeDelta> check_interval = base::ValueToTimeDelta(
       check_schedule_dict.Find(safety_hub_prefs::kPasswordCheckIntervalKey));
@@ -712,7 +719,7 @@ base::TimeDelta PasswordStatusCheckService::GetScheduledPasswordCheckInterval()
   return check_interval.value();
 }
 
-base::Value::Dict PasswordStatusCheckService::GetPasswordCardData(
+base::DictValue PasswordStatusCheckService::GetPasswordCardData(
     bool signed_in) {
   if (no_passwords_saved()) {
     bool password_saving_allowed = profile_->GetPrefs()->GetBoolean(
@@ -746,6 +753,15 @@ base::Value::Dict PasswordStatusCheckService::GetPasswordCardData(
   return GetNoWeakOrReusedPasswordCardData(signed_in);
 }
 
+base::DictValue PasswordStatusCheckService::GetPasswordCardData() {
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile_);
+  bool signed_in = identity_manager && identity_manager->HasPrimaryAccount(
+                                           signin::ConsentLevel::kSignin);
+
+  return GetPasswordCardData(signed_in);
+}
+
 void PasswordStatusCheckService::ScheduleCheckAndStartRepeatedUpdates() {
   // Set time for next password check and schedule the next run.
   base::Time scheduled_check_time = GetScheduledPasswordCheckTime();
@@ -754,7 +770,8 @@ void PasswordStatusCheckService::ScheduleCheckAndStartRepeatedUpdates() {
   // distance between subsequent checks.
   while (scheduled_check_time <
          base::Time::Now() + safety_hub::kMinTimeBetweenPasswordChecks) {
-    scheduled_check_time += features::kBackgroundPasswordCheckInterval.Get();
+    scheduled_check_time +=
+        safety_check::features::kBackgroundPasswordCheckInterval.Get();
   }
 
   SetPasswordCheckSchedulePrefsWithInterval(scheduled_check_time);
@@ -786,7 +803,7 @@ bool PasswordStatusCheckService::IsUpdateRunning() const {
 
 // TODO(crbug.com/40267370): Consider pass by value for GetCachedResult
 // functions.
-std::optional<std::unique_ptr<SafetyHubService::Result>>
+std::optional<std::unique_ptr<SafetyHubResult>>
 PasswordStatusCheckService::GetCachedResult() {
   if (latest_result_) {
     return std::make_unique<PasswordStatusCheckResult>(*latest_result_);

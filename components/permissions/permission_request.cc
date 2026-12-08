@@ -6,50 +6,54 @@
 
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "base/check.h"
+#include "base/feature_list.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "build/build_config.h"
-#include "components/permissions/features.h"
+#include "components/permissions/permission_decision.h"
+#include "components/permissions/permission_prompt_decision.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/request_type.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/url_formatter/elide_url.h"
+#include "content/public/browser/permission_controller.h"
+#include "content/public/browser/render_frame_host.h"
+#include "services/device/public/cpp/device_features.h"
+#include "ui/base/device_form_factor.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/gfx/text_elider.h"
 #include "ui/strings/grit/ui_strings.h"
 
 namespace permissions {
 
-PermissionRequest::PermissionRequest(
-    const GURL& requesting_origin,
-    RequestType request_type,
-    bool has_gesture,
-    PermissionDecidedCallback permission_decided_callback,
-    base::OnceClosure delete_callback)
-    : data_(
-          PermissionRequestData(request_type, has_gesture, requesting_origin)),
-      permission_decided_callback_(std::move(permission_decided_callback)),
-      delete_callback_(std::move(delete_callback)) {}
+namespace {
+
+bool AreGenericSensorExtraClassesEnabled() {
+  return base::FeatureList::IsEnabled(::features::kGenericSensorExtraClasses);
+}
+
+}  // namespace
 
 PermissionRequest::PermissionRequest(
-    PermissionRequestData request_data,
+    std::unique_ptr<PermissionRequestData> request_data,
     PermissionDecidedCallback permission_decided_callback,
-    base::OnceClosure delete_callback,
+    base::OnceClosure request_finished_callback,
     bool uses_automatic_embargo)
     : data_(std::move(request_data)),
       permission_decided_callback_(std::move(permission_decided_callback)),
-      delete_callback_(std::move(delete_callback)),
+      request_finished_callback_(std::move(request_finished_callback)),
       uses_automatic_embargo_(uses_automatic_embargo) {}
 
 PermissionRequest::~PermissionRequest() {
-  DCHECK(delete_callback_.is_null());
+  std::move(request_finished_callback_).Run();
 }
 
 RequestType PermissionRequest::request_type() const {
-  CHECK(data_.request_type);
-  return data_.request_type.value();
+  CHECK(data_->request_type);
+  return data_->request_type.value();
 }
 
 bool PermissionRequest::IsDuplicateOf(PermissionRequest* other_request) const {
@@ -61,7 +65,7 @@ base::WeakPtr<PermissionRequest> PermissionRequest::GetWeakPtr() {
   return weak_factory_.GetWeakPtr();
 }
 
-#if BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 PermissionRequest::AnnotatedMessageText::AnnotatedMessageText(
     std::u16string text,
     std::vector<std::pair<size_t, size_t>> bolded_ranges)
@@ -105,6 +109,15 @@ PermissionRequest::GetDialogAnnotatedMessageText(
     case RequestType::kIdleDetection:
       message_id = IDS_IDLE_DETECTION_INFOBAR_TEXT;
       break;
+    case RequestType::kLocalNetworkAccess:
+      message_id = IDS_LOCAL_NETWORK_ACCESS_INFOBAR_TEXT;
+      break;
+    case RequestType::kLocalNetwork:
+      message_id = IDS_LOCAL_NETWORK_INFOBAR_TEXT;
+      break;
+    case RequestType::kLoopbackNetwork:
+      message_id = IDS_LOOPBACK_NETWORK_INFOBAR_TEXT;
+      break;
     case RequestType::kMicStream:
       message_id = IDS_MEDIA_CAPTURE_AUDIO_ONLY_INFOBAR_TEXT;
       break;
@@ -120,10 +133,17 @@ PermissionRequest::GetDialogAnnotatedMessageText(
     case RequestType::kNotifications:
       message_id = IDS_NOTIFICATIONS_INFOBAR_TEXT;
       break;
+    case RequestType::kSensors:
+      message_id = AreGenericSensorExtraClassesEnabled()
+                       ? IDS_MOTION_AND_LIGHT_SENSORS_INFOBAR_TEXT
+                       : IDS_MOTION_SENSORS_INFOBAR_TEXT;
+      break;
+#if BUILDFLAG(IS_ANDROID)
     case RequestType::kProtectedMediaIdentifier:
       message_id =
           IDS_PROTECTED_MEDIA_IDENTIFIER_PER_ORIGIN_PROVISIONING_INFOBAR_TEXT;
       break;
+#endif  // BUILDFLAG(IS_ANDROID)
     case RequestType::kStorageAccess:
       // The SA prompt does not currently bold any part of its message.
       return AnnotatedMessageText(
@@ -145,15 +165,19 @@ PermissionRequest::GetDialogAnnotatedMessageText(
     case RequestType::kIdentityProvider:
       message_id = IDS_IDENTITY_PROVIDER_INFOBAR_TEXT;
       break;
+    case RequestType::kWindowManagement:
+      message_id = IDS_WINDOW_MANAGEMENT_INFOBAR_TEXT;
+      break;
   }
   DCHECK_NE(0, message_id);
 
-  // Only format origins bold iff it's one time allowable (which uses a new
-  // prompt design on Clank)
+  // Only format origins bold if it's one time allowable or on tablet (which
+  // uses a new prompt design on Clank)
   return GetDialogAnnotatedMessageText(
       requesting_origin_string_formatted, message_id, /*format_origin_bold=*/
-      permissions::PermissionUtil::DoesSupportTemporaryGrants(
-          GetContentSettingsType()));
+      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET ||
+          permissions::PermissionUtil::DoesSupportTemporaryGrants(
+              GetContentSettingsType()));
 }
 
 // static
@@ -176,17 +200,25 @@ PermissionRequest::GetDialogAnnotatedMessageText(
 
   return AnnotatedMessageText(text, bolded_ranges);
 }
-#endif
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 
 bool PermissionRequest::IsEmbeddedPermissionElementInitiated() const {
-  return data_.embedded_permission_element_initiated;
+  return data_->IsEmbeddedPermissionElementInitiated();
+}
+
+bool PermissionRequest::IsGeolocationElementInitiated() const {
+  return data_->IsGeolocationElementInitiated();
+}
+
+bool PermissionRequest::IsEligibleForHeuristicAutoGrant() const {
+  return data_->IsEligibleForHeuristicAutoGrant();
 }
 
 std::optional<gfx::Rect> PermissionRequest::GetAnchorElementPosition() const {
-  return data_.anchor_element_position;
+  return data_->GetAnchorElementPosition();
 }
 
-#if !BUILDFLAG(IS_ANDROID)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 bool PermissionRequest::IsConfirmationChipSupported() {
   return permissions::IsConfirmationChipSupported(request_type());
@@ -204,7 +236,13 @@ std::optional<std::u16string> PermissionRequest::GetRequestChipText(
     ChipTextType type) const {
   static base::NoDestructor<std::map<RequestType, std::vector<int>>> kMessageIds(
       {{RequestType::kArSession,
-        {IDS_AR_PERMISSION_CHIP, -1, -1, -1, -1, -1, -1, -1}},
+        {IDS_AR_PERMISSION_CHIP, -1,
+         IDS_PERMISSIONS_PERMISSION_ALLOWED_CONFIRMATION,
+         IDS_PERMISSIONS_PERMISSION_ALLOWED_ONCE_CONFIRMATION,
+         IDS_PERMISSIONS_PERMISSION_NOT_ALLOWED_CONFIRMATION,
+         IDS_PERMISSIONS_AR_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT,
+         IDS_PERMISSIONS_AR_ALLOWED_ONCE_CONFIRMATION_SCREENREADER_ANNOUNCEMENT,
+         IDS_PERMISSIONS_AR_NOT_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT}},
        {RequestType::kCameraStream,
         {IDS_MEDIA_CAPTURE_VIDEO_ONLY_PERMISSION_CHIP, -1,
          IDS_PERMISSIONS_PERMISSION_ALLOWED_CONFIRMATION,
@@ -278,6 +316,23 @@ std::optional<std::u16string> PermissionRequest::GetRequestChipText(
          IDS_PERMISSIONS_POINTER_LOCK_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT,
          IDS_PERMISSIONS_PERMISSION_ALLOWED_ONCE_CONFIRMATION,
          IDS_PERMISSIONS_POINTER_LOCK_NOT_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT}},
+       {RequestType::kSensors,
+        {AreGenericSensorExtraClassesEnabled()
+             ? IDS_MOTION_AND_LIGHT_SENSORS_PERMISSION_CHIP
+             : IDS_MOTION_SENSORS_PERMISSION_CHIP,
+         -1 /* QUIET_REQUEST not supported */,
+         IDS_PERMISSIONS_PERMISSION_ALLOWED_CONFIRMATION,
+         IDS_PERMISSIONS_PERMISSION_ALLOWED_ONCE_CONFIRMATION,
+         IDS_PERMISSIONS_PERMISSION_NOT_ALLOWED_CONFIRMATION,
+         AreGenericSensorExtraClassesEnabled()
+             ? IDS_PERMISSIONS_MOTION_AND_LIGHT_SENSORS_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT
+             : IDS_PERMISSIONS_MOTION_SENSORS_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT,
+         AreGenericSensorExtraClassesEnabled()
+             ? IDS_PERMISSIONS_MOTION_AND_LIGHT_SENSORS_ALLOWED_ONCE_CONFIRMATION_SCREENREADER_ANNOUNCEMENT
+             : IDS_PERMISSIONS_MOTION_SENSORS_ALLOWED_ONCE_CONFIRMATION_SCREENREADER_ANNOUNCEMENT,
+         AreGenericSensorExtraClassesEnabled()
+             ? IDS_PERMISSIONS_MOTION_AND_LIGHT_SENSORS_NOT_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT
+             : IDS_PERMISSIONS_MOTION_SENSORS_NOT_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT}},
        {RequestType::kStorageAccess,
         {IDS_SAA_PERMISSION_CHIP, -1,
          IDS_PERMISSIONS_PERMISSION_ALLOWED_CONFIRMATION, -1,
@@ -285,7 +340,13 @@ std::optional<std::u16string> PermissionRequest::GetRequestChipText(
          IDS_PERMISSIONS_SAA_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT, -1,
          IDS_PERMISSIONS_SAA_NOT_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT}},
        {RequestType::kVrSession,
-        {IDS_VR_PERMISSION_CHIP, -1, -1, -1, -1, -1, -1, -1}},
+        {IDS_VR_PERMISSION_CHIP, -1,
+         IDS_PERMISSIONS_PERMISSION_ALLOWED_CONFIRMATION,
+         IDS_PERMISSIONS_PERMISSION_ALLOWED_ONCE_CONFIRMATION,
+         IDS_PERMISSIONS_PERMISSION_NOT_ALLOWED_CONFIRMATION,
+         IDS_PERMISSIONS_VR_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT,
+         IDS_PERMISSIONS_VR_ALLOWED_ONCE_CONFIRMATION_SCREENREADER_ANNOUNCEMENT,
+         IDS_PERMISSIONS_VR_NOT_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT}},
        {RequestType::kWebAppInstallation,
         {IDS_WEB_APP_INSTALLATION_PERMISSION_CHIP, -1,
          IDS_PERMISSIONS_PERMISSION_ALLOWED_CONFIRMATION,
@@ -296,8 +357,9 @@ std::optional<std::u16string> PermissionRequest::GetRequestChipText(
          IDS_PERMISSIONS_WEB_INSTALL_NOT_ALLOWED_CONFIRMATION_SCREENREADER_ANNOUNCEMENT}}});
 
   auto messages = kMessageIds->find(request_type());
-  if (messages != kMessageIds->end() && messages->second[type] != -1)
+  if (messages != kMessageIds->end() && messages->second[type] != -1) {
     return l10n_util::GetStringUTF16(messages->second[type]);
+  }
 
   return std::nullopt;
 }
@@ -341,6 +403,15 @@ std::u16string PermissionRequest::GetMessageTextFragment() const {
     case RequestType::kLocalFonts:
       message_id = IDS_FONT_ACCESS_PERMISSION_FRAGMENT;
       break;
+    case RequestType::kLocalNetworkAccess:
+      message_id = IDS_LOCAL_NETWORK_ACCESS_PERMISSION_FRAGMENT;
+      break;
+    case RequestType::kLocalNetwork:
+      message_id = IDS_LOCAL_NETWORK_PERMISSION_FRAGMENT;
+      break;
+    case RequestType::kLoopbackNetwork:
+      message_id = IDS_LOOPBACK_NETWORK_PERMISSION_FRAGMENT;
+      break;
     case RequestType::kMicStream:
       message_id = IDS_MEDIA_CAPTURE_AUDIO_ONLY_PERMISSION_FRAGMENT;
       break;
@@ -352,6 +423,11 @@ std::u16string PermissionRequest::GetMessageTextFragment() const {
       break;
     case RequestType::kNotifications:
       message_id = IDS_NOTIFICATION_PERMISSIONS_FRAGMENT;
+      break;
+    case RequestType::kSensors:
+      message_id = AreGenericSensorExtraClassesEnabled()
+                       ? IDS_MOTION_AND_LIGHT_SENSORS_PERMISSION_FRAGMENT
+                       : IDS_MOTION_SENSORS_PERMISSION_FRAGMENT;
       break;
     case RequestType::kPointerLock:
       message_id = IDS_POINTER_LOCK_PERMISSIONS_FRAGMENT;
@@ -394,9 +470,13 @@ std::u16string PermissionRequest::GetMessageTextFragment() const {
   DCHECK_NE(0, message_id);
   return l10n_util::GetStringUTF16(message_id);
 }
-#endif
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 std::optional<std::u16string> PermissionRequest::GetAllowAlwaysText() const {
+  return std::nullopt;
+}
+
+std::optional<std::u16string> PermissionRequest::GetBlockText() const {
   return std::nullopt;
 }
 
@@ -404,47 +484,56 @@ bool PermissionRequest::ShouldUseTwoOriginPrompt() const {
   return request_type() == RequestType::kStorageAccess;
 }
 
-void PermissionRequest::PermissionGranted(bool is_one_time) {
+void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
+                                          bool is_one_time) {
   std::move(permission_decided_callback_)
-      .Run(CONTENT_SETTING_ALLOW, is_one_time,
-           /*is_final_decision=*/true);
+      .Run(PermissionPromptDecision{.overall_decision =
+                                        is_one_time
+                                            ? PermissionDecision::kAllowThisTime
+                                            : PermissionDecision::kAllow,
+                                    .prompt_options = prompt_options,
+                                    .is_final = true},
+           /*request_data=*/*data_);
 }
 
 void PermissionRequest::PermissionDenied() {
   std::move(permission_decided_callback_)
-      .Run(CONTENT_SETTING_BLOCK, /*is_one_time=*/false,
-           /*is_final_decision=*/true);
+      .Run(PermissionPromptDecision{.overall_decision =
+                                        PermissionDecision::kDeny,
+                                    .prompt_options = std::monostate(),
+                                    .is_final = true},
+           /*request_data=*/*data_);
 }
 
 void PermissionRequest::Cancelled(bool is_final_decision) {
   if (permission_decided_callback_) {
-    permission_decided_callback_.Run(CONTENT_SETTING_DEFAULT,
-                                     /*is_one_time=*/false, is_final_decision);
+    permission_decided_callback_.Run(
+        PermissionPromptDecision{.overall_decision = PermissionDecision::kNone,
+                                 .prompt_options = std::monostate(),
+                                 .is_final = is_final_decision},
+        /*request_data=*/*data_);
   }
 }
 
-void PermissionRequest::RequestFinished() {
-  std::move(delete_callback_).Run();
-}
-
 PermissionRequestGestureType PermissionRequest::GetGestureType() const {
-  return PermissionUtil::GetGestureType(data_.user_gesture);
+  return PermissionUtil::GetGestureType(data_->user_gesture);
 }
 
 const std::vector<std::string>&
 PermissionRequest::GetRequestedAudioCaptureDeviceIds() const {
-  return data_.requested_audio_capture_device_ids;
+  return data_->requested_audio_capture_device_ids;
 }
 
 const std::vector<std::string>&
 PermissionRequest::GetRequestedVideoCaptureDeviceIds() const {
-  return data_.requested_video_capture_device_ids;
+  return data_->requested_video_capture_device_ids;
 }
 
 ContentSettingsType PermissionRequest::GetContentSettingsType() const {
   auto type = RequestTypeToContentSettingsType(request_type());
-  if (type.has_value())
+  if (type.has_value()) {
     return type.value();
+  }
   return ContentSettingsType::DEFAULT;
 }
 
@@ -469,8 +558,27 @@ std::u16string PermissionRequest::GetPermissionNameTextFragment() const {
 
 void PermissionRequest::SetEmbeddedPermissionElementInitiatedForTesting(
     bool embedded_permission_element_initiated) {
-  data_.embedded_permission_element_initiated =
-      embedded_permission_element_initiated;
+  if (embedded_permission_element_initiated) {
+    data_->embedded_permission_request_descriptor =
+        blink::mojom::EmbeddedPermissionRequestDescriptor::New();
+  }
+}
+
+bool PermissionRequest::IsSourceSubscribedToPermissionChangeEvent(
+    content::PermissionController* controller) const {
+  DCHECK(controller);
+  content::RenderFrameHost* rfh =
+      content::RenderFrameHost::FromID(get_requesting_frame_id());
+
+  if (rfh == nullptr) {
+    return false;
+  }
+
+  blink::PermissionType permission_type =
+      permissions::PermissionUtil::ContentSettingsTypeToPermissionType(
+          GetContentSettingsType());
+
+  return controller->IsSubscribedToPermissionChangeEvent(permission_type, rfh);
 }
 
 }  // namespace permissions

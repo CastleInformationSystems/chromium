@@ -16,10 +16,12 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/prefs/pref_service.h"
 #include "components/spellcheck/browser/pref_names.h"
+#include "components/spellcheck/common/spellcheck_features.h"
 #include "components/spellcheck/common/spellcheck_result.h"
 #include "content/public/test/browser_task_environment.h"
 #include "net/base/load_flags.h"
@@ -168,7 +170,8 @@ TEST_P(SpellingServiceClientTest, RequestTextCheck) {
 
   network::URLLoaderCompletionStatus status;
   status.decoded_body_length = test_case.response_data.size();
-  GURL expected_request_url = client_.BuildEndpointUrl(test_case.request_type);
+  GURL expected_request_url =
+      client_.BuildEndpointUrl(&profile_, test_case.request_type);
   client_.test_url_loader_factory()->AddResponse(
       expected_request_url, std::move(head), test_case.response_data, status,
       Redirects(),
@@ -188,7 +191,7 @@ TEST_P(SpellingServiceClientTest, RequestTextCheck) {
                                      test_case.sanitized_request_text,
                                      test_case.corrected_text);
 
-  base::Value::List dictionary;
+  base::ListValue dictionary;
   dictionary.Append(test_case.language);
   pref->SetList(spellcheck::prefs::kSpellCheckDictionaries,
                 std::move(dictionary));
@@ -201,7 +204,7 @@ TEST_P(SpellingServiceClientTest, RequestTextCheck) {
   task_environment_.RunUntilIdle();
 
   // Verify that the expected endpoint was hit (REST vs RPC).
-  ASSERT_EQ(requested_url.path(), expected_request_url.path());
+  ASSERT_EQ(requested_url.GetPath(), expected_request_url.GetPath());
 
   // Verify the request content type was JSON. (The Spelling service returns
   // an internal server error when this content type is not JSON.)
@@ -213,7 +216,7 @@ TEST_P(SpellingServiceClientTest, RequestTextCheck) {
       intercepted_body, base::JSON_ALLOW_TRAILING_COMMAS);
   ASSERT_TRUE(value);
   ASSERT_TRUE(value->is_dict());
-  const base::Value::Dict& dict = value->GetDict();
+  const base::DictValue& dict = value->GetDict();
 
   EXPECT_FALSE(dict.FindString("method"));
   EXPECT_FALSE(dict.FindString("apiVersion"));
@@ -360,8 +363,7 @@ TEST_F(SpellingServiceClientTest, AvailableServices) {
   // SpellingServiceClient::IsAvailable() describes why this function returns
   // false for suggestions.) If there is no language set, then we
   // do not allow any remote.
-  pref->SetList(spellcheck::prefs::kSpellCheckDictionaries,
-                base::Value::List());
+  pref->SetList(spellcheck::prefs::kSpellCheckDictionaries, base::ListValue());
 
   EXPECT_FALSE(client_.IsAvailable(&profile_, kSuggest));
   EXPECT_FALSE(client_.IsAvailable(&profile_, kSpellcheck));
@@ -377,7 +379,7 @@ TEST_F(SpellingServiceClientTest, AvailableServices) {
   // If spellcheck is allowed, then suggest is not since spellcheck is a
   // superset of suggest.
   for (size_t i = 0; i < std::size(kSupported); ++i) {
-    base::Value::List dictionary;
+    base::ListValue dictionary;
     dictionary.Append(kSupported[i]);
     pref->SetList(spellcheck::prefs::kSpellCheckDictionaries,
                   std::move(dictionary));
@@ -396,7 +398,7 @@ TEST_F(SpellingServiceClientTest, AvailableServices) {
   });
   for (size_t i = 0; i < std::size(kUnsupported); ++i) {
     SCOPED_TRACE(std::string("Expected language ") + kUnsupported[i]);
-    base::Value::List dictionary;
+    base::ListValue dictionary;
     dictionary.Append(kUnsupported[i]);
     pref->SetList(spellcheck::prefs::kSpellCheckDictionaries,
                   std::move(dictionary));
@@ -411,4 +413,82 @@ TEST_F(SpellingServiceClientTest, AvailableServices) {
 TEST_F(SpellingServiceClientTest, ResponseErrorTest) {
   EXPECT_TRUE(client_.ParseResponseSuccess("{\"result\": {}}"));
   EXPECT_FALSE(client_.ParseResponseSuccess("{\"error\": {}}"));
+}
+
+// Verify that the default endpoint is used when the regional signal feature is
+// disabled.
+TEST_F(SpellingServiceClientTest, BuildEndpointUrlFeatureDisabled) {
+  PrefService* pref = profile_.GetPrefs();
+  pref->SetBoolean(spellcheck::prefs::kSpellCheckEnable, true);
+  pref->SetBoolean(spellcheck::prefs::kSpellCheckUseSpellingService, true);
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      spellcheck::kEnableSpellcheckRegionalSignal);
+  GURL url =
+      client_.BuildEndpointUrl(&profile_, SpellingServiceClient::SUGGEST);
+
+  EXPECT_NE(
+      url.spec().find("https://www.googleapis.com/spelling/v1/spelling/check"),
+      std::string::npos);
+}
+
+// Verify that the default endpoint is used when the regional signal feature is
+// enabled but no region preference is set.
+TEST_F(SpellingServiceClientTest, BuildEndpointUrlNoPreference) {
+  PrefService* pref = profile_.GetPrefs();
+  pref->SetBoolean(spellcheck::prefs::kSpellCheckEnable, true);
+  pref->SetBoolean(spellcheck::prefs::kSpellCheckUseSpellingService, true);
+
+  base::test::ScopedFeatureList feature_list(
+      spellcheck::kEnableSpellcheckRegionalSignal);
+  pref->SetInteger(spellcheck::prefs::kChromeDataRegionSetting, 0);
+  GURL url =
+      client_.BuildEndpointUrl(&profile_, SpellingServiceClient::SUGGEST);
+
+  EXPECT_NE(
+      url.spec().find("https://www.googleapis.com/spelling/v1/spelling/check"),
+      std::string::npos);
+}
+
+// Verify that the US endpoint is used when the regional signal feature is
+// enabled and the region is set to US.
+TEST_F(SpellingServiceClientTest, BuildEndpointUrlUS) {
+  PrefService* pref = profile_.GetPrefs();
+  pref->SetBoolean(spellcheck::prefs::kSpellCheckEnable, true);
+  pref->SetBoolean(spellcheck::prefs::kSpellCheckUseSpellingService, true);
+
+  base::test::ScopedFeatureList feature_list(
+      spellcheck::kEnableSpellcheckRegionalSignal);
+  pref->SetInteger(spellcheck::prefs::kChromeDataRegionSetting, 1);
+  GURL url =
+      client_.BuildEndpointUrl(&profile_, SpellingServiceClient::SUGGEST);
+
+  EXPECT_NE(url.spec().find("https://spelling-us.googleapis.com/spelling/"
+                            "v2/spelling/check"),
+            std::string::npos);
+
+  url = client_.BuildEndpointUrl(&profile_, SpellingServiceClient::SPELLCHECK);
+
+  EXPECT_NE(url.spec().find("https://spelling-us.googleapis.com/spelling/"
+                            "v2/spelling/check"),
+            std::string::npos);
+}
+
+// Verify that the EU endpoint is used when the regional signal feature is
+// enabled and the region is set to EU.
+TEST_F(SpellingServiceClientTest, BuildEndpointUrlEU) {
+  PrefService* pref = profile_.GetPrefs();
+  pref->SetBoolean(spellcheck::prefs::kSpellCheckEnable, true);
+  pref->SetBoolean(spellcheck::prefs::kSpellCheckUseSpellingService, true);
+
+  base::test::ScopedFeatureList feature_list(
+      spellcheck::kEnableSpellcheckRegionalSignal);
+  pref->SetInteger(spellcheck::prefs::kChromeDataRegionSetting, 2);
+  GURL url =
+      client_.BuildEndpointUrl(&profile_, SpellingServiceClient::SUGGEST);
+
+  EXPECT_NE(url.spec().find("https://spelling-eu.googleapis.com/spelling/"
+                            "v2/spelling/check"),
+            std::string::npos);
 }

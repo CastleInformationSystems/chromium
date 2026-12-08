@@ -91,7 +91,7 @@ bool GetManifestPath(HKEY root_key,
 
 // If the Host is an executable, we will invoke it directly to avoid problems
 // if CMD.exe is unavailable due to OS policy or other configuration issues
-// on the client. See https://crbug.com/335558 for details.
+// on the client. See https://crbug.com/41084583 for details.
 base::Process LaunchNativeExeDirectly(const std::wstring& command,
                                       base::LaunchOptions& options,
                                       const std::wstring& in_pipe_name,
@@ -108,7 +108,7 @@ base::Process LaunchNativeExeDirectly(const std::wstring& command,
   base::win::ScopedHandle stdout_file(
       ::CreateFileW(out_pipe_name.c_str(), FILE_WRITE_DATA | SYNCHRONIZE, 0,
                     &sa_attr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0));
-  if (!stdout_file.IsValid()) {
+  if (!stdout_file.is_valid()) {
     LOG(ERROR) << "Failed to open write handle for stdout.";
     return base::Process();
   }
@@ -116,7 +116,7 @@ base::Process LaunchNativeExeDirectly(const std::wstring& command,
   base::win::ScopedHandle stdin_file(
       ::CreateFileW(in_pipe_name.c_str(), FILE_READ_DATA | SYNCHRONIZE, 0,
                     &sa_attr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0));
-  if (!stdin_file.IsValid()) {
+  if (!stdin_file.is_valid()) {
     LOG(ERROR) << "Failed to open read handle for stdin.";
     return base::Process();
   }
@@ -223,7 +223,7 @@ std::optional<LaunchContext::ProcessState> LaunchContext::LaunchNativeProcess(
       PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED |
           FILE_FLAG_FIRST_PIPE_INSTANCE,
       PIPE_TYPE_BYTE, 1, kBufferSize, kBufferSize, kTimeoutMs, NULL));
-  if (!stdout_pipe.IsValid()) {
+  if (!stdout_pipe.is_valid()) {
     LOG(ERROR) << "Failed to create pipe " << out_pipe_name;
     return std::nullopt;
   }
@@ -233,7 +233,7 @@ std::optional<LaunchContext::ProcessState> LaunchContext::LaunchNativeProcess(
       PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED |
           FILE_FLAG_FIRST_PIPE_INSTANCE,
       PIPE_TYPE_BYTE, 1, kBufferSize, kBufferSize, kTimeoutMs, NULL));
-  if (!stdin_pipe.IsValid()) {
+  if (!stdin_pipe.is_valid()) {
     LOG(ERROR) << "Failed to create pipe " << in_pipe_name;
     return std::nullopt;
   }
@@ -316,7 +316,7 @@ void LaunchContext::ConnectPipes(base::ScopedPlatformFile read_file,
   process_watcher_.StartWatchingOnce(native_process_.Handle(), this);
 }
 
-void LaunchContext::OnReadStreamConnectResult(int net_error) {
+void LaunchContext::OnReadStreamConnectResult(net::Error net_error) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (net_error != net::OK) {
     // Failed to connect.
@@ -328,7 +328,7 @@ void LaunchContext::OnReadStreamConnectResult(int net_error) {
   OnPipeConnected();
 }
 
-void LaunchContext::OnWriteStreamConnectResult(int net_error) {
+void LaunchContext::OnWriteStreamConnectResult(net::Error net_error) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (net_error != net::OK) {
     // Failed to connect.

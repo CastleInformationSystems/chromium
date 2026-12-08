@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import type {DomIf} from 'chrome://new-tab-page/new_tab_page.js';
 import type {BackgroundImage, Theme} from 'chrome://new-tab-page/new_tab_page.mojom-webui.js';
 import {NtpBackgroundImageSource} from 'chrome://new-tab-page/new_tab_page.mojom-webui.js';
 import {getDeepActiveElement} from 'chrome://resources/js/util.js';
@@ -55,7 +54,7 @@ export function installMock<T extends object>(
 
 export function createBackgroundImage(url: string): BackgroundImage {
   return {
-    url: {url},
+    url: url,
     url2x: null,
     attributionUrl: null,
     size: null,
@@ -67,14 +66,21 @@ export function createBackgroundImage(url: string): BackgroundImage {
   };
 }
 
-export function createTheme({isDark = false, isBaseline = true} = {}): Theme {
+export function createTheme({
+  isDark = false,
+  isBaseline = true,
+  isGm3 = true,
+  backgroundColor = {
+    value: 0xffff0000,
+  },
+} = {}): Theme {
   const mostVisited = {
     backgroundColor: {value: 0xff00ff00},
     isDark,
     useWhiteTileIcon: false,
   };
   return {
-    backgroundColor: {value: 0xffff0000},
+    backgroundColor: backgroundColor,
     backgroundImage: null,
     backgroundImageAttributionUrl: null,
     backgroundImageAttribution1: '',
@@ -84,6 +90,7 @@ export function createTheme({isDark = false, isBaseline = true} = {}): Theme {
     logoColor: null,
     isBaseline: isBaseline,
     isDark,
+    isGm3,
     mostVisited: mostVisited,
     textColor: {value: 0xff0000ff},
     isCustomBackground: true,
@@ -96,11 +103,6 @@ export function initNullModule(): Promise<null> {
 
 export function createElement(): HTMLElement {
   return document.createElement('div');
-}
-
-export function render(element: HTMLElement) {
-  element.shadowRoot!.querySelectorAll<DomIf>('dom-if').forEach(
-      tmpl => tmpl.render());
 }
 
 export function capture(

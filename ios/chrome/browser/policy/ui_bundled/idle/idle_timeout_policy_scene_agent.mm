@@ -4,13 +4,14 @@
 
 #import "ios/chrome/browser/policy/ui_bundled/idle/idle_timeout_policy_scene_agent.h"
 
-#import <MaterialComponents/MaterialSnackbar.h>
 #import <UIKit/UIKit.h>
 
 #import "base/time/time.h"
+#import "components/enterprise/idle/idle_pref_names.h"
 #import "components/enterprise/idle/metrics.h"
 #import "components/policy/core/common/policy_pref_names.h"
-#import "components/prefs/pref_service.h"
+#import "components/signin/public/base/signin_pref_names.h"
+#import "components/signin/public/identity_manager/identity_manager.h"
 #import "ios/chrome/app/profile/profile_init_stage.h"
 #import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/browser/enterprise/model/idle/idle_service_observer_bridge.h"
@@ -21,15 +22,17 @@
 #import "ios/chrome/browser/policy/ui_bundled/idle/idle_timeout_policy_utils.h"
 #import "ios/chrome/browser/scoped_ui_blocker/ui_bundled/scoped_ui_blocker.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_ui_provider.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
-#import "ios/chrome/browser/shared/ui/util/snackbar_util.h"
+#import "ios/chrome/browser/shared/public/snackbar/snackbar_message.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
+#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/web/public/web_state.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -53,10 +56,10 @@
   // SceneUIProvider that provides the scene UI objects.
   id<SceneUIProvider> _sceneUIProvider;
 
-  // Handler for application commands.
-  __weak id<ApplicationCommands> _applicationHandler;
+  // Handler for scene commands.
+  __weak id<SceneCommands> _sceneHandler;
 
-  // Handler for application commands.
+  // Handler for scene commands.
   __weak id<SnackbarCommands> _snackbarHandler;
 
   // Service handling IdleTimeout and IdleTimeoutActions policies.
@@ -78,16 +81,16 @@
   UIWindow* _launchScreenWindow;
 }
 
-- (instancetype)
-       initWithSceneUIProvider:(id<SceneUIProvider>)sceneUIProvider
-    applicationCommandsHandler:(id<ApplicationCommands>)applicationHandler
-       snackbarCommandsHandler:(id<SnackbarCommands>)snackbarHandler
-                   idleService:(enterprise_idle::IdleService*)idleService
-                   mainBrowser:(Browser*)mainBrowser {
+- (instancetype)initWithSceneUIProvider:(id<SceneUIProvider>)sceneUIProvider
+                           sceneHandler:(id<SceneCommands>)sceneHandler
+                snackbarCommandsHandler:(id<SnackbarCommands>)snackbarHandler
+                            idleService:
+                                (enterprise_idle::IdleService*)idleService
+                            mainBrowser:(Browser*)mainBrowser {
   self = [super init];
   if (self) {
     _sceneUIProvider = sceneUIProvider;
-    _applicationHandler = applicationHandler;
+    _sceneHandler = sceneHandler;
     _snackbarHandler = snackbarHandler;
     _mainBrowser = mainBrowser;
     _idleService = idleService;
@@ -101,6 +104,7 @@
   // Tear down objects tied to the scene state before it is deleted.
   [self tearDownObservers];
   _mainBrowser = nullptr;
+  _idleService = nullptr;
   [self stopIdleTimeoutConfirmationCoordinator];
 }
 
@@ -129,12 +133,14 @@
 
 #pragma mark - IdleServiceObserving
 
-- (void)onIdleTimeoutInForeground {
+- (void)idleServiceDidTimeoutInForeground:
+    (enterprise_idle::IdleService*)idleService {
   [self maybeShowIdleTimeoutConfirmationDialog];
 }
 
-- (void)onIdleTimeoutOnStartup {
-  CHECK(_idleService->IsIdleTimeoutPolicySet());
+- (void)idleServiceDidTimeoutOnStartup:
+    (enterprise_idle::IdleService*)idleService {
+  CHECK(idleService->IsIdleTimeoutPolicySet());
   // Any window can display the snackbar after actions run on startup or
   // reforeground. The differentiating factor in this case will be which scene
   // enters foreground first.
@@ -142,13 +148,15 @@
   [self showExtendedLaunchScreenWindow];
 }
 
-- (void)onIdleTimeoutActionsCompleted {
+- (void)idleServiceDidCompleteActions:
+    (enterprise_idle::IdleService*)idleService {
   [self maybeDismissExtendedLaunchScreenWindowIfDisplayed];
   [self maybeShowPostActionSnackbar];
 }
 
-- (void)onApplicationWillEnterBackground {
-  CHECK(_idleService->IsIdleTimeoutPolicySet());
+- (void)idleServiceWillEnterBackground:
+    (enterprise_idle::IdleService*)idleService {
+  CHECK(idleService->IsIdleTimeoutPolicySet());
   [self stopIdleTimeoutConfirmationCoordinator];
   // When the app is moving to the background -> Show the launch screen. This
   // needs to be done now instead of when we are sure the app will be idle on
@@ -188,10 +196,6 @@
 
 - (void)tearDownObservers {
   _idleServiceObserverBridge.reset();
-}
-
-- (PrefService*)prefService {
-  return _mainBrowser->GetProfile()->GetPrefs();
 }
 
 // Returns whether the scene and app states allow for the idle timeout snackbar
@@ -236,6 +240,7 @@
       enterprise_idle::GetIdleTimeoutActionsSnackbarMessageId(
           _idleService->GetLastActionSet());
   CHECK(messageId) << "There is no snackbar message for the set of actions";
+
   NSString* messageText = l10n_util::GetNSString(*messageId);
 
   // Delay showing the snackbar message when voice over is on because other
@@ -257,8 +262,9 @@
 }
 
 - (void)showSnackbar:(NSString*)messageText {
-  MDCSnackbarMessage* message = CreateSnackbarMessage(messageText);
-  message.duration = kIdleTimeoutSnackbarDuration;
+  SnackbarMessage* message =
+      [[SnackbarMessage alloc] initWithTitle:messageText];
+  message.duration = kIdleTimeoutSnackbarDuration.InSeconds();
   message.accessibilityLabel = messageText;
   [_snackbarHandler showSnackbarMessage:message];
 }
@@ -294,11 +300,6 @@
 // 1. the UI is available
 // 2. it was never shown or if a scene displaying the dialog
 // was closed and anoher foregrouded window remained open.
-// TODO(crbug.com/364574533): `showIdleTimeoutConfirmation` will be called from
-// `sceneStateDidHideModalOverlay` in the case of multiple profiles when the
-// window that shows the _uiBlocker is closed. Call
-// `stopPresentingAndRunActionsAfterwards` without showing the dialog for <1
-// second as it looks buggy when this happens.
 - (void)maybeShowIdleTimeoutConfirmationDialog {
   // Initially set the pending snackbar flag to false in case it was set on
   // startup but actions failed to complete.
@@ -319,7 +320,7 @@
   _UIBlocker = std::make_unique<ScopedUIBlocker>(self.sceneState,
                                                  UIBlockerExtent::kApplication);
   __weak __typeof(self) weakSelf = self;
-  [_applicationHandler dismissModalDialogsWithCompletion:^{
+  [_sceneHandler dismissModalDialogsWithCompletion:^{
     [weakSelf showIdleTimeoutConfirmation];
   }];
 }
@@ -403,7 +404,7 @@
   }
 
   _launchScreenWindow = nil;
-  [self.sceneState setRootViewControllerKeyAndVisible];
+  [self.sceneState.window makeKeyAndVisible];
 }
 
 - (BOOL)isLaunchScreenDisplayed {

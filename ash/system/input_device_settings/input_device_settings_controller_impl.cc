@@ -17,8 +17,6 @@
 #include "ash/login/login_screen_controller.h"
 #include "ash/public/cpp/accelerators_util.h"
 #include "ash/public/cpp/input_device_settings_controller.h"
-#include "ash/public/mojom/input_device_settings.mojom-forward.h"
-#include "ash/public/mojom/input_device_settings.mojom-shared.h"
 #include "ash/public/mojom/input_device_settings.mojom.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
@@ -40,12 +38,10 @@
 #include "ash/system/input_device_settings/pref_handlers/pointing_stick_pref_handler_impl.h"
 #include "ash/system/input_device_settings/pref_handlers/touchpad_pref_handler_impl.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_tree.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/hash/sha1.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
@@ -69,6 +65,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/events/ash/keyboard_capability.h"
+#include "ui/events/ash/mojom/extended_fkeys_modifier.mojom.h"
 #include "ui/events/ash/top_row_action_keys.h"
 #include "ui/events/devices/input_device.h"
 #include "ui/events/devices/keyboard_device.h"
@@ -257,14 +254,10 @@ mojom::KeyboardPtr BuildMojomKeyboard(const ui::KeyboardDevice& keyboard) {
           keyboard);
   mojom_keyboard->is_external =
       keyboard.type != ui::InputDeviceType::INPUT_DEVICE_INTERNAL;
-  // Enable only when flag is enabled to avoid crashing while problem is
-  // addressed. See b/272960076
-  if (features::IsInputDeviceSettingsSplitEnabled()) {
-    mojom_keyboard->modifier_keys =
-        Shell::Get()->keyboard_capability()->GetModifierKeys(keyboard);
-    mojom_keyboard->meta_key =
-        Shell::Get()->keyboard_capability()->GetMetaKey(keyboard);
-  }
+  mojom_keyboard->modifier_keys =
+      Shell::Get()->keyboard_capability()->GetModifierKeys(keyboard);
+  mojom_keyboard->meta_key =
+      Shell::Get()->keyboard_capability()->GetMetaKey(keyboard);
   if (::features::AreF11AndF12ShortcutsEnabled()) {
     mojom_keyboard->top_row_action_keys = GetTopRowActionKeys(keyboard);
   }
@@ -326,8 +319,7 @@ mojom::GraphicsTabletPtr BuildMojomGraphicsTablet(
     mojom::GraphicsTabletButtonConfig graphics_tablet_button_config) {
   mojom::GraphicsTabletPtr mojom_graphics_tablet = mojom::GraphicsTablet::New();
   auto* metadata = GetGraphicsTabletMetadata(graphics_tablet);
-  std::string name = features::IsWelcomeExperienceEnabled() && metadata &&
-                             metadata->name.has_value()
+  std::string name = metadata && metadata->name.has_value()
                          ? metadata->name.value()
                          : graphics_tablet.name;
   mojom_graphics_tablet->name = name;
@@ -393,8 +385,8 @@ bool KeyboardSettingsAreValid(
     const mojom::Keyboard& keyboard,
     const mojom::KeyboardSettings& settings,
     const mojom::KeyboardPolicies& keyboard_policies) {
-  const bool containsFnKey =
-      base::Contains(keyboard.modifier_keys, ui::mojom::ModifierKey::kFunction);
+  const bool containsFnKey = std::ranges::contains(
+      keyboard.modifier_keys, ui::mojom::ModifierKey::kFunction);
 
   for (const auto& remapping : settings.modifier_remappings) {
     auto it = std::ranges::find(keyboard.modifier_keys, remapping.first);
@@ -617,40 +609,6 @@ T* FindDevice(InputDeviceSettingsControllerImpl::DeviceId id,
   return nullptr;
 }
 
-void DeleteLoginScreenSettingsPrefWhenInputDeviceSettingsSplitDisabled(
-    PrefService* local_state) {
-  // local_state could be null in tests.
-  if (!local_state) {
-    return;
-  }
-  user_manager::KnownUser known_user(local_state);
-  AccountId account_id =
-      Shell::Get()->session_controller()->GetActiveAccountId();
-
-  known_user.SetPath(account_id, prefs::kMouseLoginScreenInternalSettingsPref,
-                     std::nullopt);
-  known_user.SetPath(account_id, prefs::kMouseLoginScreenExternalSettingsPref,
-                     std::nullopt);
-  known_user.SetPath(account_id,
-                     prefs::kKeyboardLoginScreenInternalSettingsPref,
-                     std::nullopt);
-  known_user.SetPath(account_id,
-                     prefs::kKeyboardLoginScreenExternalSettingsPref,
-                     std::nullopt);
-  known_user.SetPath(account_id,
-                     prefs::kPointingStickLoginScreenInternalSettingsPref,
-                     std::nullopt);
-  known_user.SetPath(account_id,
-                     prefs::kPointingStickLoginScreenExternalSettingsPref,
-                     std::nullopt);
-  known_user.SetPath(account_id,
-                     prefs::kTouchpadLoginScreenInternalSettingsPref,
-                     std::nullopt);
-  known_user.SetPath(account_id,
-                     prefs::kTouchpadLoginScreenExternalSettingsPref,
-                     std::nullopt);
-}
-
 void DeleteLoginScreenButtonRemappingListPrefWhenPeripheralCustomizationDisabled(
     PrefService* local_state) {
   // local_state could be null in tests.
@@ -777,12 +735,10 @@ void InputDeviceSettingsControllerImpl::Init() {
   input_method::InputMethodManager::Get()->AddObserver(this);
   Shell::Get()->login_screen_controller()->data_dispatcher()->AddObserver(this);
 
-  if (features::IsWelcomeExperienceEnabled()) {
-    message_center::MessageCenter::Get()->AddObserver(this);
-    device::BluetoothAdapterFactory::Get()->GetAdapter(base::BindOnce(
-        &InputDeviceSettingsControllerImpl::InitializeOnBluetoothReady,
-        weak_ptr_factory_.GetWeakPtr()));
-  }
+  message_center::MessageCenter::Get()->AddObserver(this);
+  device::BluetoothAdapterFactory::Get()->GetAdapter(base::BindOnce(
+      &InputDeviceSettingsControllerImpl::InitializeOnBluetoothReady,
+      weak_ptr_factory_.GetWeakPtr()));
 
   InitializePolicyHandler();
   // Initialize the duplicate id finder first then the notifiers to make sure
@@ -792,16 +748,13 @@ void InputDeviceSettingsControllerImpl::Init() {
     duplicate_id_finder_ = std::make_unique<InputDeviceDuplicateIdFinder>();
   }
 
-  if (base::FeatureList::IsEnabled(features::kWelcomeExperience) ||
-      base::FeatureList::IsEnabled(features::kPeripheralNotification)) {
+  if (base::FeatureList::IsEnabled(features::kPeripheralNotification)) {
     notification_controller_ =
         std::make_unique<InputDeviceSettingsNotificationController>(
             message_center::MessageCenter::Get());
   }
 
-  if (features::IsWelcomeExperienceEnabled()) {
     metadata_manager_ = std::make_unique<InputDeviceSettingsMetadataManager>();
-  }
 
   keyboard_notifier_ = std::make_unique<
       InputDeviceNotifier<mojom::KeyboardPtr, ui::KeyboardDevice>>(
@@ -863,8 +816,10 @@ void InputDeviceSettingsControllerImpl::
             GetBluetoothDevice(bluetooth_adapter_.get(), keyboard->device_key);
         device != nullptr) {
       auto updated_battery_info = GetBatteryInfo(*device);
-      if (keyboard->battery_info.is_null() ||
-          BatteryInfoChanged(*keyboard->battery_info, *updated_battery_info)) {
+      if (!updated_battery_info.is_null() &&
+          (keyboard->battery_info.is_null() ||
+           BatteryInfoChanged(*keyboard->battery_info,
+                              *updated_battery_info))) {
         keyboard->battery_info = std::move(updated_battery_info);
         DispatchKeyboardBatteryInfoChanged(id);
       }
@@ -876,8 +831,10 @@ void InputDeviceSettingsControllerImpl::
             GetBluetoothDevice(bluetooth_adapter_.get(), touchpad->device_key);
         device != nullptr) {
       auto updated_battery_info = GetBatteryInfo(*device);
-      if (touchpad->battery_info.is_null() ||
-          BatteryInfoChanged(*touchpad->battery_info, *updated_battery_info)) {
+      if (!updated_battery_info.is_null() &&
+          (touchpad->battery_info.is_null() ||
+           BatteryInfoChanged(*touchpad->battery_info,
+                              *updated_battery_info))) {
         touchpad->battery_info = std::move(updated_battery_info);
         DispatchTouchpadBatteryInfoChanged(id);
       }
@@ -889,8 +846,9 @@ void InputDeviceSettingsControllerImpl::
             GetBluetoothDevice(bluetooth_adapter_.get(), mouse->device_key);
         device != nullptr) {
       auto updated_battery_info = GetBatteryInfo(*device);
-      if (mouse->battery_info.is_null() ||
-          BatteryInfoChanged(*mouse->battery_info, *updated_battery_info)) {
+      if (!updated_battery_info.is_null() &&
+          (mouse->battery_info.is_null() ||
+           BatteryInfoChanged(*mouse->battery_info, *updated_battery_info))) {
         mouse->battery_info = std::move(updated_battery_info);
         DispatchMouseBatteryInfoChanged(id);
       }
@@ -902,9 +860,10 @@ void InputDeviceSettingsControllerImpl::
                                           graphics_tablet->device_key);
         device != nullptr) {
       auto updated_battery_info = GetBatteryInfo(*device);
-      if (graphics_tablet->battery_info.is_null() ||
-          BatteryInfoChanged(*graphics_tablet->battery_info,
-                             *updated_battery_info)) {
+      if (!updated_battery_info.is_null() &&
+          (graphics_tablet->battery_info.is_null() ||
+           BatteryInfoChanged(*graphics_tablet->battery_info,
+                              *updated_battery_info))) {
         graphics_tablet->battery_info = std::move(updated_battery_info);
         DispatchGraphicsTabletBatteryInfoChanged(id);
       }
@@ -924,9 +883,7 @@ InputDeviceSettingsControllerImpl::~InputDeviceSettingsControllerImpl() {
   Shell::Get()->session_controller()->RemoveObserver(this);
   Shell::Get()->login_screen_controller()->data_dispatcher()->RemoveObserver(
       this);
-  if (features::IsWelcomeExperienceEnabled()) {
-    message_center::MessageCenter::Get()->RemoveObserver(this);
-  }
+  message_center::MessageCenter::Get()->RemoveObserver(this);
 
   CHECK(input_method::InputMethodManager::Get());
   input_method::InputMethodManager::Get()->RemoveObserver(this);
@@ -1068,45 +1025,17 @@ void InputDeviceSettingsControllerImpl::OnActiveUserPrefServiceChanged(
     pref_service->ClearPref(prefs::kPeripheralNotificationGraphicsTabletsSeen);
   }
 
-  if (!features::IsWelcomeExperienceEnabled()) {
-    pref_service->ClearPref(prefs::kWelcomeExperienceNotificationSeen);
-    if (local_state_) {
-      local_state_->ClearPref(prefs::kDeviceImagesDictPref);
-    }
-  }
-
-  // If the flag is disabled, clear all the settings dictionaries.
-  if (!features::IsInputDeviceSettingsSplitEnabled()) {
-    active_pref_service_ = nullptr;
-    pref_service->SetDict(prefs::kKeyboardDeviceSettingsDictPref, {});
-    pref_service->SetDict(prefs::kMouseDeviceSettingsDictPref, {});
-    pref_service->SetDict(prefs::kPointingStickDeviceSettingsDictPref, {});
-    pref_service->SetDict(prefs::kTouchpadDeviceSettingsDictPref, {});
-    pref_service->SetList(prefs::kKeyboardDeviceImpostersListPref, {});
-    pref_service->SetList(prefs::kMouseDeviceImpostersListPref, {});
-
-    pref_service->ClearPref(prefs::kKeyboardInternalSettings);
-    pref_service->ClearPref(prefs::kKeyboardUpdateSettingsMetricInfo);
-    pref_service->ClearPref(prefs::kMouseUpdateSettingsMetricInfo);
-    pref_service->ClearPref(prefs::kTouchpadUpdateSettingsMetricInfo);
-    pref_service->ClearPref(prefs::kPointingStickUpdateSettingsMetricInfo);
-
-    DeleteLoginScreenSettingsPrefWhenInputDeviceSettingsSplitDisabled(
-        local_state_);
-    return;
-  }
-
   // If the flag is disabled, clear the new touchpad and keyboard settings from
   // all settings dictionaries and reset the notification prefs.
   if (!features::IsAltClickAndSixPackCustomizationEnabled() && pref_service) {
-    base::Value::Dict updated_touchpad_dict =
+    base::DictValue updated_touchpad_dict =
         pref_service->GetDict(prefs::kTouchpadDeviceSettingsDictPref).Clone();
     for (auto [key, dict] : updated_touchpad_dict) {
       CHECK(dict.is_dict());
       dict.GetDict().Remove(prefs::kTouchpadSettingSimulateRightClick);
     }
 
-    base::Value::Dict updated_keyboard_dict =
+    base::DictValue updated_keyboard_dict =
         pref_service->GetDict(prefs::kKeyboardDeviceSettingsDictPref).Clone();
 
     for (auto [key, dict] : updated_keyboard_dict) {
@@ -1119,7 +1048,7 @@ void InputDeviceSettingsControllerImpl::OnActiveUserPrefServiceChanged(
                           std::move(updated_keyboard_dict));
 
     // Remove six pack remappings from internal keyboard as well.
-    base::Value::Dict updated_internal_keyboard_dict =
+    base::DictValue updated_internal_keyboard_dict =
         pref_service->GetDict(prefs::kKeyboardInternalSettings).Clone();
     updated_internal_keyboard_dict.Remove(
         prefs::kKeyboardSettingSixPackKeyRemappings);
@@ -1892,7 +1821,7 @@ void InputDeviceSettingsControllerImpl::RecordComboDeviceMetric(
 }
 
 void InputDeviceSettingsControllerImpl::DispatchKeyboardConnected(DeviceId id) {
-  DCHECK(base::Contains(keyboards_, id));
+  DCHECK(keyboards_.contains(id));
   const auto& keyboard = *keyboards_.at(id);
   for (auto& observer : observers_) {
     observer.OnKeyboardConnected(keyboard);
@@ -1902,7 +1831,7 @@ void InputDeviceSettingsControllerImpl::DispatchKeyboardConnected(DeviceId id) {
 
 void InputDeviceSettingsControllerImpl::
     DispatchKeyboardDisconnectedAndEraseFromList(DeviceId id) {
-  DCHECK(base::Contains(keyboards_, id));
+  DCHECK(keyboards_.contains(id));
   auto keyboard_iter = keyboards_.find(id);
   auto keyboard = std::move(keyboard_iter->second);
   keyboards_.erase(keyboard_iter);
@@ -1913,7 +1842,7 @@ void InputDeviceSettingsControllerImpl::
 
 void InputDeviceSettingsControllerImpl::DispatchKeyboardSettingsChanged(
     DeviceId id) {
-  DCHECK(base::Contains(keyboards_, id));
+  DCHECK(keyboards_.contains(id));
   const auto& keyboard = *keyboards_.at(id);
   for (auto& observer : observers_) {
     observer.OnKeyboardSettingsUpdated(keyboard);
@@ -1921,7 +1850,7 @@ void InputDeviceSettingsControllerImpl::DispatchKeyboardSettingsChanged(
 }
 
 void InputDeviceSettingsControllerImpl::DispatchTouchpadConnected(DeviceId id) {
-  DCHECK(base::Contains(touchpads_, id));
+  DCHECK(touchpads_.contains(id));
   const auto& touchpad = *touchpads_.at(id);
   for (auto& observer : observers_) {
     observer.OnTouchpadConnected(touchpad);
@@ -1930,7 +1859,7 @@ void InputDeviceSettingsControllerImpl::DispatchTouchpadConnected(DeviceId id) {
 
 void InputDeviceSettingsControllerImpl::
     DispatchTouchpadDisconnectedAndEraseFromList(DeviceId id) {
-  DCHECK(base::Contains(touchpads_, id));
+  DCHECK(touchpads_.contains(id));
   auto touchpad_iter = touchpads_.find(id);
   auto touchpad = std::move(touchpad_iter->second);
   touchpads_.erase(touchpad_iter);
@@ -1941,7 +1870,7 @@ void InputDeviceSettingsControllerImpl::
 
 void InputDeviceSettingsControllerImpl::DispatchTouchpadSettingsChanged(
     DeviceId id) {
-  DCHECK(base::Contains(touchpads_, id));
+  DCHECK(touchpads_.contains(id));
   const auto& touchpad = *touchpads_.at(id);
   for (auto& observer : observers_) {
     observer.OnTouchpadSettingsUpdated(touchpad);
@@ -1949,7 +1878,7 @@ void InputDeviceSettingsControllerImpl::DispatchTouchpadSettingsChanged(
 }
 
 void InputDeviceSettingsControllerImpl::DispatchMouseConnected(DeviceId id) {
-  DCHECK(base::Contains(mice_, id));
+  DCHECK(mice_.contains(id));
   const auto& mouse = *mice_.at(id);
   for (auto& observer : observers_) {
     observer.OnMouseConnected(mouse);
@@ -1959,7 +1888,7 @@ void InputDeviceSettingsControllerImpl::DispatchMouseConnected(DeviceId id) {
 
 void InputDeviceSettingsControllerImpl::
     DispatchMouseDisconnectedAndEraseFromList(DeviceId id) {
-  DCHECK(base::Contains(mice_, id));
+  DCHECK(mice_.contains(id));
   auto mouse_iter = mice_.find(id);
   auto mouse = std::move(mouse_iter->second);
   mice_.erase(mouse_iter);
@@ -1970,7 +1899,7 @@ void InputDeviceSettingsControllerImpl::
 
 void InputDeviceSettingsControllerImpl::DispatchMouseSettingsChanged(
     DeviceId id) {
-  DCHECK(base::Contains(mice_, id));
+  DCHECK(mice_.contains(id));
   const auto& mouse = *mice_.at(id);
   for (auto& observer : observers_) {
     observer.OnMouseSettingsUpdated(mouse);
@@ -1979,7 +1908,7 @@ void InputDeviceSettingsControllerImpl::DispatchMouseSettingsChanged(
 
 void InputDeviceSettingsControllerImpl::DispatchPointingStickConnected(
     DeviceId id) {
-  DCHECK(base::Contains(pointing_sticks_, id));
+  DCHECK(pointing_sticks_.contains(id));
   const auto& pointing_stick = *pointing_sticks_.at(id);
   for (auto& observer : observers_) {
     observer.OnPointingStickConnected(pointing_stick);
@@ -1988,7 +1917,7 @@ void InputDeviceSettingsControllerImpl::DispatchPointingStickConnected(
 
 void InputDeviceSettingsControllerImpl::
     DispatchPointingStickDisconnectedAndEraseFromList(DeviceId id) {
-  DCHECK(base::Contains(pointing_sticks_, id));
+  DCHECK(pointing_sticks_.contains(id));
   auto pointing_stick_iter = pointing_sticks_.find(id);
   auto pointing_stick = std::move(pointing_stick_iter->second);
   pointing_sticks_.erase(pointing_stick_iter);
@@ -1999,7 +1928,7 @@ void InputDeviceSettingsControllerImpl::
 
 void InputDeviceSettingsControllerImpl::DispatchPointingStickSettingsChanged(
     DeviceId id) {
-  DCHECK(base::Contains(pointing_sticks_, id));
+  DCHECK(pointing_sticks_.contains(id));
   const auto& pointing_stick = *pointing_sticks_.at(id);
   for (auto& observer : observers_) {
     observer.OnPointingStickSettingsUpdated(pointing_stick);
@@ -2008,7 +1937,7 @@ void InputDeviceSettingsControllerImpl::DispatchPointingStickSettingsChanged(
 
 void InputDeviceSettingsControllerImpl::DispatchGraphicsTabletConnected(
     DeviceId id) {
-  DCHECK(base::Contains(graphics_tablets_, id));
+  DCHECK(graphics_tablets_.contains(id));
   const auto& graphics_tablet = *graphics_tablets_.at(id);
   for (auto& observer : observers_) {
     observer.OnGraphicsTabletConnected(graphics_tablet);
@@ -2017,7 +1946,7 @@ void InputDeviceSettingsControllerImpl::DispatchGraphicsTabletConnected(
 
 void InputDeviceSettingsControllerImpl::
     DispatchGraphicsTabletDisconnectedAndEraseFromList(DeviceId id) {
-  DCHECK(base::Contains(graphics_tablets_, id));
+  DCHECK(graphics_tablets_.contains(id));
   auto graphics_tablet_iter = graphics_tablets_.find(id);
   auto graphics_tablet = std::move(graphics_tablet_iter->second);
   graphics_tablets_.erase(graphics_tablet_iter);
@@ -2028,7 +1957,7 @@ void InputDeviceSettingsControllerImpl::
 
 void InputDeviceSettingsControllerImpl::DispatchGraphicsTabletSettingsChanged(
     DeviceId id) {
-  DCHECK(base::Contains(graphics_tablets_, id));
+  DCHECK(graphics_tablets_.contains(id));
   const auto& graphics_tablet = *graphics_tablets_.at(id);
   for (auto& observer : observers_) {
     observer.OnGraphicsTabletSettingsUpdated(graphics_tablet);
@@ -2037,8 +1966,7 @@ void InputDeviceSettingsControllerImpl::DispatchGraphicsTabletSettingsChanged(
 
 std::string GetMouseName(const ui::InputDevice& mouse) {
   const auto* mouse_metadata = GetMouseMetadata(mouse);
-  if (!features::IsWelcomeExperienceEnabled() || !mouse_metadata ||
-      !mouse_metadata->name.has_value()) {
+  if (!mouse_metadata || !mouse_metadata->name.has_value()) {
     return mouse.name;
   }
   return mouse_metadata->name.value();
@@ -2215,11 +2143,17 @@ void InputDeviceSettingsControllerImpl::OnGraphicsTabletListUpdated(
 
 void InputDeviceSettingsControllerImpl::RestoreDefaultKeyboardRemappings(
     DeviceId id) {
-  DCHECK(base::Contains(keyboards_, id));
+  DCHECK(keyboards_.contains(id));
   auto& keyboard = *keyboards_.at(id);
   mojom::KeyboardSettingsPtr new_settings = keyboard.settings->Clone();
   new_settings->modifier_remappings = {};
   new_settings->six_pack_key_remappings = mojom::SixPackKeyInfo::New();
+  if (new_settings->f11.has_value()) {
+    new_settings->f11 = ui::mojom::ExtendedFkeysModifier::kDisabled;
+  }
+  if (new_settings->f12.has_value()) {
+    new_settings->f12 = ui::mojom::ExtendedFkeysModifier::kDisabled;
+  }
   if (keyboard.meta_key == ui::mojom::MetaKey::kCommand) {
     new_settings->modifier_remappings[ui::mojom::ModifierKey::kControl] =
         ui::mojom::ModifierKey::kMeta;
@@ -2650,8 +2584,7 @@ void InputDeviceSettingsControllerImpl::DispatchCustomizablePenButtonPressed(
 
 void InputDeviceSettingsControllerImpl::DispatchKeyboardBatteryInfoChanged(
     DeviceId id) {
-  CHECK(base::Contains(keyboards_, id));
-  CHECK(features::IsWelcomeExperienceEnabled());
+  CHECK(keyboards_.contains(id));
   const auto& keyboard = *keyboards_.at(id);
   for (auto& observer : observers_) {
     observer.OnKeyboardBatteryInfoChanged(keyboard);
@@ -2660,8 +2593,7 @@ void InputDeviceSettingsControllerImpl::DispatchKeyboardBatteryInfoChanged(
 
 void InputDeviceSettingsControllerImpl::
     DispatchGraphicsTabletBatteryInfoChanged(DeviceId id) {
-  CHECK(base::Contains(graphics_tablets_, id));
-  CHECK(features::IsWelcomeExperienceEnabled());
+  CHECK(graphics_tablets_.contains(id));
   const auto& graphics_tablet = *graphics_tablets_.at(id);
   for (auto& observer : observers_) {
     observer.OnGraphicsTabletBatteryInfoChanged(graphics_tablet);
@@ -2670,8 +2602,7 @@ void InputDeviceSettingsControllerImpl::
 
 void InputDeviceSettingsControllerImpl::DispatchMouseBatteryInfoChanged(
     DeviceId id) {
-  CHECK(base::Contains(mice_, id));
-  CHECK(features::IsWelcomeExperienceEnabled());
+  CHECK(mice_.contains(id));
   const auto& mouse = *mice_.at(id);
   for (auto& observer : observers_) {
     observer.OnMouseBatteryInfoChanged(mouse);
@@ -2680,8 +2611,7 @@ void InputDeviceSettingsControllerImpl::DispatchMouseBatteryInfoChanged(
 
 void InputDeviceSettingsControllerImpl::DispatchTouchpadBatteryInfoChanged(
     DeviceId id) {
-  CHECK(base::Contains(touchpads_, id));
-  CHECK(features::IsWelcomeExperienceEnabled());
+  CHECK(touchpads_.contains(id));
   const auto& touchpad = *touchpads_.at(id);
   for (auto& observer : observers_) {
     observer.OnTouchpadBatteryInfoChanged(touchpad);
@@ -3005,14 +2935,12 @@ void InputDeviceSettingsControllerImpl::InputMethodChanged(
 }
 
 bool InputDeviceSettingsControllerImpl::ShouldFetchDeviceImage() {
-  return features::IsWelcomeExperienceEnabled() && active_account_id_ &&
-         active_pref_service_;
+  return active_account_id_ && active_pref_service_;
 }
 
 void InputDeviceSettingsControllerImpl::GetDeviceImage(
     const std::string& device_key,
     DeviceId id) {
-  CHECK(features::IsWelcomeExperienceEnabled());
   CHECK(active_account_id_.has_value());
   metadata_manager_->GetDeviceImage(
       device_key, active_account_id_.value(),
@@ -3056,7 +2984,6 @@ void InputDeviceSettingsControllerImpl::DeviceBatteryChanged(
     device::BluetoothAdapter* adapter,
     device::BluetoothDevice* device,
     device::BluetoothDevice::BatteryType type) {
-  CHECK(features::IsWelcomeExperienceEnabled());
   RefreshBatteryInfoForConnectedDevices();
 }
 
@@ -3084,7 +3011,6 @@ bool InputDeviceSettingsControllerImpl::IsOobe() const {
 
 void InputDeviceSettingsControllerImpl::DispatchMouseCompanionAppInfoChanged(
     const mojom::Mouse& mouse) {
-  CHECK(features::IsWelcomeExperienceEnabled());
   for (auto& observer : observers_) {
     observer.OnMouseCompanionAppInfoChanged(mouse);
   }
@@ -3092,7 +3018,6 @@ void InputDeviceSettingsControllerImpl::DispatchMouseCompanionAppInfoChanged(
 
 void InputDeviceSettingsControllerImpl::DispatchKeyboardCompanionAppInfoChanged(
     const mojom::Keyboard& keyboard) {
-  CHECK(features::IsWelcomeExperienceEnabled());
   for (auto& observer : observers_) {
     observer.OnKeyboardCompanionAppInfoChanged(keyboard);
   }
@@ -3100,7 +3025,6 @@ void InputDeviceSettingsControllerImpl::DispatchKeyboardCompanionAppInfoChanged(
 
 void InputDeviceSettingsControllerImpl::DispatchTouchpadCompanionAppInfoChanged(
     const mojom::Touchpad& touchpad) {
-  CHECK(features::IsWelcomeExperienceEnabled());
   for (auto& observer : observers_) {
     observer.OnTouchpadCompanionAppInfoChanged(touchpad);
   }
@@ -3126,7 +3050,6 @@ void InputDeviceSettingsControllerImpl::
 void InputDeviceSettingsControllerImpl::
     DispatchGraphicsTabletCompanionAppInfoChanged(
         const mojom::GraphicsTablet& graphics_tablet) {
-  CHECK(features::IsWelcomeExperienceEnabled());
   for (auto& observer : observers_) {
     observer.OnGraphicsTabletCompanionAppInfoChanged(graphics_tablet);
   }

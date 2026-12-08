@@ -11,7 +11,7 @@
 
 namespace {
 
-using Dict = base::Value::Dict;
+using Dict = base::DictValue;
 
 // Constants used as key in the dictionary.
 constexpr std::string_view kActiveTimeKey = "active_time";
@@ -25,6 +25,16 @@ constexpr std::string_view kIsDeletedProfile = "deleted_profile";
 constexpr std::string_view kDiscardedSessions = "discarded_sessions";
 constexpr std::string_view kNotificationPermissions =
     "notification_permissions";
+
+// Converts `value` to a base::Value.
+base::Value ToValue(const std::string& value) {
+  return base::Value(value);
+}
+
+// Converts `value` to a base::Value.
+base::Value ToValue(const GaiaId& value) {
+  return base::Value(value.ToString());
+}
 
 // Retrieves a bool value from the dictionary.
 bool GetBool(const Dict& dict, std::string_view key) {
@@ -73,7 +83,7 @@ void SetString(Dict& dict, std::string_view key, std::string_view value) {
 template <typename StringSet = std::set<std::string>>
 StringSet GetStringSet(const Dict& dict, std::string_view key) {
   StringSet set;
-  if (const base::Value::List* list = dict.FindList(key)) {
+  if (const base::ListValue* list = dict.FindList(key)) {
     for (const base::Value& value : *list) {
       if (const std::string* string = value.GetIfString()) {
         set.emplace(*string);
@@ -84,30 +94,14 @@ StringSet GetStringSet(const Dict& dict, std::string_view key) {
 }
 
 // Stores a string set value in the dictionary.
-void SetStringSet(Dict& dict,
-                  std::string_view key,
-                  const std::set<std::string>& set) {
+template <typename StringSet = std::set<std::string>>
+void SetStringSet(Dict& dict, std::string_view key, const StringSet& set) {
   if (set.empty()) {
     dict.Remove(key);
   } else {
-    base::Value::List list;
-    for (const std::string& string : set) {
-      list.Append(string);
-    }
-    dict.Set(key, std::move(list));
-  }
-}
-
-// Same as above but takes GaiaIdSet as input.
-void SetGaiaIdSet(Dict& dict,
-                  std::string_view key,
-                  const ProfileAttributesIOS::GaiaIdSet& set) {
-  if (set.empty()) {
-    dict.Remove(key);
-  } else {
-    base::Value::List list;
-    for (const GaiaId& gaia_id : set) {
-      list.Append(gaia_id.ToString());
+    base::ListValue list;
+    for (const auto& string : set) {
+      list.Append(ToValue(string));
     }
     dict.Set(key, std::move(list));
   }
@@ -132,7 +126,7 @@ void SetDict(Dict& dict, std::string_view key, Dict value) {
 // static
 ProfileAttributesIOS ProfileAttributesIOS::CreateNew(
     std::string_view profile_name) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   SetBool(dict, kNewProfile, true);
   return ProfileAttributesIOS(profile_name, std::move(dict));
 }
@@ -140,13 +134,13 @@ ProfileAttributesIOS ProfileAttributesIOS::CreateNew(
 // static
 ProfileAttributesIOS ProfileAttributesIOS::WithAttrs(
     std::string_view profile_name,
-    const base::Value::Dict& storage) {
+    const base::DictValue& storage) {
   return ProfileAttributesIOS(profile_name, storage.Clone());
 }
 
 ProfileAttributesIOS ProfileAttributesIOS::DeletedProfile(
     std::string_view profile_name) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   SetBool(dict, kIsDeletedProfile, true);
   return ProfileAttributesIOS(profile_name, std::move(dict));
 }
@@ -231,7 +225,7 @@ void ProfileAttributesIOS::SetHasAuthenticationError(bool value) {
 }
 
 void ProfileAttributesIOS::SetAttachedGaiaIds(const GaiaIdSet& gaia_ids) {
-  SetGaiaIdSet(storage_, kAttachedGaiaIdsKey, gaia_ids);
+  SetStringSet(storage_, kAttachedGaiaIdsKey, gaia_ids);
 }
 
 void ProfileAttributesIOS::SetLastActiveTime(base::Time time) {
@@ -246,12 +240,12 @@ void ProfileAttributesIOS::SetNotificationPermissions(Dict permissions) {
   SetDict(storage_, kNotificationPermissions, std::move(permissions));
 }
 
-base::Value::Dict ProfileAttributesIOS::GetStorage() && {
+base::DictValue ProfileAttributesIOS::GetStorage() && {
   return std::move(storage_);
 }
 
 ProfileAttributesIOS::ProfileAttributesIOS(std::string_view profile_name,
-                                           base::Value::Dict storage)
+                                           base::DictValue storage)
     : profile_name_(profile_name), storage_(std::move(storage)) {
   DCHECK(!profile_name_.empty());
 }

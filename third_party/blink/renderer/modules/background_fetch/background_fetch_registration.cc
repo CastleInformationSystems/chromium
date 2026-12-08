@@ -2,18 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/modules/background_fetch/background_fetch_registration.h"
 
 #include <optional>
 #include <utility>
 
-#include "third_party/blink/public/common/privacy_budget/identifiability_metric_builder.h"
-#include "third_party/blink/public/common/privacy_budget/identifiable_surface.h"
+#include "base/compiler_specific.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
@@ -96,15 +90,15 @@ void BackgroundFetchRegistration::OnRecordsUnavailable() {
 void BackgroundFetchRegistration::OnRequestCompleted(
     mojom::blink::FetchAPIRequestPtr request,
     mojom::blink::FetchAPIResponsePtr response) {
-  for (auto it = observers_.begin(); it != observers_.end();) {
-    BackgroundFetchRecord* observer = it->Get();
+  HeapVector<Member<BackgroundFetchRecord>> remaining_observers;
+  for (auto& observer : observers_) {
     if (observer->ObservedUrl() == request->url) {
       observer->OnRequestCompleted(response->Clone());
-      it = observers_.erase(it);
     } else {
-      it++;
+      remaining_observers.push_back(observer);
     }
   }
+  observers_.swap(remaining_observers);
 }
 
 String BackgroundFetchRegistration::id() const {
@@ -150,9 +144,8 @@ ScriptPromise<IDLBoolean> BackgroundFetchRegistration::abort(
   DCHECK(registration_);
   DCHECK(registration_service_);
 
-  registration_service_->Abort(
-      resolver->WrapCallbackInScriptScope(WTF::BindOnce(
-          &BackgroundFetchRegistration::DidAbort, WrapPersistent(this))));
+  registration_service_->Abort(resolver->WrapCallbackInScriptScope(
+      BindOnce(&BackgroundFetchRegistration::DidAbort, WrapPersistent(this))));
 
   return promise;
 }
@@ -239,8 +232,8 @@ void BackgroundFetchRegistration::MatchImpl(
   DCHECK(registration_service_);
   registration_service_->MatchRequests(
       std::move(request_to_match), std::move(cache_query_options), match_all,
-      WTF::BindOnce(&BackgroundFetchRegistration::DidGetMatchingRequests,
-                    WrapPersistent(this), WrapPersistent(resolver), match_all));
+      BindOnce(&BackgroundFetchRegistration::DidGetMatchingRequests,
+               WrapPersistent(this), WrapPersistent(resolver), match_all));
 }
 
 void BackgroundFetchRegistration::DidGetMatchingRequests(
@@ -361,15 +354,6 @@ V8BackgroundFetchResult BackgroundFetchRegistration::result() const {
 
 V8BackgroundFetchFailureReason BackgroundFetchRegistration::failureReason()
     const {
-  blink::IdentifiabilityMetricBuilder(GetExecutionContext()->UkmSourceID())
-      .Add(
-          blink::IdentifiableSurface::FromTypeAndToken(
-              blink::IdentifiableSurface::Type::kWebFeature,
-              WebFeature::
-                  kV8BackgroundFetchRegistration_FailureReason_AttributeGetter),
-          failure_reason_ ==
-              mojom::BackgroundFetchFailureReason::QUOTA_EXCEEDED)
-      .Record(GetExecutionContext()->UkmRecorder());
   switch (failure_reason_) {
     case mojom::BackgroundFetchFailureReason::NONE:
       return V8BackgroundFetchFailureReason(

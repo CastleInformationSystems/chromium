@@ -19,6 +19,9 @@ test("ash_webui_unittests") {
   ]
 
   deps = [
+    "//ash/constants",
+    "//ash/webui/annotator:unit_tests",
+    "//ash/webui/boca_receiver_app_ui:unit_tests",
     "//ash/webui/boca_ui:unit_tests",
     "//ash/webui/camera_app_ui:unit_tests",
     "//ash/webui/common/backend:unit_tests",
@@ -47,11 +50,12 @@ test("ash_webui_unittests") {
     "//ash/webui/status_area_internals:unit_tests",
     "//base",
     "//base/test:test_support",
+    "//build:chromeos_buildflags",
     "//content/test:test_support",
     "//mojo/core/embedder",
     "//ui/accessibility:test_support",
-    "//ui/base:base",
-    "//ui/color:color",
+    "//ui/base",
+    "//ui/color",
     "//ui/gl",
     "//ui/gl:test_support",
   ]

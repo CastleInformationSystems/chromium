@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.customtabs;
 
+import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
@@ -48,6 +50,7 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.library_loader.LibraryLoader;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.base.test.transit.ViewElement;
 import org.chromium.base.test.util.AnnotationRule;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
@@ -61,6 +64,7 @@ import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar.CustomTabLocationBar;
 import org.chromium.chrome.browser.firstrun.FirstRunStatus;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.offlinepages.ClientId;
 import org.chromium.chrome.browser.offlinepages.OfflinePageBridge;
@@ -399,7 +403,7 @@ public class TrustedCdnPublisherUrlTest {
         verifyUrl(
                 UrlFormatter.formatUrlForSecurityDisplay(
                         testUrl, SchemeDisplay.OMIT_HTTP_AND_HTTPS));
-        verifySecurityIcon(R.drawable.ic_offline_pin_24dp);
+        verifySecurityIcon(R.drawable.ic_offline_pin_fill_24dp);
     }
 
     private void runTrustedCdnPublisherUrlTest(
@@ -442,17 +446,30 @@ public class TrustedCdnPublisherUrlTest {
     }
 
     private void verifyUrl(String expectedUrl) {
-        onViewWaiting(allOf(withId(R.id.url_bar), withText(expectedUrl)));
+        onViewWaiting(
+                allOf(withId(R.id.url_bar), withText(expectedUrl)),
+                ViewElement.allowDisabledOption());
     }
 
     private void verifySecurityIcon(int expectedSecurityIcon) {
+        // TODO(sinansahin): Clean up once the feature flag is removed.
+        boolean nestIcon = ChromeFeatureList.sCctNestedSecurityIcon.isEnabled();
+
+        if (nestIcon
+                && (expectedSecurityIcon == R.drawable.omnibox_https_valid_page_info
+                        || expectedSecurityIcon == R.drawable.omnibox_info)) {
+            expectedSecurityIcon = 0;
+        }
+
+        int securityId = nestIcon ? R.id.security_icon : R.id.security_button;
         ImageView securityButton =
-                mCustomTabActivityTestRule.getActivity().findViewById(R.id.security_button);
+                mCustomTabActivityTestRule.getActivity().findViewById(securityId);
+        // Clean up -- end
 
         if (expectedSecurityIcon == 0) {
             Assert.assertEquals(View.INVISIBLE, securityButton.getVisibility());
         } else {
-            Assert.assertEquals(View.VISIBLE, securityButton.getVisibility());
+            onViewWaiting(withId(securityId)).check(matches(isDisplayed()));
 
             // VectorDrawables don't have a good means for comparison so just verify resource IDs.
             if (securityButton.getDrawable() instanceof VectorDrawable) {

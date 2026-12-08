@@ -6,21 +6,22 @@
 
 #include "base/feature_list.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
-#include "chrome/browser/extensions/permissions/scripting_permissions_modifier.h"
-#include "chrome/browser/extensions/permissions/site_permissions_helper.h"
 #include "chrome/browser/ui/views/extensions/extensions_menu_coordinator.h"
+#include "chrome/browser/ui/views/extensions/extensions_menu_delegate_desktop.h"
 #include "chrome/browser/ui/views/extensions/extensions_menu_main_page_view.h"
-#include "chrome/browser/ui/views/extensions/extensions_menu_view_controller.h"
 #include "chrome/browser/ui/views/extensions/extensions_request_access_button.h"
 #include "chrome/browser/ui/views/extensions/extensions_toolbar_button.h"
 #include "chrome/browser/ui/views/extensions/extensions_toolbar_unittest.h"
 #include "content/public/browser/web_contents.h"
+#include "extensions/browser/permissions/scripting_permissions_modifier.h"
+#include "extensions/browser/permissions/site_permissions_helper.h"
 #include "extensions/browser/permissions_manager.h"
 #include "extensions/browser/test_extension_registry_observer.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/test/permissions_manager_waiter.h"
 #include "extensions/test/test_extension_dir.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "ui/views/controls/button/radio_button.h"
 #include "ui/views/controls/button/toggle_button.h"
 #include "ui/views/test/views_test_utils.h"
 
@@ -69,10 +70,11 @@ class ExtensionsSitePermissionsPageViewUnitTest
 
   // ExtensionsToolbarUnitTest:
   void SetUp() override;
+  void TearDown() override;
 
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
-  raw_ptr<content::WebContentsTester, DanglingUntriaged> web_contents_tester_;
+  raw_ptr<content::WebContentsTester> web_contents_tester_;
 };
 
 ExtensionsSitePermissionsPageViewUnitTest::
@@ -84,7 +86,7 @@ ExtensionsSitePermissionsPageViewUnitTest::
 void ExtensionsSitePermissionsPageViewUnitTest::ShowSitePermissionsPage(
     extensions::ExtensionId extension_id) {
   menu_coordinator()->Show(extensions_button(), extensions_container());
-  menu_coordinator()->GetControllerForTesting()->OpenSitePermissionsPage(
+  menu_coordinator()->GetDelegateForTesting()->OpenSitePermissionsPage(
       extension_id);
 }
 
@@ -119,18 +121,17 @@ void ExtensionsSitePermissionsPageViewUnitTest::LayoutMenuIfNecessary() {
 
 ExtensionsMenuMainPageView*
 ExtensionsSitePermissionsPageViewUnitTest::main_page() {
-  ExtensionsMenuViewController* menu_controller =
-      menu_coordinator()->GetControllerForTesting();
-  return menu_controller ? menu_controller->GetMainPageViewForTesting()
-                         : nullptr;
+  ExtensionsMenuDelegateDesktop* menu_delegate =
+      menu_coordinator()->GetDelegateForTesting();
+  return menu_delegate ? menu_delegate->GetMainPageViewForTesting() : nullptr;
 }
 
 ExtensionsMenuSitePermissionsPageView*
 ExtensionsSitePermissionsPageViewUnitTest::site_permissions_page() {
-  ExtensionsMenuViewController* menu_controller =
-      menu_coordinator()->GetControllerForTesting();
-  return menu_controller ? menu_controller->GetSitePermissionsPageForTesting()
-                         : nullptr;
+  ExtensionsMenuDelegateDesktop* menu_delegate =
+      menu_coordinator()->GetDelegateForTesting();
+  return menu_delegate ? menu_delegate->GetSitePermissionsPageForTesting()
+                       : nullptr;
 }
 
 void ExtensionsSitePermissionsPageViewUnitTest::SetUp() {
@@ -138,6 +139,11 @@ void ExtensionsSitePermissionsPageViewUnitTest::SetUp() {
   // Menu needs web contents at construction, so we need to add them to every
   // test.
   web_contents_tester_ = AddWebContentsAndGetTester();
+}
+
+void ExtensionsSitePermissionsPageViewUnitTest::TearDown() {
+  web_contents_tester_ = nullptr;
+  ExtensionsToolbarUnitTest::TearDown();
 }
 
 TEST_F(ExtensionsSitePermissionsPageViewUnitTest,
@@ -167,6 +173,23 @@ TEST_F(ExtensionsSitePermissionsPageViewUnitTest,
   UninstallExtension(extensionA->id());
   EXPECT_FALSE(IsSitePermissionsPageOpened(extensionA->id()));
   EXPECT_TRUE(IsMainPageOpened());
+}
+
+// Tests that the extension name is elided if it is too long.
+TEST_F(ExtensionsSitePermissionsPageViewUnitTest, LongExtensionNameIsElided) {
+  std::string long_name =
+      "A very very very very very very very very long extension name";
+  auto extension =
+      InstallExtensionWithHostPermissions(long_name, {"<all_urls>"});
+
+  NavigateAndCommit("http://www.url.com");
+  ShowSitePermissionsPage(extension->id());
+  EXPECT_TRUE(IsSitePermissionsPageOpened(extension->id()));
+
+  views::Label* extension_name_label =
+      site_permissions_page()->GetExtensionNameForTesting();
+  ASSERT_TRUE(extension_name_label);
+  EXPECT_EQ(extension_name_label->GetElideBehavior(), gfx::ELIDE_TAIL);
 }
 
 // Tests that menu navigates back to the main page when an extension, whose site

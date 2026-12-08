@@ -11,6 +11,10 @@
 #import "ios/chrome/app/profile/profile_init_stage.h"
 #import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/app/profile/profile_state_observer.h"
+#import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
+#import "ios/chrome/browser/authentication/ui_bundled/fullscreen_signin/coordinator/fullscreen_signin_coordinator.h"
+#import "ios/chrome/browser/authentication/ui_bundled/fullscreen_signin/coordinator/fullscreen_signin_coordinator_delegate.h"
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_screen_provider.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/policy/model/policy_watcher_browser_agent.h"
@@ -20,9 +24,9 @@
 #import "ios/chrome/browser/shared/coordinator/scene/scene_ui_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/policy_change_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
@@ -31,6 +35,7 @@
 
 @interface SigninPolicySceneAgent () <AuthenticationServiceObserving,
                                       IdentityManagerObserverBridgeDelegate,
+                                      FullscreenSigninCoordinatorDelegate,
                                       ProfileStateObserver,
                                       UIBlockerManagerObserver> {
   // Observes changes in identity to make sure that the sign-in state matches
@@ -39,11 +44,11 @@
       _identityObserverBridge;
   std::unique_ptr<AuthenticationServiceObserverBridge>
       _authenticationServiceObserverBridge;
+  FullscreenSigninCoordinator* _fullscreenSigninCoordinator;
 }
 
-// Handler of application commands.
-@property(nonatomic, weak, readonly) id<ApplicationCommands>
-    applicationCommandsHandler;
+// Handler of scene commands.
+@property(nonatomic, weak, readonly) id<SceneCommands> sceneHandler;
 
 // Browser of the main interface of the scene.
 @property(nonatomic, assign) Browser* mainBrowser;
@@ -60,14 +65,13 @@
 @implementation SigninPolicySceneAgent
 
 - (instancetype)initWithSceneUIProvider:(id<SceneUIProvider>)sceneUIProvider
-             applicationCommandsHandler:
-                 (id<ApplicationCommands>)applicationCommandsHandler
+                           sceneHandler:(id<SceneCommands>)sceneHandler
             policyChangeCommandsHandler:
                 (id<PolicyChangeCommands>)policyChangeCommandsHandler {
   self = [super init];
   if (self) {
     _sceneUIProvider = sceneUIProvider;
-    _applicationCommandsHandler = applicationCommandsHandler;
+    _sceneHandler = sceneHandler;
     _policyChangeCommandsHandler = policyChangeCommandsHandler;
   }
   return self;
@@ -86,6 +90,7 @@
 
 - (void)sceneStateDidDisableUI:(SceneState*)sceneState {
   // Tear down objects tied to the scene state before it is deleted.
+  [self stopFullScreenSigninCoordinator];
   [self tearDownObservers];
   [self.sceneState.profileState removeObserver:self];
   [self.sceneState.profileState removeUIBlockerManagerObserver:self];
@@ -174,6 +179,11 @@
                                                               self);
 }
 
+- (void)dealloc {
+  CHECK(!_authenticationServiceObserverBridge, base::NotFatalUntil::M145);
+  CHECK(!_identityObserverBridge, base::NotFatalUntil::M145);
+}
+
 - (void)tearDownObservers {
   _authenticationServiceObserverBridge.reset();
   _identityObserverBridge.reset();
@@ -195,7 +205,9 @@
   }
   // Skip prompting to sign-in when there is already a primary account
   // signed in.
-  return !authService->HasPrimaryIdentity(signin::ConsentLevel::kSignin);
+  signin::IdentityManager* identityManager =
+      IdentityManagerFactory::GetForProfile(self.mainBrowser->GetProfile());
+  return !identityManager->HasPrimaryAccount(signin::ConsentLevel::kSignin);
 }
 
 // Handle the policy sign-in prompts if the scene UI is available to show
@@ -238,7 +250,7 @@
                                           UIBlockerExtent::kApplication);
 
     __weak __typeof(self) weakSelf = self;
-    [self.applicationCommandsHandler dismissModalDialogsWithCompletion:^{
+    [self.sceneHandler dismissModalDialogsWithCompletion:^{
       [weakSelf showForcedSigninPrompt];
       // Remove the blocker after the showSignin: command to make sure that the
       // blocker doesn't go down to 0 in which case the other scenes will try to
@@ -248,19 +260,28 @@
   }
 }
 
-// Shows the forced sign-in prompt using the application command.
+// Shows the forced sign-in prompt using the scene commands.
 - (void)showForcedSigninPrompt {
-  ShowSigninCommand* command = [[ShowSigninCommand alloc]
-      initWithOperation:AuthenticationOperation::kForcedSigninAndSync
-               identity:nil
-            accessPoint:signin_metrics::AccessPoint::kForcedSignin
-            promoAction:signin_metrics::PromoAction::
-                            PROMO_ACTION_NO_SIGNIN_PROMO
-             completion:nil];
-
-  [self.applicationCommandsHandler
-              showSignin:command
-      baseViewController:[self.sceneUIProvider activeViewController]];
+  // It's possible that the force-signin is *not* required anymore at this point
+  // (either because the policy changed, or because the user is already signed
+  // in now). In that case, nothing to do here.
+  if (![self isForcedSignInRequiredByPolicy]) {
+    return;
+  }
+  UIViewController* viewController =
+      [self.sceneUIProvider activeViewController];
+  SigninScreenProvider* signinScreenProvider =
+      [[SigninScreenProvider alloc] init];
+  _fullscreenSigninCoordinator = [[FullscreenSigninCoordinator alloc]
+             initWithBaseViewController:viewController
+                                browser:self.mainBrowser
+                         screenProvider:signinScreenProvider
+                           contextStyle:SigninContextStyle::kDefault
+                            accessPoint:signin_metrics::AccessPoint::
+                                            kForcedSignin
+      changeProfileContinuationProvider:DoNothingContinuationProvider()];
+  _fullscreenSigninCoordinator.delegate = self;
+  [_fullscreenSigninCoordinator start];
 }
 
 // YES if the scene and the profile are in a state where the UI of the scene is
@@ -289,6 +310,24 @@
   }
 
   return YES;
+}
+
+#pragma mark - FullscreenSigninCoordinatorDelegate
+
+- (void)fullscreenSigninCoordinatorWantsToBeStopped:
+            (FullscreenSigninCoordinator*)coordinator
+                                             result:(SigninCoordinatorResult)
+                                                        result {
+  CHECK_EQ(coordinator, _fullscreenSigninCoordinator);
+  [self stopFullScreenSigninCoordinator];
+}
+
+#pragma mark - Private
+
+- (void)stopFullScreenSigninCoordinator {
+  [_fullscreenSigninCoordinator stop];
+  _fullscreenSigninCoordinator.delegate = nil;
+  _fullscreenSigninCoordinator = nil;
 }
 
 @end

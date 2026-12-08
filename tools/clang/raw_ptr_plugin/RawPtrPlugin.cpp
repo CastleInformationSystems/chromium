@@ -8,6 +8,7 @@
 #include "clang/AST/ASTConsumer.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
 #include "llvm/Support/TimeProfiler.h"
+#include "tools/clang/plugins/FilteredASTConsumer.h"
 
 using namespace clang;
 
@@ -44,13 +45,15 @@ namespace raw_ptr_plugin {
 
 namespace {
 
-class PluginConsumer : public ASTConsumer {
+class PluginConsumer : public FilteredASTConsumer {
  public:
   PluginConsumer(CompilerInstance* instance, const Options& options)
       : options_(options), instance_(*instance) {}
 
   void HandleTranslationUnit(clang::ASTContext& context) override {
     llvm::TimeTraceScope TimeScope("HandleTranslationUnit for raw-ptr plugin");
+    ApplyFilter(context);
+
     if (options_.check_bad_raw_ptr_cast || options_.check_raw_ptr_fields ||
         options_.check_raw_ref_fields ||
         (options_.check_raw_ptr_to_stack_allocated &&
@@ -120,6 +123,8 @@ bool RawPtrPlugin::ParseArgs(const CompilerInstance& instance,
       options_.check_span_fields = true;
     } else if (arg == "enable-match-profiling") {
       options_.enable_match_profiling = true;
+    } else if (arg == "no-special-treatment-for-oilpanized-paths") {
+      options_.explicitly_ignore_oilpanized_paths = false;
     } else {
       llvm::errs() << "Unknown clang plugin argument: " << arg << "\n";
       return false;

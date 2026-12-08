@@ -4,9 +4,12 @@
 
 #include "ash/utility/layer_util.h"
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/memory/scoped_refptr.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "gpu/command_buffer/client/client_shared_image.h"
 #include "third_party/khronos/GLES2/gl2.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/size.h"
@@ -14,29 +17,30 @@
 namespace ash {
 namespace {
 
+BASE_FEATURE(kAshAlwaysUseColorSpaceFromSharedImage,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 void CopyCopyOutputResultToLayer(
     std::unique_ptr<viz::CopyOutputResult> copy_result,
     ui::Layer* target_layer) {
   DCHECK(!copy_result->IsEmpty());
   DCHECK_EQ(copy_result->format(), viz::CopyOutputResult::Format::RGBA);
   DCHECK_EQ(copy_result->destination(),
-            viz::CopyOutputResult::Destination::kNativeTextures);
+            viz::CopyOutputResult::Destination::kSharedImage);
 
-  const auto& texture_result = *copy_result->GetTextureResult();
+  scoped_refptr<gpu::ClientSharedImage> shared_image =
+      copy_result->GetSharedImage();
+  viz::TransferableResource::MetadataOverride overrides;
+  if (!base::FeatureList::IsEnabled(kAshAlwaysUseColorSpaceFromSharedImage)) {
+    overrides.color_space = gfx::ColorSpace();
+  }
   viz::TransferableResource transferable_resource =
-      viz::TransferableResource::MakeGpu(
-          texture_result.mailbox, GL_TEXTURE_2D, gpu::SyncToken(),
-          copy_result->size(), viz::SinglePlaneFormat::kRGBA_8888,
-          /*is_overlay_candidate=*/false,
-          viz::TransferableResource::ResourceSource::kUI);
-  viz::CopyOutputResult::ReleaseCallbacks release_callbacks =
-      copy_result->TakeTextureOwnership();
-
-  // CopyOutputResults carrying RGBA format contain a single texture, there
-  // should be only one release callback when a result is not empty:
-  DCHECK_EQ(1u, release_callbacks.size());
-  viz::ReleaseCallback release_callback = std::move(release_callbacks[0]);
-
+      viz::TransferableResource::Make(
+          shared_image, viz::TransferableResource::ResourceSource::kUI,
+          gpu::SyncToken(), overrides);
+  viz::ReleaseCallback release_callback =
+      copy_result->TakeSharedImageOwnership();
+  DCHECK(release_callback);
   target_layer->SetTransferableResource(
       transferable_resource, std::move(release_callback), target_layer->size());
 }
@@ -90,7 +94,7 @@ void CopyLayerContentToNewLayer(ui::Layer* layer, LayerCopyCallback callback) {
                                      std::move(callback), layer->size());
   auto copy_request = std::make_unique<viz::CopyOutputRequest>(
       viz::CopyOutputRequest::ResultFormat::RGBA,
-      viz::CopyOutputRequest::ResultDestination::kNativeTextures,
+      viz::CopyOutputRequest::ResultDestination::kSharedImage,
       std::move(new_callback));
   gfx::Rect bounds(layer->size());
   copy_request->set_area(bounds);
@@ -104,7 +108,7 @@ void CopyLayerContentToLayer(ui::Layer* layer,
       base::BindOnce(&CopyToLayerOnCopyRequestFinished, std::move(callback));
   auto copy_request = std::make_unique<viz::CopyOutputRequest>(
       viz::CopyOutputRequest::ResultFormat::RGBA,
-      viz::CopyOutputRequest::ResultDestination::kNativeTextures,
+      viz::CopyOutputRequest::ResultDestination::kSharedImage,
       std::move(new_callback));
   gfx::Rect bounds(layer->size());
   copy_request->set_area(bounds);

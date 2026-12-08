@@ -84,6 +84,7 @@ constexpr int kGridItemBorderRadius = 4;
 constexpr int kGridItemGroupId = 1;
 
 bool g_auto_accept_intent_picker_bubble_for_testing = false;
+bool g_auto_cancel_intent_picker_bubble_for_testing = false;
 
 bool IsKeyboardCodeArrow(ui::KeyboardCode key_code) {
   return key_code == ui::VKEY_UP || key_code == ui::VKEY_DOWN ||
@@ -211,7 +212,7 @@ class IntentPickerAppGridButton : public views::Button {
     }
 
     SetBackground(
-        views::CreateThemedRoundedRectBackground(color, kGridItemBorderRadius));
+        views::CreateRoundedRectBackground(color, kGridItemBorderRadius));
   }
 
   void OnPressed(const ui::Event& event) {
@@ -363,7 +364,7 @@ class IntentPickerLabelButton : public views::LabelButton {
         provider->GetDistanceMetric(DISTANCE_CONTENT_LIST_VERTICAL_MULTI),
         provider->GetInsetsMetric(views::INSETS_DIALOG).left())));
     views::InkDrop::Get(this)->SetMode(views::InkDropHost::InkDropMode::ON);
-    views::InkDrop::Get(this)->SetBaseColorId(
+    views::InkDrop::Get(this)->SetBaseColor(
         views::TypographyProvider::Get().GetColorId(
             views::style::CONTEXT_BUTTON, views::style::STYLE_SECONDARY));
   }
@@ -408,7 +409,7 @@ class IntentPickerAppListView
       scrollable_view->AddChildViewAt(std::move(app_button), i);
     }
 
-    SetBackgroundThemeColorId(ui::kColorBubbleBackground);
+    SetBackgroundColor(ui::kColorBubbleBackground);
     SetContents(std::move(scrollable_view));
     DCHECK(!contents()->children().empty());
     const int row_height =
@@ -550,6 +551,9 @@ views::Widget* IntentPickerBubbleView::ShowBubble(
   if (g_auto_accept_intent_picker_bubble_for_testing) {
     intent_picker_bubble_->AcceptDialog();
   }
+  if (g_auto_cancel_intent_picker_bubble_for_testing) {
+    CloseCurrentBubble();
+  }
   return widget;
 }
 
@@ -557,6 +561,13 @@ views::Widget* IntentPickerBubbleView::ShowBubble(
 base::AutoReset<bool>
 IntentPickerBubbleView::SetAutoAcceptIntentPickerBubbleForTesting() {
   return base::AutoReset<bool>(&g_auto_accept_intent_picker_bubble_for_testing,
+                               true);
+}
+
+// static
+base::AutoReset<bool>
+IntentPickerBubbleView::SetAutoCancelIntentPickerBubbleForTesting() {
+  return base::AutoReset<bool>(&g_auto_cancel_intent_picker_bubble_for_testing,
                                true);
 }
 

@@ -14,9 +14,9 @@
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_grid_idle_status_handler.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_grid_paging.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/toolbars/tab_grid_toolbars_main_tab_grid_delegate.h"
-#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/tab_grid_transition_layout_providing.h"
 
-@protocol ApplicationCommands;
+@protocol BWGCommands;
+@class ChromeAppBarPrototype;
 @class GridContainerViewController;
 @protocol GridCommands;
 class GURL;
@@ -28,16 +28,15 @@ enum class IPHDismissalReasonType;
 @class LayoutGuideCenter;
 @class PinnedTabsViewController;
 @protocol PriceCardDataSource;
-@protocol RecentTabsConsumer;
-@class RecentTabsTableViewController;
 @class RegularGridViewController;
-@class TabGridBottomToolbar;
+@protocol SceneCommands;
 @protocol TabCollectionConsumer;
 @protocol TabCollectionDragDropHandler;
+@protocol TabContextMenuProvider;
 @protocol TabGridActivityObserver;
+@class TabGridBottomToolbar;
 @protocol TabGridCommands;
 @protocol TabGridConsumer;
-@protocol TabContextMenuProvider;
 @protocol TabGridMutator;
 @protocol TabGridToolbarsCommandsWrangler;
 @class TabGridTopToolbar;
@@ -86,11 +85,13 @@ enum class TabGridPageConfiguration {
 - (void)tabGridDidDismissSwipeToIncognitoIPHWithReason:
     (IPHDismissalReasonType)reason;
 
+// Closes the current active tab.
+- (void)closeCurrentTab;
+
 @end
 
 // View controller representing a tab switcher. The tab switcher has an
-// incognito tab grid, regular tab grid, and a third panel (either Tab Groups or
-// Recent Tabs).
+// incognito tab grid, regular tab grid, and tab groups grid.
 @interface TabGridViewController
     : UIViewController <DisabledGridViewControllerDelegate,
                         GridConsumer,
@@ -98,13 +99,16 @@ enum class TabGridPageConfiguration {
                         TabGridConsumer,
                         TabGridIdleStatusHandler,
                         TabGridToolbarsMainTabGridDelegate,
-                        TabGridTransitionLayoutProviding,
                         UISearchBarDelegate>
 
-@property(nonatomic, weak) id<ApplicationCommands> handler;
+// Handler for Scene commands.
+@property(nonatomic, weak) id<SceneCommands> handler;
 
 // Handler for the TabGrid commands.
 @property(nonatomic, weak) id<TabGridCommands> tabGridHandler;
+
+// Handler for Gemini commands.
+@property(nonatomic, weak) id<BWGCommands> geminiHandler;
 
 // Delegate for this view controller to handle presenting tab UI.
 @property(nonatomic, weak) id<TabPresentationDelegate> tabPresentationDelegate;
@@ -116,9 +120,6 @@ enum class TabGridPageConfiguration {
 
 // Mutator to apply all user change in the model.
 @property(nonatomic, weak) id<TabGridMutator> mutator;
-
-// Consumers send updates from the model layer to the UI layer.
-@property(nonatomic, readonly) id<RecentTabsConsumer> remoteTabsConsumer;
 
 // Delegates send updates from the UI layer to the model layer.
 @property(nonatomic, weak) id<GridCommands> regularGridHandler;
@@ -140,12 +141,6 @@ enum class TabGridPageConfiguration {
     IncognitoGridViewController* incognitoTabsViewController;
 @property(nonatomic, strong)
     TabGroupsPanelViewController* tabGroupsPanelViewController;
-// The view controller for Recent Tabs.
-// TODO(crbug.com/41390276) : This was only exposed in the public interface so
-// that TabGridViewController does not need to know about model objects. The
-// model objects used in this view controller should be factored out.
-@property(nonatomic, readonly)
-    RecentTabsTableViewController* remoteTabsViewController;
 
 // The layout guide center to use to refer to the bottom toolbar.
 @property(nonatomic, strong) LayoutGuideCenter* layoutGuideCenter;
@@ -171,8 +166,6 @@ enum class TabGridPageConfiguration {
     UIViewController* incognitoGridContainerViewController;
 @property(nonatomic, weak)
     UIViewController* tabGroupsGridContainerViewController;
-@property(nonatomic, weak)
-    GridContainerViewController* remoteGridContainerViewController;
 
 // Active page of the tab grid. The active page is the page that
 // contains the most recent active tab.
@@ -195,9 +188,6 @@ enum class TabGridPageConfiguration {
 - (void)contentWillAppearAnimated:(BOOL)animated;
 - (void)contentDidAppear;
 - (void)contentWillDisappearAnimated:(BOOL)animated;
-
-// Dismisses any modal UI which may be presented.
-- (void)dismissModals;
 
 // Sets both the current page and page control's selected page to `page`.
 // Animation is used if `animated` is YES.

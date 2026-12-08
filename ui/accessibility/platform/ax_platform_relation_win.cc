@@ -2,17 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "ui/accessibility/platform/ax_platform_relation_win.h"
 
 #include <wrl/client.h>
 
 #include <vector>
 
+#include "base/compiler_specific.h"
+#include "base/no_destructor.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "third_party/iaccessible2/ia2_api_all.h"
 #include "ui/accessibility/platform/ax_platform_node_base.h"
@@ -106,9 +104,9 @@ int AXPlatformRelationWin::EnumerateRelationships(
   // GetIA2ReverseRelationFrom{Int|IntList}Attr on every possible attribute
   // simplifies the work needed to support an additional relation
   // attribute in the future.
-  static std::vector<ax::mojom::IntAttribute>
+  static base::NoDestructor<std::vector<ax::mojom::IntAttribute>>
       int_attributes_with_reverse_relations;
-  static std::vector<ax::mojom::IntListAttribute>
+  static base::NoDestructor<std::vector<ax::mojom::IntListAttribute>>
       intlist_attributes_with_reverse_relations;
   static bool first_time = true;
   if (first_time) {
@@ -118,7 +116,7 @@ int AXPlatformRelationWin::EnumerateRelationships(
          ++attr_index) {
       auto attr = static_cast<ax::mojom::IntAttribute>(attr_index);
       if (!GetIA2ReverseRelationFromIntAttr(attr).empty())
-        int_attributes_with_reverse_relations.push_back(attr);
+        int_attributes_with_reverse_relations->push_back(attr);
     }
     for (int32_t attr_index =
              static_cast<int32_t>(ax::mojom::IntListAttribute::kNone);
@@ -127,7 +125,7 @@ int AXPlatformRelationWin::EnumerateRelationships(
          ++attr_index) {
       auto attr = static_cast<ax::mojom::IntListAttribute>(attr_index);
       if (!GetIA2ReverseRelationFromIntListAttr(attr).empty())
-        intlist_attributes_with_reverse_relations.push_back(attr);
+        intlist_attributes_with_reverse_relations->push_back(attr);
     }
     first_time = false;
   }
@@ -163,7 +161,7 @@ int AXPlatformRelationWin::EnumerateRelationships(
   // Iterate over all of the int attributes that have reverse relations
   // in IAccessible2, and query AXTree to see if the reverse relation exists.
   for (ax::mojom::IntAttribute int_attribute :
-       int_attributes_with_reverse_relations) {
+       *int_attributes_with_reverse_relations) {
     std::wstring relation = GetIA2ReverseRelationFromIntAttr(int_attribute);
     std::vector<AXPlatformNode*> targets =
         delegate->GetSourceNodesForReverseRelations(int_attribute);
@@ -201,7 +199,7 @@ int AXPlatformRelationWin::EnumerateRelationships(
   // Iterate over all of the intlist attributes that have reverse relations
   // in IAccessible2, and query AXTree to see if the reverse relation exists.
   for (ax::mojom::IntListAttribute intlist_attribute :
-       intlist_attributes_with_reverse_relations) {
+       *intlist_attributes_with_reverse_relations) {
     std::wstring relation =
         GetIA2ReverseRelationFromIntListAttr(intlist_attribute);
     std::vector<AXPlatformNode*> targets =
@@ -279,8 +277,11 @@ IFACEMETHODIMP AXPlatformRelationWin::get_targets(LONG max_targets,
   if (count == 0)
     return S_FALSE;
 
+  // SAFETY: trust that `targets` has size >= `max_targets`.
+  auto target_span =
+      UNSAFE_BUFFERS(base::span(targets, base::checked_cast<size_t>(count)));
   for (LONG i = 0; i < count; ++i) {
-    HRESULT result = get_target(i, &targets[i]);
+    HRESULT result = get_target(i, &target_span[i]);
     if (result != S_OK)
       return result;
   }

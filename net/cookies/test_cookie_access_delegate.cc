@@ -11,7 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/callback.h"
@@ -64,11 +63,7 @@ bool TestCookieAccessDelegate::ShouldIgnoreSameSiteRestrictions(
 // Returns true if `url` has the same scheme://eTLD+1 as `trustworthy_site_`.
 bool TestCookieAccessDelegate::ShouldTreatUrlAsTrustworthy(
     const GURL& url) const {
-  if (SchemefulSite(url) == trustworthy_site_) {
-    return true;
-  }
-
-  return false;
+  return trustworthy_site_.IsSameSiteWith(url);
 }
 
 std::optional<

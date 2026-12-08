@@ -9,7 +9,6 @@
 #include <tuple>
 #include <vector>
 
-#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/logging.h"
 #include "base/posix/eintr_wrapper.h"
@@ -132,7 +131,7 @@ class HeadlessBrowserTestWithUrlBlockPolicy
     : public HeadlessBrowserTestWithPolicy {
  protected:
   void SetPolicy() override {
-    base::Value::List value;
+    base::ListValue value;
     value.Append("*/blocked.html");
 
     policy::PolicyMap policy;

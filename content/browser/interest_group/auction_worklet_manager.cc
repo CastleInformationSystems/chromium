@@ -27,24 +27,28 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/trace_event/trace_event.h"
+#include "base/types/optional_ref.h"
 #include "content/browser/interest_group/auction_metrics_recorder.h"
 #include "content/browser/interest_group/auction_process_manager.h"
 #include "content/browser/interest_group/auction_shared_storage_host.h"
 #include "content/browser/interest_group/auction_url_loader_factory_proxy.h"
 #include "content/browser/interest_group/debuggable_auction_worklet.h"
+#include "content/browser/interest_group/group_by_origin_key.h"
 #include "content/browser/interest_group/interest_group_features.h"
 #include "content/browser/interest_group/subresource_url_authorizations.h"
 #include "content/browser/interest_group/subresource_url_builder.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/common/content_export.h"
-#include "content/services/auction_worklet/public/mojom/auction_network_events_handler.mojom-forward.h"
+#include "content/services/auction_worklet/public/cpp/auction_downloader.h"
+#include "content/services/auction_worklet/public/cpp/auction_network_events_delegate.h"
+#include "content/services/auction_worklet/public/mojom/auction_network_events_handler.mojom.h"
 #include "content/services/auction_worklet/public/mojom/auction_shared_storage_host.mojom.h"
 #include "content/services/auction_worklet/public/mojom/bidder_worklet.mojom.h"
+#include "content/services/auction_worklet/public/mojom/in_progress_auction_download.mojom.h"
 #include "content/services/auction_worklet/public/mojom/seller_worklet.mojom.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -52,6 +56,7 @@
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/mojom/client_security_state.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -80,6 +85,18 @@ GetAuctionWorkletPermissionsPolicyState(RenderFrameHostImpl* auction_runner_rfh,
           worklet_origin));
 }
 
+auction_worklet::mojom::InProgressAuctionDownloadPtr StartDownload(
+    network::mojom::URLLoaderFactory& url_loader_factory,
+    auction_worklet::mojom::AuctionNetworkEventsHandler& network_events_handler,
+    base::optional_ref<const GURL> url,
+    auction_worklet::AuctionDownloader::MimeType mime_type) {
+  if (url) {
+    return auction_worklet::AuctionDownloader::StartDownload(
+        url_loader_factory, url.value(), mime_type, network_events_handler);
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 const size_t AuctionWorkletManager::kBatchSize;
@@ -92,15 +109,15 @@ class AuctionWorkletManager::WorkletOwner
     : public base::RefCounted<AuctionWorkletManager::WorkletOwner>,
       public auction_worklet::mojom::LoadSellerWorkletClient {
  public:
+  WorkletOwner(AuctionWorkletManager* worklet_manager, WorkletKey worklet_info);
+
   // Attempts to immediately create a worklet. If that fails, the WorkletOwner
   // will immediately start waiting for a process to be available, and once one
   // is, create a worklet, informing all associated WorkletHandles.
   //
-  // If this is for a bidder workelt, `number_of_bidder_threads` specifies
+  // If this is for a bidder worklet, `number_of_bidder_threads` specifies
   // the number of threads to allocate to the bidder.
-  WorkletOwner(AuctionWorkletManager* worklet_manager,
-               WorkletKey worklet_info,
-               size_t number_of_bidder_threads);
+  void RequestWorkletService(size_t number_of_bidder_threads);
 
   // Registers/unregisters a WorkletHandle for the worklet `this` owns.
   void RegisterHandle(HandleKey handle);
@@ -127,6 +144,10 @@ class AuctionWorkletManager::WorkletOwner
       return nullptr;
     }
     return &url_loader_factory_proxy_->subresource_url_authorizations();
+  }
+
+  GroupByOriginKeyMapper& group_by_origin_key_mapper() {
+    return group_by_origin_key_mapper_;
   }
 
   std::vector<std::string> ComputeDevtoolsAuctionIds();
@@ -224,6 +245,10 @@ class AuctionWorkletManager::WorkletOwner
 
   AuctionProcessManager::ProcessHandle process_handle_;
 
+  // Assignment of integer IDs for things that can share contexts in
+  // group-by-origin mode for this worklet.
+  GroupByOriginKeyMapper group_by_origin_key_mapper_;
+
   std::set<HandleKey> handles_waiting_for_process_assignment_;
 
   // These are handles that have not yet been notified of having a process,
@@ -294,10 +319,12 @@ class AuctionWorkletManager::WorkletOwner
 
 AuctionWorkletManager::WorkletOwner::WorkletOwner(
     AuctionWorkletManager* worklet_manager,
-    WorkletKey worklet_info,
-    size_t number_of_bidder_threads)
+    WorkletKey worklet_info)
     : worklet_manager_(worklet_manager),
-      worklet_info_(std::move(worklet_info)) {
+      worklet_info_(std::move(worklet_info)) {}
+
+void AuctionWorkletManager::WorkletOwner::RequestWorkletService(
+    size_t number_of_bidder_threads) {
   // If `trusted_signals_coordinator` in `worklet_info_` has a value and
   // `kFledgeTrustedSignalsKVv2Support` is enabled, call
   // `GetBiddingAndAuctionServerKey` to fetch `trusted_signals_kvv2_public_key_`
@@ -313,7 +340,7 @@ AuctionWorkletManager::WorkletOwner::WorkletOwner(
     // pass to the worklet process.
     if (!base::FeatureList::IsEnabled(features::kFledgeUseKVv2SignalsCache)) {
       waiting_on_trusted_signals_kvv2_public_key_ = true;
-      worklet_manager->delegate()->GetBiddingAndAuctionServerKey(
+      worklet_manager_->delegate()->GetTrustedKeyValueServerKey(
           url::Origin::Create(worklet_info_.signals_url.value_or(GURL())),
           std::move(worklet_info_.trusted_signals_coordinator),
           base::BindOnce(&AuctionWorkletManager::WorkletOwner::
@@ -347,8 +374,7 @@ void AuctionWorkletManager::WorkletOwner::RegisterHandle(HandleKey handle) {
 void AuctionWorkletManager::WorkletOwner::UnregisterHandle(HandleKey handle) {
   auto it = registered_devtools_auction_ids_.find(
       handle.second->devtools_auction_id_);
-  CHECK(it != registered_devtools_auction_ids_.end(),
-        base::NotFatalUntil::M130);
+  CHECK(it != registered_devtools_auction_ids_.end());
   --it->second;
   if (it->second == 0) {
     registered_devtools_auction_ids_.erase(it);
@@ -400,7 +426,8 @@ void AuctionWorkletManager::WorkletOwner::MaybeStartTracingProcessLaunch(
     uint64_t trace_id) {
   if (!is_worklet_ready_) {
     trace_ids_.push_back(trace_id);
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("fledge", "assign_process_id", trace_id);
+    TRACE_EVENT_BEGIN("fledge", "assign_process_id",
+                      perfetto::Track::Global(trace_id));
   }
 }
 
@@ -574,8 +601,6 @@ void AuctionWorkletManager::WorkletOwner::LoadWorkletIfReady(
       base::BindRepeating(&Delegate::GetTrustedURLLoaderFactory,
                           base::Unretained(delegate)),
       base::BindOnce(&Delegate::PreconnectSocket, base::Unretained(delegate)),
-      base::BindRepeating(&Delegate::GetCookieDeprecationLabel,
-                          base::Unretained(delegate)),
       base::BindRepeating(&WorkletOwner::GetDevtoolsAuctionIds,
                           weak_ptr_factory_.GetWeakPtr()),
       /*force_reload=*/rfh->reload_type() == ReloadType::BYPASSING_CACHE,
@@ -624,13 +649,24 @@ void AuctionWorkletManager::WorkletOwner::LoadWorkletIfReady(
                 delegate->GetFrame(),
                 url::Origin::Create(worklet_info_.script_url)));
       }
-
+      auction_worklet::mojom::InProgressAuctionDownloadPtr script_load =
+          StartDownload(
+              *url_loader_factory_proxy_,
+              *worklet_manager_->auction_network_events_proxy_,
+              worklet_info_.script_url,
+              auction_worklet::AuctionDownloader::MimeType::kJavascript);
+      auction_worklet::mojom::InProgressAuctionDownloadPtr wasm_load =
+          StartDownload(
+              *url_loader_factory_proxy_,
+              *worklet_manager_->auction_network_events_proxy_,
+              worklet_info_.wasm_url,
+              auction_worklet::AuctionDownloader::MimeType::kWebAssembly);
       process_handle_.GetService()->LoadBidderWorklet(
           std::move(worklet_receiver), std::move(shared_storage_hosts),
           worklet_debugs_[0]->should_pause_on_start(),
           std::move(url_loader_factory),
-          std::move(auction_network_events_handler), worklet_info_.script_url,
-          worklet_info_.wasm_url, worklet_info_.signals_url,
+          std::move(auction_network_events_handler), std::move(script_load),
+          std::move(wasm_load), worklet_info_.signals_url,
           worklet_info_.trusted_bidding_signals_slot_size_param,
           worklet_manager_->top_window_origin(),
           GetAuctionWorkletPermissionsPolicyState(delegate->GetFrame(),
@@ -699,11 +735,17 @@ void AuctionWorkletManager::WorkletOwner::LoadWorkletIfReady(
               load_seller_worklet_client_receiver_.BindNewPipeAndPassRemote();
         }
       }
+      auction_worklet::mojom::InProgressAuctionDownloadPtr script_load =
+          StartDownload(
+              *url_loader_factory_proxy_,
+              *worklet_manager_->auction_network_events_proxy_,
+              worklet_info_.script_url,
+              auction_worklet::AuctionDownloader::MimeType::kJavascript);
       process_handle_.GetService()->LoadSellerWorklet(
           std::move(worklet_receiver), std::move(shared_storage_hosts),
           worklet_debugs_[0]->should_pause_on_start(),
           std::move(url_loader_factory),
-          std::move(auction_network_events_handler), worklet_info_.script_url,
+          std::move(auction_network_events_handler), std::move(script_load),
           worklet_info_.signals_url, worklet_manager_->top_window_origin(),
           GetAuctionWorkletPermissionsPolicyState(delegate->GetFrame(),
                                                   worklet_info_.script_url),
@@ -739,7 +781,8 @@ void AuctionWorkletManager::WorkletOwner::OnThreadReady(
     return;
   }
   for (uint64_t trace_id : trace_ids_) {
-    TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", "assign_process_id", trace_id);
+    // Corresponds to the "assign_process_id" TRACE_EVENT_BEGIN.
+    TRACE_EVENT_END("fledge", perfetto::Track::Global(trace_id));
   }
   trace_ids_.clear();
 
@@ -806,7 +849,8 @@ AuctionWorkletManager::WorkletKey::WorkletKey(
     std::optional<bool> send_creative_scanning_metadata,
     std::optional<uint16_t> experiment_group_id,
     const std::string& trusted_bidding_signals_slot_size_param,
-    const std::optional<url::Origin>& trusted_signals_coordinator)
+    const std::optional<url::Origin>& trusted_signals_coordinator,
+    const std::optional<std::string>& contextual_data)
     : type(type),
       script_url(script_url),
       wasm_url(wasm_url),
@@ -816,7 +860,8 @@ AuctionWorkletManager::WorkletKey::WorkletKey(
       experiment_group_id(experiment_group_id),
       trusted_bidding_signals_slot_size_param(
           trusted_bidding_signals_slot_size_param),
-      trusted_signals_coordinator(trusted_signals_coordinator) {}
+      trusted_signals_coordinator(trusted_signals_coordinator),
+      contextual_data(contextual_data) {}
 
 AuctionWorkletManager::WorkletKey::WorkletKey(const WorkletKey&) = default;
 AuctionWorkletManager::WorkletKey::WorkletKey(WorkletKey&&) = default;
@@ -851,6 +896,9 @@ size_t AuctionWorkletManager::WorkletKey::GetHash() const {
       hash, send_creative_scanning_metadata.has_value()
                 ? (*send_creative_scanning_metadata ? 0x4b9dff24u : 0x2af93982u)
                 : 0x5f0d73ebu);
+  hash = CombineHash(hash, contextual_data.has_value()
+                               ? FastHash(contextual_data.value())
+                               : 0x57a82cf1);
   return hash;
 }
 
@@ -859,14 +907,14 @@ bool AuctionWorkletManager::WorkletKey::WorkletKey::operator<(
   return std::tie(type, script_url, wasm_url, signals_url,
                   needs_cors_for_additional_bid, experiment_group_id,
                   trusted_bidding_signals_slot_size_param,
-                  trusted_signals_coordinator,
-                  send_creative_scanning_metadata) <
+                  trusted_signals_coordinator, send_creative_scanning_metadata,
+                  contextual_data) <
          std::tie(other.type, other.script_url, other.wasm_url,
                   other.signals_url, other.needs_cors_for_additional_bid,
                   other.experiment_group_id,
                   other.trusted_bidding_signals_slot_size_param,
                   other.trusted_signals_coordinator,
-                  other.send_creative_scanning_metadata);
+                  other.send_creative_scanning_metadata, other.contextual_data);
 }
 
 AuctionWorkletManager::WorkletHandle::~WorkletHandle() {
@@ -906,6 +954,11 @@ bool AuctionWorkletManager::WorkletHandle::TrustedScoringSignalsUrlAllowed()
 const auction_worklet::mojom::TrustedSignalsPublicKey*
 AuctionWorkletManager::WorkletHandle::GetTrustedSignalsPublicKey() const {
   return worklet_owner_->GetTrustedSignalsPublicKey();
+}
+
+GroupByOriginKeyMapper&
+AuctionWorkletManager::WorkletHandle::GetGroupByOriginKeyMapper() {
+  return worklet_owner_->group_by_origin_key_mapper();
 }
 
 const SubresourceUrlAuthorizations& AuctionWorkletManager::WorkletHandle::
@@ -1026,21 +1079,23 @@ AuctionWorkletManager::WorkletKey AuctionWorkletManager::BidderWorkletKey(
     bool needs_cors_for_additional_bid,
     std::optional<uint16_t> experiment_group_id,
     const std::string& trusted_bidding_signals_slot_size_param,
-    const std::optional<url::Origin>& trusted_bidding_signals_coordinator) {
-  return WorkletKey(WorkletType::kBidder,
-                    /*script_url=*/bidding_logic_url, wasm_url,
-                    /*signals_url=*/trusted_bidding_signals_url,
-                    needs_cors_for_additional_bid,
-                    /*send_creative_scanning_metadata=*/std::nullopt,
-                    trusted_bidding_signals_url.has_value()
-                        ? experiment_group_id
-                        : std::nullopt,
-                    trusted_bidding_signals_url.has_value()
-                        ? trusted_bidding_signals_slot_size_param
-                        : "",
-                    trusted_bidding_signals_url.has_value()
-                        ? trusted_bidding_signals_coordinator
-                        : std::nullopt);
+    const std::optional<url::Origin>& trusted_bidding_signals_coordinator,
+    const std::optional<std::string>& contextual_data) {
+  return WorkletKey(
+      WorkletType::kBidder,
+      /*script_url=*/bidding_logic_url, wasm_url,
+      /*signals_url=*/trusted_bidding_signals_url,
+      needs_cors_for_additional_bid,
+      /*send_creative_scanning_metadata=*/std::nullopt,
+      trusted_bidding_signals_url.has_value() ? experiment_group_id
+                                              : std::nullopt,
+      trusted_bidding_signals_url.has_value()
+          ? trusted_bidding_signals_slot_size_param
+          : "",
+      trusted_bidding_signals_url.has_value()
+          ? trusted_bidding_signals_coordinator
+          : std::nullopt,
+      trusted_bidding_signals_url.has_value() ? contextual_data : std::nullopt);
 }
 
 void AuctionWorkletManager::RequestBidderWorklet(
@@ -1052,6 +1107,7 @@ void AuctionWorkletManager::RequestBidderWorklet(
     std::optional<uint16_t> experiment_group_id,
     const std::string& trusted_bidding_signals_slot_size_param,
     const std::optional<url::Origin>& trusted_bidding_signals_coordinator,
+    const std::optional<std::string>& contextual_data,
     base::OnceClosure worklet_available_callback,
     FatalErrorCallback fatal_error_callback,
     std::unique_ptr<WorkletHandle>& out_worklet_handle,
@@ -1060,7 +1116,7 @@ void AuctionWorkletManager::RequestBidderWorklet(
       BidderWorkletKey(bidding_logic_url, wasm_url, trusted_bidding_signals_url,
                        needs_cors_for_additional_bid, experiment_group_id,
                        trusted_bidding_signals_slot_size_param,
-                       trusted_bidding_signals_coordinator),
+                       trusted_bidding_signals_coordinator, contextual_data),
       std::move(devtools_auction_id),
       /*process_assigned_callback=*/base::OnceClosure(),
       std::move(worklet_available_callback), std::move(fatal_error_callback),
@@ -1088,7 +1144,8 @@ void AuctionWorkletManager::RequestSellerWorklet(
                           /*needs_cors_for_additional_bid=*/false,
                           send_creative_scanning_metadata, experiment_group_id,
                           /*trusted_bidding_signals_slot_size_param=*/"",
-                          trusted_scoring_signals_coordinator);
+                          trusted_scoring_signals_coordinator,
+                          /*contextual_data=*/std::nullopt);
   RequestWorkletByKey(std::move(worklet_info), std::move(devtools_auction_id),
                       std::move(process_assigned_callback),
                       std::move(worklet_available_callback),
@@ -1114,14 +1171,15 @@ void AuctionWorkletManager::RequestWorkletByKey(
 
   auto worklet_it = worklets_.find(worklet_info);
   scoped_refptr<WorkletOwner> worklet;
+  bool created_new_worklet = false;
   if (worklet_it != worklets_.end()) {
     worklet = worklet_it->second;
   } else {
     // Can't just insert in the map and put a reference in `worklet_it`, since
     // need to keep a live reference.
-    worklet = base::MakeRefCounted<WorkletOwner>(this, worklet_info,
-                                                 number_of_bidder_threads);
+    worklet = base::MakeRefCounted<WorkletOwner>(this, worklet_info);
     worklets_.emplace(std::pair(std::move(worklet_info), worklet.get()));
+    created_new_worklet = true;
   }
 
   if (trace_id) {
@@ -1133,9 +1191,14 @@ void AuctionWorkletManager::RequestWorkletByKey(
     worklet->NotifyAuctionMetricsRecorderWhenReady(auction_metrics_recorder);
   }
   out_worklet_handle.reset(new WorkletHandle(
-      std::move(devtools_auction_id), std::move(worklet),
+      std::move(devtools_auction_id), worklet,
       std::move(process_assigned_callback),
       std::move(worklet_available_callback), std::move(fatal_error_callback)));
+  if (created_new_worklet) {
+    // We need to RequestWorkletService after creating the WorkletHandle so that
+    // the worklet can access the `devtools_auction_id` now associated with it.
+    worklet->RequestWorkletService(number_of_bidder_threads);
+  }
 }
 
 void AuctionWorkletManager::MaybeStartAnticipatoryProcess(

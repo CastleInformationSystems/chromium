@@ -72,7 +72,7 @@ TEST_F(TypingCommandTest, insertLineBreakWithIllFormedHTML) {
   tr->AppendChild(input2);
   tr->AppendChild(rbc);
 
-  Element* div = GetDocument().QuerySelector(AtomicString("div"));
+  Element* div = QuerySelector("div");
   div->AppendChild(input1);
   div->AppendChild(tr);
 
@@ -96,7 +96,7 @@ TEST_F(TypingCommandTest,
 
   // This call shouldn't crash.
   TypingCommand::InsertText(
-      GetDocument(), " ", 0,
+      GetDocument(), " ", 0, EditCommand::PasswordEchoBehavior::kDoNotEcho,
       TypingCommand::TextCompositionType::kTextCompositionUpdate, true);
   EXPECT_EQ("<div contenteditable><h1>\xC2\xA0|</h1></div>",
             GetSelectionTextFromBody());
@@ -129,7 +129,7 @@ TEST_F(TypingCommandTest, ForwardDeleteInvalidatesSelection) {
 // crbug.com/1382250
 TEST_F(TypingCommandTest, ForwardDeleteAtTableEnd) {
   SetBodyContent("<table contenteditable></table>");
-  Element* table = GetDocument().QuerySelector(AtomicString("table"));
+  Element* table = QuerySelector("table");
   table->setTextContent("a");
   UpdateAllLifecyclePhasesForTest();
   Selection().SetSelection(SelectionInDOMTree::Builder()
@@ -146,7 +146,7 @@ TEST_F(TypingCommandTest, ForwardDeleteAtTableEnd) {
 
 TEST_F(TypingCommandTest, TypedCharactersInContentEditable) {
   SetBodyContent("<table contenteditable></table>");
-  Element* table = GetDocument().QuerySelector(AtomicString("table"));
+  Element* table = QuerySelector("table");
   table->setTextContent("a");
   MockChromeClient* chrome_client = MakeGarbageCollected<MockChromeClient>();
   table->GetDocument().GetPage()->SetChromeClientForTesting(chrome_client);
@@ -156,10 +156,10 @@ TEST_F(TypingCommandTest, TypedCharactersInContentEditable) {
                                .Build(),
                            SetSelectionOptions());
   TypingCommand::InsertText(
-      GetDocument(), "b", 0,
+      GetDocument(), "b", 0, EditCommand::PasswordEchoBehavior::kDoNotEcho,
       TypingCommand::TextCompositionType::kTextCompositionUpdate, true);
   TypingCommand::InsertText(
-      GetDocument(), "c", 0,
+      GetDocument(), "c", 0, EditCommand::PasswordEchoBehavior::kDoNotEcho,
       TypingCommand::TextCompositionType::kTextCompositionUpdate, true);
   EXPECT_EQ("<table contenteditable>abc|</table>", GetSelectionTextFromBody());
   EXPECT_EQ(2u, chrome_client->didUserChangeContentEditableContentCount);
@@ -167,7 +167,7 @@ TEST_F(TypingCommandTest, TypedCharactersInContentEditable) {
 
 TEST_F(TypingCommandTest, FirstTypedCharactersInContentEditable) {
   SetBodyContent("<table contenteditable></table>");
-  Element* table = GetDocument().QuerySelector(AtomicString("table"));
+  Element* table = QuerySelector("table");
   table->setTextContent("a");
   MockChromeClient* chrome_client = MakeGarbageCollected<MockChromeClient>();
   table->GetDocument().GetPage()->SetChromeClientForTesting(chrome_client);
@@ -178,7 +178,7 @@ TEST_F(TypingCommandTest, FirstTypedCharactersInContentEditable) {
                            SetSelectionOptions());
   EXPECT_EQ(0u, chrome_client->didUserChangeContentEditableContentCount);
   TypingCommand::InsertText(
-      GetDocument(), "b", 0,
+      GetDocument(), "b", 0, EditCommand::PasswordEchoBehavior::kDoNotEcho,
       TypingCommand::TextCompositionType::kTextCompositionUpdate, true);
   EXPECT_EQ("<table contenteditable>ab|</table>", GetSelectionTextFromBody());
   EXPECT_EQ(1u, chrome_client->didUserChangeContentEditableContentCount);

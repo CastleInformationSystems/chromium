@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "base/barrier_closure.h"
-#include "base/containers/contains.h"
 #include "base/location.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
@@ -42,6 +41,7 @@
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/common/content_features.h"
@@ -115,8 +115,6 @@ class AttributionSrcBrowserTest : public ContentBrowserTest,
     if (enable_in_browser_migration) {
       enabled_features.emplace_back(
           blink::features::kKeepAliveInBrowserMigration);
-      enabled_features.emplace_back(
-          blink::features::kAttributionReportingInBrowserMigration);
     } else {
       disabled_features.emplace_back(
           blink::features::kKeepAliveInBrowserMigration);
@@ -134,8 +132,6 @@ class AttributionSrcBrowserTest : public ContentBrowserTest,
     auto data_host_manager =
         std::make_unique<AttributionDataHostManagerImpl>(mock_manager.get());
     mock_manager->SetDataHostManager(std::move(data_host_manager));
-    EXPECT_CALL(*mock_manager, UpdateLastNavigationTime)
-        .Times(testing::AnyNumber());
     static_cast<StoragePartitionImpl*>(
         web_contents()->GetBrowserContext()->GetDefaultStoragePartition())
         ->OverrideAttributionManagerForTesting(std::move(mock_manager));
@@ -605,10 +601,10 @@ IN_PROC_BROWSER_TEST_P(AttributionSrcBrowserTest,
                                                register_url1)));
 
   response1->WaitForRequest();
-  ASSERT_FALSE(base::Contains(response1->http_request()->headers,
-                              "Attribution-Reporting-Eligible"));
-  ASSERT_FALSE(base::Contains(response1->http_request()->headers,
-                              "Attribution-Reporting-Support"));
+  ASSERT_FALSE(response1->http_request()->headers.contains(
+      "Attribution-Reporting-Eligible"));
+  ASSERT_FALSE(response1->http_request()->headers.contains(
+      "Attribution-Reporting-Support"));
 
   GURL register_url2 = http_server->GetURL("d.test", "/register_source2");
   ASSERT_TRUE(ExecJs(web_contents(), JsReplace(R"(
@@ -616,10 +612,10 @@ IN_PROC_BROWSER_TEST_P(AttributionSrcBrowserTest,
                                                register_url2)));
 
   response2->WaitForRequest();
-  ASSERT_FALSE(base::Contains(response2->http_request()->headers,
-                              "Attribution-Reporting-Eligible"));
-  ASSERT_FALSE(base::Contains(response2->http_request()->headers,
-                              "Attribution-Reporting-Support"));
+  ASSERT_FALSE(response2->http_request()->headers.contains(
+      "Attribution-Reporting-Eligible"));
+  ASSERT_FALSE(response2->http_request()->headers.contains(
+      "Attribution-Reporting-Support"));
 }
 
 IN_PROC_BROWSER_TEST_P(AttributionSrcBrowserTest,
@@ -645,7 +641,7 @@ IN_PROC_BROWSER_TEST_P(AttributionSrcBrowserTest,
   register_response->WaitForRequest();
   const net::test_server::HttpRequest* request =
       register_response->http_request();
-  EXPECT_FALSE(base::Contains(request->headers, "Referer"));
+  EXPECT_FALSE(request->headers.contains("Referer"));
 }
 
 IN_PROC_BROWSER_TEST_P(AttributionSrcBrowserTest,
@@ -816,13 +812,12 @@ IN_PROC_BROWSER_TEST_P(AttributionSrcBrowserTest,
   TestNavigationThrottleInserter throttle_inserter(
       web_contents(),
       base::BindLambdaForTesting(
-          [&](NavigationHandle* handle) -> std::unique_ptr<NavigationThrottle> {
-            auto throttle = std::make_unique<TestNavigationThrottle>(handle);
+          [&](NavigationThrottleRegistry& registry) -> void {
+            auto throttle = std::make_unique<TestNavigationThrottle>(registry);
             throttle->SetResponse(TestNavigationThrottle::WILL_REDIRECT_REQUEST,
                                   TestNavigationThrottle::SYNCHRONOUS,
                                   NavigationThrottle::CANCEL_AND_IGNORE);
-
-            return throttle;
+            registry.AddThrottle(std::move(throttle));
           }));
 
   // Create a separate server as we cannot register a `ControllableHttpResponse`
@@ -977,7 +972,7 @@ IN_PROC_BROWSER_TEST_P(AttributionSrcPrerenderBrowserTest,
 
   GURL page_url =
       https_server()->GetURL("b.test", "/page_with_impression_creator.html");
-  FrameTreeNodeId host_id = prerender_helper_.AddPrerender(page_url);
+  PrerenderHostId host_id = prerender_helper_.AddPrerender(page_url);
   content::test::PrerenderHostObserver host_observer(*web_contents(), host_id);
 
   prerender_helper_.WaitForPrerenderLoadCompletion(page_url);
@@ -1011,7 +1006,7 @@ IN_PROC_BROWSER_TEST_P(AttributionSrcPrerenderBrowserTest,
 
   GURL page_url =
       https_server()->GetURL("b.test", "/page_with_impression_creator.html");
-  FrameTreeNodeId host_id = prerender_helper_.AddPrerender(page_url);
+  PrerenderHostId host_id = prerender_helper_.AddPrerender(page_url);
   content::test::PrerenderHostObserver host_observer(*web_contents(), host_id);
 
   prerender_helper_.WaitForPrerenderLoadCompletion(page_url);
@@ -1041,7 +1036,7 @@ IN_PROC_BROWSER_TEST_P(AttributionSrcPrerenderBrowserTest,
 
   GURL page_url =
       https_server()->GetURL("b.test", "/page_with_conversion_redirect.html");
-  FrameTreeNodeId host_id = prerender_helper_.AddPrerender(page_url);
+  PrerenderHostId host_id = prerender_helper_.AddPrerender(page_url);
   content::test::PrerenderHostObserver host_observer(*web_contents(), host_id);
 
   prerender_helper_.WaitForPrerenderLoadCompletion(page_url);
@@ -1078,7 +1073,7 @@ IN_PROC_BROWSER_TEST_P(AttributionSrcPrerenderBrowserTest,
 
   GURL page_url =
       https_server()->GetURL("b.test", "/page_with_conversion_redirect.html");
-  FrameTreeNodeId host_id = prerender_helper_.AddPrerender(page_url);
+  PrerenderHostId host_id = prerender_helper_.AddPrerender(page_url);
   content::test::PrerenderHostObserver host_observer(*web_contents(), host_id);
 
   prerender_helper_.WaitForPrerenderLoadCompletion(page_url);
@@ -1128,7 +1123,7 @@ IN_PROC_BROWSER_TEST_P(
 
   GURL page_url =
       https_server()->GetURL("b.test", "/page_with_impression_creator.html");
-  FrameTreeNodeId host_id = prerender_helper_.AddPrerender(page_url);
+  PrerenderHostId host_id = prerender_helper_.AddPrerender(page_url);
   content::test::PrerenderHostObserver host_observer(*web_contents(), host_id);
 
   prerender_helper_.WaitForPrerenderLoadCompletion(page_url);
@@ -1752,8 +1747,11 @@ IN_PROC_BROWSER_TEST_P(
 
   run_loop.Run();
 
+  SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents());
   SimulateGestureScrollSequence(web_contents(), gfx::Point(100, 100),
                                 gfx::Vector2dF(0, 15));
+  RunUntilInputProcessed(
+      web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost());
 
   GURL redirected_url(https_server()->GetURL("a.test", "/title2.html"));
   EXPECT_TRUE(NavigateToURLFromRendererWithoutUserGesture(web_contents(),

@@ -27,7 +27,6 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_HTML_FORMS_HTML_SELECT_ELEMENT_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_FORMS_HTML_SELECT_ELEMENT_H_
 
-#include "base/gtest_prod_util.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink-forward.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/events/simulated_click_options.h"
@@ -37,6 +36,7 @@
 #include "third_party/blink/renderer/core/html/forms/option_list.h"
 #include "third_party/blink/renderer/core/html/forms/type_ahead.h"
 #include "third_party/blink/renderer/core/html/html_div_element.h"
+#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
@@ -53,7 +53,7 @@ class SelectType;
 class V8UnionHTMLElementOrLong;
 class V8UnionHTMLOptGroupElementOrHTMLOptionElement;
 class HTMLSelectedContentElement;
-class SelectDescendantsObserver;
+class SelectMutationObserver;
 
 enum class SelectPopupHideBehavior {
   kNormal,
@@ -72,8 +72,6 @@ class CORE_EXPORT HTMLSelectElement final
 
     const ComputedStyle* CustomStyleForLayoutObject(
         const StyleRecalcContext& style_recalc_context) override;
-    Node::InsertionNotificationRequest InsertedInto(ContainerNode&) override;
-    void RemovedFrom(ContainerNode&) override;
 
     void Trace(Visitor*) const override;
 
@@ -119,21 +117,27 @@ class CORE_EXPORT HTMLSelectElement final
   void remove(int index);
 
   String Value() const;
-  void SetValue(const String&,
-                bool send_events = false,
-                WebAutofillState = WebAutofillState::kNotFilled);
+  void SelectOptionByValue(const String&,
+                           bool send_events = false,
+                           WebAutofillState = WebAutofillState::kNotFilled);
   String valueForBinding() const { return Value(); }
   void setValueForBinding(const String&);
+
+  void SelectOptionByElement(HTMLOptionElement* option,
+                             bool send_events,
+                             WebAutofillState autofill_state);
 
   // It is possible to pass WebAutofillState::kNotFilled here in case we need
   // to simulate a reset of a <select> element.
   void SetAutofillValue(const String& value, WebAutofillState);
+  void SetAutofillOption(HTMLOptionElement* option, WebAutofillState);
 
   String SuggestedValue() const;
   // Sets the suggested value and puts the element into
   // WebAutofillState::kPreviewed state if the value exists, or
   // WebAutofillState::kNotFilled otherwise.
   void SetSuggestedValue(const String&);
+  void SetSuggestedOption(HTMLOptionElement*);
 
   // |options| and |selectedOptions| are not safe to be used in in
   // HTMLOptionElement::removedFrom() and insertedInto() because their cache
@@ -164,18 +168,22 @@ class CORE_EXPORT HTMLSelectElement final
   const ListItems& GetListItems() const;
 
   // NearestAncestorSelectNoNesting is called with <hr>, <option>, and
-  // <optgroup> elements to determine if they have an ancestor <select> which
-  // they are associated with. An ancestor <select> will not be returned in some
-  // cases, such as nested <option>s, in order to match the logic in
-  // RecalcListItems and OptionList.
-  // `insertion_point` and `passed_insertion_point` are optional parameters used
-  // by HTMLOptionElement::InsertedInto. If `insertion_point` is encountered
-  // during the ancestor traversal, then `passed_insertion_point` will be set to
-  // true.
-  static HTMLSelectElement* NearestAncestorSelectNoNesting(
-      const Element& element,
-      ContainerNode* insertion_point = nullptr,
-      bool* passed_insertion_point = nullptr);
+  // <optgroup> elements to determine if they have an ancestor <select> or
+  // <datalist> which they are associated with. An ancestor <select> will not be
+  // returned in some cases, such as nested <option>s, in order to match the
+  // logic in RecalcListItems and OptionList. This method also returns an
+  // <optgroup> if there is an <optgroup> in between the provided element and
+  // the returned <select>.
+  struct SelectOptgroupDatalist {
+    STACK_ALLOCATED();
+
+   public:
+    HTMLSelectElement* select;
+    HTMLOptGroupElement* optgroup;
+    HTMLDataListElement* datalist;
+  };
+  static SelectOptgroupDatalist AssociatedSelectAndOptgroupAndDatalist(
+      const Element&);
 
   void AccessKeyAction(SimulatedClickCreationScope creation_scope) override;
   void SelectOptionByAccessKey(HTMLOptionElement*);
@@ -217,7 +225,18 @@ class CORE_EXPORT HTMLSelectElement final
   LayoutUnit ClientPaddingRight() const;
   void SelectOptionByPopup(int list_index);
   void SelectOptionByPopup(HTMLOptionElement* option);
-  void SelectMultipleOptionsByPopup(const Vector<int>& list_indices);
+  void SelectMultipleOptions(const Vector<int>& list_indices);
+  // SelectOptionFromPopoverPickerOrListbox is called when an option element
+  // is clicked in the following modes:
+  // - When UsesPopoverPickerElement() returns true
+  // - When ListBoxSelectType is being used and appearance:base-select is
+  //   applied
+  // - When this element is a listbox and is being controlled by a filtering
+  //   input for the FilterableSelect feature.
+  // TODO(crbug.com/357649033): This method has a lot of duplicated logic with
+  // HTMLSelectElement::SelectOption. These two methods should probably be
+  // merged.
+  void SelectOptionFromPopoverPickerOrListbox(HTMLOptionElement* option);
   // A popup is canceled when the popup was hidden without selecting an item.
   void PopupDidCancel();
   // Provisional selection is a selection made using arrow keys or type ahead.
@@ -240,14 +259,6 @@ class CORE_EXPORT HTMLSelectElement final
   void Trace(Visitor*) const override;
   void CloneNonAttributePropertiesFrom(const Element&,
                                        NodeCloningData&) override;
-
-  // These are all utilities that check the relevant runtime flag, *plus* check
-  // that the SelectParserRelaxationOptOut origin trial is not enabled.
-  static bool SelectParserRelaxationEnabled(const Document* document);
-  static bool SelectParserRelaxationEnabled(const Node* node);
-  static bool CustomizableSelectEnabled(const Document* document);
-  static bool CustomizableSelectEnabled(const Node* node);
-  static bool CustomizableSelectEnabledNoDocument();
 
   // InnerElement and PopupRootAXObject should be called only if UsesMenuList().
   // InnerElement is the in-page <div> element in the UA shadowroot for MenuList
@@ -274,44 +285,67 @@ class CORE_EXPORT HTMLSelectElement final
   // Returns true if the provided node is some select element's SlottedButton.
   static bool IsSlottedButton(const Node*);
 
-  // This method returns the UA popover element which is used for
-  // appearance:base-select. If this select is rendering in a mode which doesn't
-  // use the UA popover, such as appearance:auto/none or size=2/multiple, then
-  // this will return null.
-  HTMLElement* PopoverForAppearanceBase() const;
+  // This method returns the UA popover element which is used to render the
+  // picker of options when PickerIsPopover() returns true. If
+  // PickerIsPopover() returns false, then this method will return null.
+  HTMLElement* PopoverPickerElement() const;
 
   // Returns true if the provided element is some select element's
-  // PopoverForAppearanceBase.
-  static bool IsPopoverForAppearanceBase(const Node*);
-  static bool IsPopoverForAppearanceBase(const Element*);
+  // PopoverPickerElement. There are overrides for Node and Element because some
+  // callers already have an Element instead of a Node, and if we only had the
+  // Node version then there would be an extra call to DynamicTo<Element> every
+  // time.
+  static bool IsPopoverPickerElement(const Node*);
+  static bool IsPopoverPickerElement(const Element*);
+
+  // Returns true if this select element supports being rendered with base
+  // appearance. Otherwise, applying appearance:base-select to this element
+  // should not enable base appearance or do anything different from
+  // appearance:auto.
+  bool SupportsBaseAppearanceInternal(BaseAppearanceValue) const override;
 
   // <select> supports appearance:base-select on both the main element and
-  // ::picker(select). When the main element has appearance:base-select,
-  // IsAppearanceBaseButton will return true and the in-page button part of the
-  // <select> will have base appearance and support rendering of the
-  // author-provided <button>. When both the element and its ::picker(select)
-  // has appearance:base-select, IsAppearanceBasePicker will return true and the
-  // popup will be a popover element. The SelectType must also support base
-  // appearance, which is currently only MenuListSelectType.
-  // IsAppearanceBaseButton should be used for code which is concerned with the
-  // in-page rendering of the button, and IsAppearanceBasePicker should be used
-  // for code which is concerned with the popup/popover and the other elements
-  // which are rendered in it.
+  // ::picker(select). Element::IsAppearanceBase returns true if the main
+  // element has base appearance, and IsAppearanceBasePicker returns true if
+  // ::picker(select) has base appearance.
+  //
+  // If this select is rendered as an in-page list of options, where
+  // ListBoxSelectType is used and UsesMenuList() returns false,
+  // IsAppearanceBasePicker will always return false because there is no picker.
+  // Element::IsAppearanceBase is used to control all base appearance behavior
+  // in this case.
+  //
+  // If this select is rendered as a button with a popup, where
+  // MenuListSelectType is used and UsesMenuList() returns true,
+  // IsAppearanceBasePicker will only return true if both the select element and
+  // its ::picker(select) have appearance:base-select. Element::IsAppearanceBase
+  // should be used for code which is concerned with the in-page button part,
+  // and IsAppearanceBasePicker should be used for code which is concerned with
+  // the popup that shows options.
+  bool IsAppearanceBasePicker() const;
+
+  // Depending on the HTML and CSS set on this element, as well as the
+  // platform, a popover in the UA shadowroot of this element will be used to
+  // render the picker. If a popover is going to be used, then this method
+  // returns true, otherwise false.
+  bool PickerIsPopover() const;
+
   // SetIsAppearanceBasePickerForDisplayNone is called during style recalc for
   // the case where the picker is closed and is therefore display:none and
   // doesn't have a computed style to look at inside IsAppearanceBasePicker.
-  bool IsAppearanceBaseButton() const;
-  bool IsAppearanceBasePicker() const;
+  // This should only be called when UsesMenuList() returns true.
   void SetIsAppearanceBasePickerForDisplayNone(bool);
 
+  void SelectedContentElementInsertedLegacy(
+      HTMLSelectedContentElement* selectedcontent);
   void SelectedContentElementInserted(
       HTMLSelectedContentElement* selectedcontent);
   void SelectedContentElementRemoved(
       HTMLSelectedContentElement* selectedcontent);
 
-  // This will only return an element if IsAppearanceBaseButton(). The element
+  // This will only return an element if IsAppearanceBase(). The element
   // is a popover inside the UA shadowroot which is used to show the user a
-  // preview of what is going to be autofilled.
+  // preview of what is going to be autofilled. This should only be called if
   SelectAutofillPreviewElement* GetAutofillPreviewElement() const;
 
   // Getter and setter for the selectedcontentelement attribute
@@ -319,8 +353,37 @@ class CORE_EXPORT HTMLSelectElement final
   void setSelectedContentElement(HTMLSelectedContentElement*);
 
   void DefaultEventHandler(Event&) override;
+  void ChildrenChanged(const ChildrenChange&) override;
 
   void UpdateAllSelectedcontents(HTMLOptionElement* selected_option);
+
+  // Returns the localized "X selected" text used for MenuList multiple select
+  // elements.
+  String MultipleOptionsSelectedText(unsigned selected_count) const;
+
+  // Returns true if the provided element's descendants should be skipped during
+  // traversals which look for option elements inside of a select, such as <hr>
+  // and <datalist> elements.
+  static bool ShouldIgnoreDescendantsForOptionTraversals(Element* element);
+
+  HTMLOptionElement* ActiveOption() { return active_option_; }
+  // Called when an input element targeting a select for filtering is focused,
+  // which makes an option start matching :active-option if possible.
+  void StartFiltering();
+  // Called when an input element targeting a select element is blurred, which
+  // makes the options stop matching :active-option.
+  void StopFiltering();
+  // Called when the user presses the down arrow in the input element while
+  // filtering a select element to move the :active-option forwards in the list
+  // of options.
+  void MoveActiveOptionForwards();
+  // Called when the user presses the up arrow in the input element while
+  // filtering a select element to move the :active-option backwards in the list
+  // of options.
+  void MoveActiveOptionBackwards();
+  // Called when the user presses the enter key in the input element while
+  // filtering a select element to toggle the selectedness of the active option.
+  void ToggleActiveOption(Event&);
 
  private:
   mojom::blink::FormControlType FormControlType() const override;
@@ -337,17 +400,18 @@ class CORE_EXPORT HTMLSelectElement final
   void DispatchBlurEvent(Element* new_focused_element,
                          mojom::blink::FocusType,
                          InputDeviceCapabilities* source_capabilities) override;
+  FocusableState SupportsFocus(UpdateBehavior update_behavior) const override;
 
   bool CanStartSelection() const override { return false; }
 
   bool IsEnumeratable() const override { return true; }
   bool IsInteractiveContent() const override;
   bool IsLabelable() const override { return true; }
+  FocusgroupFlags NativeArrowKeyAxes() const final;
 
   FormControlState SaveFormControlState() const override;
   void RestoreFormControlState(const FormControlState&) override;
 
-  void ChildrenChanged(const ChildrenChange& change) override;
   bool ChildrenChangedAllChildrenRemovedNeedsList() const override;
   void ParseAttribute(const AttributeModificationParams&) override;
   bool IsPresentationAttribute(const QualifiedName&) const override;
@@ -390,7 +454,6 @@ class CORE_EXPORT HTMLSelectElement final
                                    wtf_size_t list_index_start,
                                    wtf_size_t list_index_end) const;
   void SetIndexToSelectOnCancel(int list_index);
-  void SetSuggestedOption(HTMLOptionElement*);
 
   // Returns nullptr if listIndex is out of bounds, or it doesn't point an
   // HTMLOptionElement.
@@ -400,7 +463,6 @@ class CORE_EXPORT HTMLSelectElement final
   LayoutBox* AutoscrollBox() override;
   void StopAutoscroll() override;
 
-  bool AreAuthorShadowsAllowed() const override { return false; }
   void FinishParsingChildren() override;
 
   // TypeAheadDataSource functions.
@@ -417,24 +479,35 @@ class CORE_EXPORT HTMLSelectElement final
   // Helper to update the select descendants' mutation observer.
   void UpdateMutationObserver();
 
+  void DidChangeIsCanvasOrInCanvasSubtree() final;
+
+  // last_on_change_option_ is the currently selected option. It provides faster
+  // access to the currently selected option than iterating through each option
+  // element to see which one is selected. When this element has the multiple
+  // attribute, last_on_change_option_ is not used.
+  Member<HTMLOptionElement> last_on_change_option_;
+  Member<HTMLOptionElement> suggested_option_;
+  Member<SelectType> select_type_;
+  Member<SelectMutationObserver> descendants_observer_;
+  TreeOrderedList<HTMLSelectedContentElement> descendant_selectedcontents_;
+  TypeAhead type_ahead_;
   // list_items_ contains HTMLOptionElement, HTMLOptGroupElement, and
   // HTMLHRElement objects.
   mutable ListItems list_items_;
-  TypeAhead type_ahead_;
-  unsigned size_;
-  Member<HTMLSlotElement> option_slot_;
-  Member<HTMLOptionElement> last_on_change_option_;
-  Member<HTMLOptionElement> suggested_option_;
-  TreeOrderedList<HTMLSelectedContentElement> descendant_selectedcontents_;
-  bool uses_menu_list_ = true;
-  bool is_multiple_;
-  mutable bool should_recalc_list_items_;
-
-  Member<SelectType> select_type_;
-  int index_to_select_on_cancel_;
-
-  Member<SelectDescendantsObserver> descendants_observer_;
+  // size_ is the display size of the select element which is generated from the
+  // size attribute on this element.
+  unsigned size_ = 0;
+  // content_model_violations_count_ is incremented every time a descendant node
+  // is added which violates the content model, and decremented every time such
+  // a node is removed. It is only used when descendants_observer_ is
+  // initialized.
   unsigned content_model_violations_count_ = 0U;
+  int index_to_select_on_cancel_ = -1;
+  bool uses_menu_list_ = true;
+  bool is_multiple_ = false;
+  mutable bool should_recalc_list_items_ = false;
+
+  Member<HTMLOptionElement> active_option_;
 
   friend class ListBoxSelectType;
   friend class MenuListSelectType;

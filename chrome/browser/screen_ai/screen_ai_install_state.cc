@@ -19,8 +19,8 @@
 #include "ui/accessibility/accessibility_features.h"
 
 namespace {
-// See crbug.com/393349281 and crbug.com/359853518
-const char kMinExpectedVersion[] = "127.15";
+// From 140.3, the proto has the new `whitespace_bounding_box` field.
+const char kMinExpectedVersion[] = "140.3";
 const int kScreenAICleanUpDelayInDays = 30;
 
 bool IsDeviceCompatible() {

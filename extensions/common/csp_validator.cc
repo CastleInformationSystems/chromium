@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "extensions/common/csp_validator.h"
 
 #include <stddef.h>
@@ -20,7 +15,6 @@
 #include <vector>
 
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -78,6 +72,8 @@ const char* const kHashSourcePrefixes[] = {
 // TODO(karandeepb): This is not the same list as used by the CSP spec. See
 // https://infra.spec.whatwg.org/#ascii-whitespace.
 const char kWhitespaceDelimiters[] = " \t\r\n";
+
+constexpr char kChromeResourcesUrl[] = "chrome://resources";
 
 using Directive = CSPParser::Directive;
 
@@ -196,7 +192,7 @@ bool isNonWildcardTLD(const std::string& url,
 
   std::string host(url, start_of_host, end_of_host - start_of_host);
   // Global wildcards are not allowed.
-  if (host.empty() || base::Contains(host, "*")) {
+  if (host.empty() || host.contains("*")) {
     return false;
   }
 
@@ -204,7 +200,7 @@ bool isNonWildcardTLD(const std::string& url,
     return true;
 
   // Allow *.googleapis.com to be allowlisted for backwards-compatibility.
-  // (crbug.com/409952)
+  // (crbug.com/41129714)
   if (host == "googleapis.com")
     return true;
 
@@ -627,7 +623,7 @@ bool ContentSecurityPolicyIsSandboxed(
         return false;
 
       // Platform apps don't allow navigation.
-      if (type == Manifest::TYPE_PLATFORM_APP &&
+      if (type == Manifest::Type::kPlatformApp &&
           token_lower_case == kAllowTopNavigation) {
         return false;
       }
@@ -637,7 +633,9 @@ bool ContentSecurityPolicyIsSandboxed(
   return seen_sandbox;
 }
 
-bool DoesCSPDisallowRemoteCode(const std::string& content_security_policy,
+bool DoesCSPDisallowRemoteCode(const std::string& extension_id,
+                               mojom::ManifestLocation location,
+                               const std::string& content_security_policy,
                                std::string_view manifest_key,
                                std::u16string* error) {
   DCHECK(error);
@@ -703,8 +701,9 @@ bool DoesCSPDisallowRemoteCode(const std::string& content_security_policy,
   // specify a default-src with a remote target without needing to separately
   // specify an object-src.
 
-  auto is_secure_directive = [manifest_key](const DirectiveMapping& mapping,
-                                            std::u16string* error) {
+  auto is_secure_directive = [extension_id, location, manifest_key](
+                                 const DirectiveMapping& mapping,
+                                 std::u16string* error) {
     if (!mapping.directive) {
       if (mapping.required) {
         *error = ErrorUtils::FormatErrorMessageUTF16(
@@ -718,9 +717,18 @@ bool DoesCSPDisallowRemoteCode(const std::string& content_security_policy,
     }
 
     auto directive_values = mapping.directive->directive_values;
-    auto it =
-        std::ranges::find_if_not(directive_values, [](std::string_view source) {
+    auto it = std::ranges::find_if_not(
+        directive_values, [extension_id, location](std::string_view source) {
           std::string source_lower = base::ToLowerASCII(source);
+
+          if (source_lower == kChromeResourcesUrl &&
+              extension_id == extension_misc::kChromeVoxExtensionId &&
+              location == mojom::ManifestLocation::kComponent) {
+            // We explicitly allow ChromeVox to include scripts from
+            // chrome://resources. ChromeVox is built into the browser as a
+            // component extension, and chrome://resources aren't remote.
+            return true;
+          }
 
           return source_lower == kSelfSource || source_lower == kNoneSource ||
                  IsLocalHostSource(source_lower) ||

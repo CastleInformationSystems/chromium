@@ -34,6 +34,7 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_manager/user_type.h"
+#include "ui/aura/window_occlusion_tracker.h"
 #include "ui/message_center/message_center.h"
 
 using session_manager::SessionState;
@@ -400,9 +401,12 @@ void SessionControllerImpl::SetClient(SessionControllerClient* client) {
 void SessionControllerImpl::SetSessionInfo(const SessionInfo& info) {
   can_lock_ = info.can_lock_screen;
   should_lock_screen_automatically_ = info.should_lock_screen_automatically;
-  is_running_in_app_mode_ = info.is_running_in_app_mode;
-  if (info.is_demo_session)
+  if (info.is_running_in_app_mode) {
+    SetIsRunningInAppMode();
+  }
+  if (info.is_demo_session) {
     SetIsDemoSession();
+  }
   add_user_session_policy_ = info.add_user_session_policy;
   SetSessionState(info.state);
 }
@@ -574,6 +578,17 @@ void SessionControllerImpl::ClearUserSessionsForTest() {
   primary_session_id_ = 0u;
 }
 
+void SessionControllerImpl::SetIsRunningInAppMode() {
+  if (is_running_in_app_mode_) {
+    return;
+  }
+  is_running_in_app_mode_ = true;
+
+  for (auto& observer : observers_) {
+    observer.OnAppModeSessionStarted();
+  }
+}
+
 void SessionControllerImpl::SetIsDemoSession() {
   if (is_demo_session_)
     return;
@@ -597,8 +612,16 @@ void SessionControllerImpl::SetSessionState(SessionState state) {
   }
 
   state_ = state;
-  for (auto& observer : observers_)
-    observer.OnSessionStateChanged(state_);
+  // Keep the occlusion state while switching the session state. This reduces
+  // recomputing occlusion state while updating UI for the states. This is also
+  // necessary for exo windows to lock the window's occlusion state to the state
+  // before the screen is locked.
+  {
+    aura::WindowOcclusionTracker::ScopedPause pause;
+    for (auto& observer : observers_) {
+      observer.OnSessionStateChanged(state_);
+    }
+  }
 
   // NOTE: This pref is intentionally set *after* notifying observers of state
   // changes so observers can use time of last activation during event handling.
@@ -683,9 +706,10 @@ LoginStatus SessionControllerImpl::CalculateLoginStatusForActiveSession()
       return LoginStatus::PUBLIC;
     case user_manager::UserType::kChild:
       return LoginStatus::CHILD;
-    case user_manager::UserType::kKioskApp:
-    case user_manager::UserType::kWebKioskApp:
+    case user_manager::UserType::kKioskChromeApp:
+    case user_manager::UserType::kKioskWebApp:
     case user_manager::UserType::kKioskIWA:
+    case user_manager::UserType::kKioskArcvmApp:
       return LoginStatus::KIOSK_APP;
   }
   NOTREACHED();

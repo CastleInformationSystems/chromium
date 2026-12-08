@@ -9,11 +9,11 @@ import android.graphics.RectF;
 import android.util.FloatProperty;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutView;
-import org.chromium.chrome.browser.compositor.overlays.strip.TooltipManager;
-import org.chromium.ui.MotionEventUtils;
+import org.chromium.ui.util.MotionEventUtils;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -21,13 +21,14 @@ import java.lang.annotation.RetentionPolicy;
 /**
  * {@link CompositorButton} keeps track of state for buttons that are rendered in the compositor.
  */
+@NullMarked
 public class CompositorButton extends StripLayoutView {
     /**
      * A property that can be used with a {@link
      * org.chromium.chrome.browser.layouts.animation.CompositorAnimator}.
      */
     public static final FloatProperty<CompositorButton> OPACITY =
-            new FloatProperty<CompositorButton>("opacity") {
+            new FloatProperty<>("opacity") {
                 @Override
                 public void setValue(CompositorButton object, float value) {
                     object.setOpacity(value);
@@ -39,12 +40,22 @@ public class CompositorButton extends StripLayoutView {
                 }
             };
 
-    @IntDef({ButtonType.NEW_TAB, ButtonType.INCOGNITO_SWITCHER, ButtonType.TAB_CLOSE})
+    @IntDef({
+        ButtonType.NEW_TAB,
+        ButtonType.INCOGNITO_SWITCHER,
+        ButtonType.TAB_CLOSE,
+        ButtonType.GLIC
+    })
     @Retention(RetentionPolicy.SOURCE)
     public @interface ButtonType {
         int NEW_TAB = 0;
         int INCOGNITO_SWITCHER = 1;
         int TAB_CLOSE = 2;
+        int GLIC = 3;
+    }
+
+    public interface TooltipHandler {
+        void setTooltipText(String text);
     }
 
     protected int mResource;
@@ -60,7 +71,10 @@ public class CompositorButton extends StripLayoutView {
     private boolean mIsHovered;
     private String mAccessibilityDescriptionIncognito = "";
 
-    @Nullable private TooltipManager mTooltipManager;
+    private @Nullable String mText;
+    private int mTextResourceId;
+
+    private final @Nullable TooltipHandler mTooltipHandler;
 
     // @StripLayoutView the button was embedded in. Null if it's not a child view.
     @Nullable private final StripLayoutView mParentView;
@@ -74,23 +88,27 @@ public class CompositorButton extends StripLayoutView {
      * @param width The button width.
      * @param height The button height.
      * @param clickHandler The action to be performed on click.
+     * @param keyboardFocusHandler The action to be performed on keyboard focus.
      * @param clickSlopDp The click slop for the button, in dp.
      */
     public CompositorButton(
             Context context,
             @ButtonType int type,
-            StripLayoutView parentView,
+            @Nullable StripLayoutView parentView,
             float width,
             float height,
+            @Nullable TooltipHandler tooltipHandler,
             StripLayoutViewOnClickHandler clickHandler,
+            StripLayoutViewOnKeyboardFocusHandler keyboardFocusHandler,
             float clickSlopDp) {
-        super(false, clickHandler);
+        super(false, clickHandler, keyboardFocusHandler, context);
         mDrawBounds.set(0, 0, width, height);
 
         mType = type;
         mOpacity = 1.f;
         mIsPressed = false;
         mParentView = parentView;
+        mTooltipHandler = tooltipHandler;
         setVisible(true);
 
         mClickSlop = clickSlopDp;
@@ -194,11 +212,11 @@ public class CompositorButton extends StripLayoutView {
 
     /**
      * @param state The pressed state of the button.
-     * @param fromMouse Whether the event originates from a mouse.
+     * @param fromMousePrimaryButton Whether the event originates from a mouse.
      */
-    public void setPressed(boolean state, boolean fromMouse) {
+    public void setPressed(boolean state, boolean fromMousePrimaryButton) {
         mIsPressed = state;
-        mIsPressedFromMouse = fromMouse;
+        mIsPressedFromMouse = fromMousePrimaryButton;
     }
 
     /**
@@ -206,7 +224,11 @@ public class CompositorButton extends StripLayoutView {
      * this is accounted for in this method.
      */
     @Override
-    public void setTouchTargetInsets(Float left, Float top, Float right, Float bottom) {
+    public void setTouchTargetInsets(
+            @Nullable Float left,
+            @Nullable Float top,
+            @Nullable Float right,
+            @Nullable Float bottom) {
         float leftInset = -mClickSlop + (left != null ? left : 0);
         float topInset = -mClickSlop + (top != null ? top : 0);
         float rightInset = -mClickSlop + (right != null ? right : 0);
@@ -243,14 +265,12 @@ public class CompositorButton extends StripLayoutView {
      *
      * @param x The x offset of the event.
      * @param y The y offset of the event.
-     * @param fromMouse Whether the event originates from a mouse.
      * @param buttons State of all buttons that were pressed when onDown was invoked.
      * @return Whether or not the button was hit.
      */
-    public boolean onDown(float x, float y, boolean fromMouse, int buttons) {
-        if (checkClickedOrHovered(x, y)
-                && MotionEventUtils.isTouchOrPrimaryButton(fromMouse, buttons)) {
-            setPressed(true, fromMouse);
+    public boolean onDown(float x, float y, int buttons) {
+        if (checkClickedOrHovered(x, y) && MotionEventUtils.isTouchOrPrimaryButton(buttons)) {
+            setPressed(true, MotionEventUtils.isPrimaryButton(buttons));
             return true;
         }
         return false;
@@ -259,14 +279,12 @@ public class CompositorButton extends StripLayoutView {
     /**
      * @param x The x offset of the event.
      * @param y The y offset of the event.
-     * @param fromMouse Whether the event originates from a mouse.
      * @param buttons State of all buttons that were pressed when onDown was invoked.
      * @return Whether or not the button was clicked.
      */
-    public boolean click(float x, float y, boolean fromMouse, int buttons) {
-        if (checkClickedOrHovered(x, y)
-                && MotionEventUtils.isTouchOrPrimaryButton(fromMouse, buttons)) {
-            setPressed(false, false);
+    public boolean click(float x, float y, int buttons) {
+        if (checkClickedOrHovered(x, y) && MotionEventUtils.isTouchOrPrimaryButton(buttons)) {
+            setPressed(false, MotionEventUtils.isPrimaryButton(buttons));
             return true;
         }
         return false;
@@ -274,22 +292,23 @@ public class CompositorButton extends StripLayoutView {
 
     /**
      * Set state for an onUpOrCancel event.
+     *
      * @return Whether or not the button was selected.
      */
     public boolean onUpOrCancel() {
         boolean state = isPressed();
-        setPressed(false, false);
+        setPressed(/* state= */ false, /* fromMousePrimaryButton= */ false);
         return state;
     }
 
     /**
-     * Set whether button is hovered on and notify the tooltip manager if the hover state changed.
+     * Set whether button is hovered on and notify the tooltip handler if the hover state changed.
      *
      * @param isHovered Whether the button is hovered on.
      */
     public void setHovered(boolean isHovered) {
-        if (mTooltipManager != null && mIsHovered != isHovered) {
-            mTooltipManager.setHovered(this, isHovered);
+        if (mTooltipHandler != null && mIsHovered != isHovered) {
+            mTooltipHandler.setTooltipText(isHovered ? getAccessibilityDescription() : "");
         }
         mIsHovered = isHovered;
     }
@@ -333,11 +352,30 @@ public class CompositorButton extends StripLayoutView {
     }
 
     /**
-     * @param tooltipManager The {@link
-     *     org.chromium.chrome.browser.compositor.overlays.strip.TooltipManager} responsible for the
-     *     tooltip associated with this button.
+     * @param text The text to be displayed on the button.
      */
-    public void setTooltipManager(TooltipManager tooltipManager) {
-        mTooltipManager = tooltipManager;
+    public void setText(@Nullable String text) {
+        mText = text;
+    }
+
+    /**
+     * @return The text displayed on the button.
+     */
+    public @Nullable String getText() {
+        return mText;
+    }
+
+    /**
+     * @param textResourceId The resource ID for the generated text bitmap.
+     */
+    public void setTextResourceId(int textResourceId) {
+        mTextResourceId = textResourceId;
+    }
+
+    /**
+     * @return The resource ID for the generated text bitmap.
+     */
+    public int getTextResourceId() {
+        return mTextResourceId;
     }
 }

@@ -17,6 +17,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/test/bind.h"
@@ -330,15 +331,6 @@ class AsyncSharedStorageDatabaseImplTest : public testing::Test {
     base::test::TestFuture<int> future;
     GetImpl()->GetTotalNumBudgetEntriesForTesting(future.GetCallback());
     return future.Get();
-  }
-
-  void TrimMemory() {
-    DCHECK(async_database_);
-    DCHECK(receiver_);
-
-    auto callback =
-        receiver_->MakeOnceClosure(DBOperation(Type::DB_TRIM_MEMORY));
-    async_database_->TrimMemory(std::move(callback));
   }
 
   void Get(url::Origin context_origin,
@@ -1825,7 +1817,6 @@ TEST_P(AsyncSharedStorageDatabaseImplParamTest, PurgeStale) {
   operation_list.emplace(Type::DB_LENGTH, kOrigin3);
   operation_list.emplace(Type::DB_LENGTH, kOrigin4);
 
-  operation_list.emplace(Type::DB_TRIM_MEMORY);
   operation_list.emplace(Type::DB_FETCH_ORIGINS);
 
   TestSharedStorageEntriesListenerUtility listener_utility(
@@ -1941,8 +1932,6 @@ TEST_P(AsyncSharedStorageDatabaseImplParamTest, PurgeStale) {
   Length(kOrigin3, &length11);
   int length12 = -1;
   Length(kOrigin4, &length12);
-
-  TrimMemory();
 
   std::vector<mojom::StorageUsageInfoPtr> infos4;
   FetchOrigins(&infos4);

@@ -4,10 +4,10 @@
 
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/feature_list.h"
 #include "base/notreached.h"
@@ -43,7 +43,7 @@ using TreeEdgesList = base::span<const FieldTypeDescription>;
 constexpr FieldTypeSet kAddressComputedTypes = {
     ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2, ADDRESS_HOME_LINE3};
 
-std::u16string GetFormattingExpressionOverrides(
+std::u16string_view GetFormattingExpressionOverrides(
     FieldType field_type,
     AddressCountryCode country_code) {
   // The list of countries for which the street location is composed of the
@@ -55,7 +55,7 @@ std::u16string GetFormattingExpressionOverrides(
            "SG", "LK", "TH", "GB", "US", "VN", "ZA"});
 
   if (field_type == ADDRESS_HOME_STREET_LOCATION) {
-    if (base::Contains(kHouseNumberFirstCountriesSet, country_code.value())) {
+    if (kHouseNumberFirstCountriesSet.contains(country_code.value())) {
       return u"${ADDRESS_HOME_HOUSE_NUMBER;;} ${ADDRESS_HOME_STREET_NAME;;}";
     }
   }
@@ -68,7 +68,33 @@ std::u16string GetFormattingExpressionOverrides(
            u"${ADDRESS_HOME_FLOOR;, ;º}${ADDRESS_HOME_APT_NUM;, ;ª}";
   }
 
+  // The set of countries without separate address model
+  // with space zip code separator.
+  static constexpr auto kSpaceZipCodeSeparatorCountriesSet =
+      base::MakeFixedFlatSet<std::string_view>(
+          {"CZ", "GB", "GR", "HR", "IE", "LB", "MT", "SE", "SK", "IN"});
+
+  if (field_type == ADDRESS_HOME_ZIP &&
+      base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode)) {
+    if (kSpaceZipCodeSeparatorCountriesSet.contains(country_code.value())) {
+      return u"${ADDRESS_HOME_ZIP_PREFIX;;} ${ADDRESS_HOME_ZIP_SUFFIX;;}";
+    }
+  }
+
   return u"";
+}
+
+// Returns true if a standalone parsing rule is available for the country and
+// type. This is used to enable parsing rules defined for countries without
+// custom hierarchy.
+bool IsStandaloneParsingRuleAvailable(AddressCountryCode country_code,
+                                      FieldType field_type) {
+  if (field_type == ADDRESS_HOME_ZIP && country_code.value() == "JP" &&
+      base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode)) {
+    return true;
+  }
+
+  return false;
 }
 
 // Returns an instance of the `AddressComponent` implementation that matches
@@ -84,8 +110,10 @@ std::unique_ptr<AddressComponent> BuildTreeNode(
       return std::make_unique<AddressNode>(std::move(children));
     case ADDRESS_HOME_ADMIN_LEVEL2:
       return std::make_unique<AdminLevel2Node>(std::move(children));
-    case ADDRESS_HOME_APT_NUM:
+    case ADDRESS_HOME_APT:
       return std::make_unique<ApartmentNode>(std::move(children));
+    case ADDRESS_HOME_APT_NUM:
+      return std::make_unique<ApartmentNumNode>(std::move(children));
     case ADDRESS_HOME_BETWEEN_STREETS:
       return std::make_unique<BetweenStreetsNode>(std::move(children));
     case ADDRESS_HOME_BETWEEN_STREETS_1:
@@ -102,6 +130,8 @@ std::unique_ptr<AddressComponent> BuildTreeNode(
       return std::make_unique<FloorNode>(std::move(children));
     case ADDRESS_HOME_HOUSE_NUMBER:
       return std::make_unique<HouseNumberNode>(std::move(children));
+    case ADDRESS_HOME_HOUSE_NUMBER_AND_APT:
+      return std::make_unique<HouseNumberAndApartmentNode>(std::move(children));
     case ADDRESS_HOME_LANDMARK:
       return std::make_unique<LandmarkNode>(std::move(children));
     case ADDRESS_HOME_SORTING_CODE:
@@ -126,20 +156,30 @@ std::unique_ptr<AddressComponent> BuildTreeNode(
     case ADDRESS_HOME_BETWEEN_STREETS_OR_LANDMARK:
       return std::make_unique<BetweenStreetsOrLandmarkNode>(
           std::move(children));
+    case ADDRESS_HOME_STREET_LOCATION_AND_LOCALITY:
+      return std::make_unique<StreetLocationAndLocalityNode>(
+          std::move(children));
     case ADDRESS_HOME_LINE1:
     case ADDRESS_HOME_LINE2:
     case ADDRESS_HOME_LINE3:
-    case ADDRESS_HOME_APT:
     case ADDRESS_HOME_APT_TYPE:
-    case ADDRESS_HOME_HOUSE_NUMBER_AND_APT:
     case ADDRESS_HOME_OTHER_SUBUNIT:
     case ADDRESS_HOME_ADDRESS_WITH_NAME:
-    case ADDRESS_HOME_STREET_LOCATION_AND_LOCALITY:
+    case ADDRESS_HOME_ZIP_AND_CITY:
+    case ADDRESS_HOME_ZIP_PREFIX:
+    case ADDRESS_HOME_ZIP_SUFFIX:
+    case DELIVERY_INSTRUCTIONS:
+      return std::make_unique<AddressComponent>(
+          type, std::move(children),
+          base::FeatureList::IsEnabled(
+              features::kAutofillEnableStreetAddressMergeModes)
+              ? MergeMode::kDefault
+              : MergeMode::kNone);
+    // These are synthesized nodes so they don't require merging.
     case ADDRESS_HOME_STREET_LOCATION_AND_LANDMARK:
     case ADDRESS_HOME_DEPENDENT_LOCALITY_AND_LANDMARK:
-    case DELIVERY_INSTRUCTIONS:
       return std::make_unique<AddressComponent>(type, std::move(children),
-                                                MergeMode::kDefault);
+                                                MergeMode::kNone);
     case NO_SERVER_DATA:
     case UNKNOWN_TYPE:
     case EMPTY_TYPE:
@@ -174,7 +214,6 @@ std::unique_ptr<AddressComponent> BuildTreeNode(
     case CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR:
     case CREDIT_CARD_TYPE:
     case CREDIT_CARD_VERIFICATION_CODE:
-    case FIELD_WITH_DEFAULT_VALUE:
     case MERCHANT_EMAIL_SIGNUP:
     case MERCHANT_PROMO_CODE:
     case PASSWORD:
@@ -205,25 +244,44 @@ std::unique_ptr<AddressComponent> BuildTreeNode(
     case ONE_TIME_CODE:
     case SINGLE_USERNAME_FORGOT_PASSWORD:
     case SINGLE_USERNAME_WITH_INTERMEDIATE_VALUES:
-    case IMPROVED_PREDICTION:
-    case PASSPORT_NAME_TAG:
     case PASSPORT_NUMBER:
-    case PASSPORT_ISSUING_COUNTRY_TAG:
-    case PASSPORT_EXPIRATION_DATE_TAG:
-    case PASSPORT_ISSUE_DATE_TAG:
+    case PASSPORT_ISSUING_COUNTRY:
+    case PASSPORT_EXPIRATION_DATE:
+    case PASSPORT_ISSUE_DATE:
     case LOYALTY_MEMBERSHIP_PROGRAM:
     case LOYALTY_MEMBERSHIP_PROVIDER:
     case LOYALTY_MEMBERSHIP_ID:
-    case VEHICLE_OWNER_TAG:
     case VEHICLE_LICENSE_PLATE:
     case VEHICLE_VIN:
     case VEHICLE_MAKE:
     case VEHICLE_MODEL:
-    case DRIVERS_LICENSE_NAME_TAG:
+    case VEHICLE_YEAR:
+    case VEHICLE_PLATE_STATE:
     case DRIVERS_LICENSE_REGION:
     case DRIVERS_LICENSE_NUMBER:
-    case DRIVERS_LICENSE_EXPIRATION_DATE_TAG:
-    case DRIVERS_LICENSE_ISSUE_DATE_TAG:
+    case DRIVERS_LICENSE_EXPIRATION_DATE:
+    case DRIVERS_LICENSE_ISSUE_DATE:
+    case EMAIL_OR_LOYALTY_MEMBERSHIP_ID:
+    case NATIONAL_ID_CARD_NUMBER:
+    case NATIONAL_ID_CARD_EXPIRATION_DATE:
+    case NATIONAL_ID_CARD_ISSUE_DATE:
+    case NATIONAL_ID_CARD_ISSUING_COUNTRY:
+    case REDRESS_NUMBER:
+    case KNOWN_TRAVELER_NUMBER:
+    case KNOWN_TRAVELER_NUMBER_EXPIRATION_DATE:
+    case FLIGHT_RESERVATION_FLIGHT_NUMBER:
+    case FLIGHT_RESERVATION_TICKET_NUMBER:
+    case FLIGHT_RESERVATION_CONFIRMATION_CODE:
+    case FLIGHT_RESERVATION_ARRIVAL_AIRPORT:
+    case FLIGHT_RESERVATION_DEPARTURE_AIRPORT:
+    case FLIGHT_RESERVATION_DEPARTURE_DATE:
+    case ORDER_ID:
+    case ORDER_DATE:
+    case ORDER_MERCHANT_NAME:
+    case ORDER_MERCHANT_DOMAIN:
+    case ORDER_PRODUCT_NAMES:
+    case ORDER_ACCOUNT:
+    case ORDER_GRAND_TOTAL:
     case MAX_VALID_FIELD_TYPE:
       return nullptr;
   }
@@ -259,9 +317,16 @@ AddressComponent* BuildSubTree(
         return it->second.get();
       };
 
+  const bool is_leaf_node =
+      !tree_def.contains(root) ||
+      // ADDRESS_HOME_ZIP is leaf node if split zip code feature is disabled.
+      // TODO(crbug.com/369503318): Remove once launched.
+      (root == ADDRESS_HOME_ZIP &&
+       !base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode));
+
   // Leaf nodes do not have an entry in the `tree_def`. By definition
   // they cannot have children nor be synthesized nodes.
-  if (!tree_def.contains(root)) {
+  if (is_leaf_node) {
     return RegisterNode(BuildTreeNode(root, /*children=*/{}));
   }
 
@@ -343,8 +408,8 @@ bool IsSynthesizedType(FieldType field_type, AddressCountryCode country_code) {
        field_type});
 }
 
-std::u16string GetFormattingExpression(FieldType field_type,
-                                       AddressCountryCode country_code) {
+std::u16string_view GetFormattingExpression(FieldType field_type,
+                                            AddressCountryCode country_code) {
   if (GroupTypeOfFieldType(field_type) == FieldTypeGroup::kAddress) {
     // If `country_code` is specified, return the corresponding formatting
     // expression if they exist. Note that it should not fallback to a legacy
@@ -353,12 +418,10 @@ std::u16string GetFormattingExpression(FieldType field_type,
       auto it =
           kAutofillFormattingRulesMap.find({country_code.value(), field_type});
 
-      return it != kAutofillFormattingRulesMap.end()
-                 ? std::u16string(it->second)
-                 : u"";
+      return it != kAutofillFormattingRulesMap.end() ? it->second : u"";
     }
 
-    if (std::u16string format_override =
+    if (std::u16string_view format_override =
             GetFormattingExpressionOverrides(field_type, country_code);
         !format_override.empty()) {
       return format_override;
@@ -366,9 +429,8 @@ std::u16string GetFormattingExpression(FieldType field_type,
     // Otherwise return a legacy formatting expression that exists.
     auto legacy_it = kAutofillFormattingRulesMap.find(
         {kLegacyHierarchyCountryCode.value(), field_type});
-    return legacy_it != kAutofillFormattingRulesMap.end()
-               ? std::u16string(legacy_it->second)
-               : u"";
+    return legacy_it != kAutofillFormattingRulesMap.end() ? legacy_it->second
+                                                          : u"";
   }
 
   auto* pattern_provider = StructuredAddressesFormatProvider::GetInstance();
@@ -385,7 +447,8 @@ i18n_model_definition::ValueParsingResults ParseValueByI18nRegularExpression(
   // custom parsing structure (if exist).
   // Otherwise try using a legacy parsing expression (if exist).
   AddressCountryCode country_code_for_parsing =
-      IsCustomHierarchyAvailableForCountry(country_code)
+      (IsCustomHierarchyAvailableForCountry(country_code) ||
+       IsStandaloneParsingRuleAvailable(country_code, field_type))
           ? country_code
           : kLegacyHierarchyCountryCode;
 
@@ -397,6 +460,13 @@ i18n_model_definition::ValueParsingResults ParseValueByI18nRegularExpression(
 
 bool IsTypeEnabledForCountry(FieldType field_type,
                              AddressCountryCode country_code) {
+  // TODO(crbug.com/369503318): Remove once launched.
+  if (!base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode) &&
+      (field_type == ADDRESS_HOME_ZIP_PREFIX ||
+       field_type == ADDRESS_HOME_ZIP_SUFFIX)) {
+    return false;
+  }
+
   if (!IsCustomHierarchyAvailableForCountry(country_code)) {
     country_code = kLegacyHierarchyCountryCode;
   }
@@ -409,7 +479,7 @@ bool IsTypeEnabledForCountry(FieldType field_type,
   return std::ranges::any_of(
       it->second, [field_type](const FieldTypeDescription& description) {
         return description.field_type == field_type ||
-               base::Contains(description.children, field_type);
+               std::ranges::contains(description.children, field_type);
       });
 }
 
@@ -418,28 +488,8 @@ bool IsCustomHierarchyAvailableForCountry(AddressCountryCode country_code) {
     return false;
   }
 
-  if (country_code == AddressCountryCode("FR") &&
-      !base::FeatureList::IsEnabled(features::kAutofillUseFRAddressModel)) {
-    return false;
-  }
-
   if (country_code == AddressCountryCode("IN") &&
       !base::FeatureList::IsEnabled(features::kAutofillUseINAddressModel)) {
-    return false;
-  }
-
-  if (country_code == AddressCountryCode("IT") &&
-      !base::FeatureList::IsEnabled(features::kAutofillUseITAddressModel)) {
-    return false;
-  }
-
-  if (country_code == AddressCountryCode("NL") &&
-      !base::FeatureList::IsEnabled(features::kAutofillUseNLAddressModel)) {
-    return false;
-  }
-
-  if (country_code == AddressCountryCode("PL") &&
-      !base::FeatureList::IsEnabled(features::kAutofillUsePLAddressModel)) {
     return false;
   }
 

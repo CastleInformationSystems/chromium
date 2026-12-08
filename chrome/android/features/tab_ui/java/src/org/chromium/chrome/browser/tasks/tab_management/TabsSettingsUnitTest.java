@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -23,7 +24,6 @@ import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.Lifecycle.State;
 import androidx.preference.Preference;
 import androidx.test.core.app.ActivityScenario;
-import androidx.test.filters.SmallTest;
 
 import org.junit.After;
 import org.junit.Before;
@@ -36,14 +36,11 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchConfigManager;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchControllerFactory;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchHooks;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchUtils;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.preferences.Pref;
@@ -54,6 +51,7 @@ import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeaturesJni;
 import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
 import org.chromium.components.browser_ui.settings.SettingsCustomTabLauncher;
 import org.chromium.components.browser_ui.settings.TextMessagePreference;
+import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.user_prefs.UserPrefsJni;
@@ -63,11 +61,6 @@ import java.util.concurrent.TimeUnit;
 
 /** Unit tests for {@link TabsSettings}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@EnableFeatures({
-    ChromeFeatureList.TAB_GROUP_SYNC_ANDROID,
-    ChromeFeatureList.TAB_GROUP_SYNC_AUTO_OPEN_KILL_SWITCH
-})
-@DisableFeatures(ChromeFeatureList.ANDROID_TAB_DECLUTTER)
 public class TabsSettingsUnitTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -79,6 +72,7 @@ public class TabsSettingsUnitTest {
     @Mock private PrefService mPrefServiceMock;
     @Mock private TabGroupSyncFeatures.Natives mTabGroupSyncFeaturesJniMock;
     @Mock private SettingsCustomTabLauncher mCustomTabLauncher;
+    @Mock private SettingsIndexData mSearchIndexDataMock;
 
     @Before
     public void setUp() {
@@ -122,7 +116,6 @@ public class TabsSettingsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testLaunchTabsSettingsAutoOpenSyncedTabGroupsEnabled() {
         when(mPrefServiceMock.getBoolean(Pref.AUTO_OPEN_SYNCED_TAB_GROUPS)).thenReturn(true);
 
@@ -145,7 +138,6 @@ public class TabsSettingsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testLaunchTabsSettingsAutoOpenSyncedTabGroupsDisabled() {
         when(mPrefServiceMock.getBoolean(Pref.AUTO_OPEN_SYNCED_TAB_GROUPS)).thenReturn(false);
 
@@ -168,39 +160,6 @@ public class TabsSettingsUnitTest {
     }
 
     @Test
-    @SmallTest
-    @DisableFeatures(ChromeFeatureList.TAB_GROUP_SYNC_ANDROID)
-    public void testTabGroupSyncSettingsHiddenWhenFeatureOff() {
-        doReturn(false).when(mTabGroupSyncFeaturesJniMock).isTabGroupSyncEnabled(mProfileMock);
-        TabsSettings tabsSettings = launchFragment();
-        ChromeSwitchPreference autoOpenSyncedTabGroupsSwitch =
-                tabsSettings.findPreference(TabsSettings.PREF_AUTO_OPEN_SYNCED_TAB_GROUPS_SWITCH);
-        assertFalse(autoOpenSyncedTabGroupsSwitch.isVisible());
-    }
-
-    @Test
-    @SmallTest
-    @DisableFeatures(ChromeFeatureList.TAB_GROUP_SYNC_AUTO_OPEN_KILL_SWITCH)
-    public void testTabGroupSyncSettingsHiddenWhenKillswitchEnabled() {
-        TabsSettings tabsSettings = launchFragment();
-        ChromeSwitchPreference autoOpenSyncedTabGroupsSwitch =
-                tabsSettings.findPreference(TabsSettings.PREF_AUTO_OPEN_SYNCED_TAB_GROUPS_SWITCH);
-        assertFalse(autoOpenSyncedTabGroupsSwitch.isVisible());
-    }
-
-    @Test
-    @SmallTest
-    @DisableFeatures(ChromeFeatureList.ANDROID_TAB_DECLUTTER)
-    public void testArchiveSettingsHiddenWhenFeatureOff() {
-        TabsSettings tabsSettings = launchFragment();
-        Preference archiveSettinsEntryPoint =
-                tabsSettings.findPreference(TabsSettings.PREF_TAB_ARCHIVE_SETTINGS);
-        assertFalse(archiveSettinsEntryPoint.isVisible());
-    }
-
-    @Test
-    @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_TAB_DECLUTTER)
     public void testArchiveSettingsTitleAndSummary() {
         TabArchiveSettings archiveSettings =
                 new TabArchiveSettings(ChromeSharedPreferences.getInstance());
@@ -212,12 +171,11 @@ public class TabsSettingsUnitTest {
                 tabsSettings.findPreference(TabsSettings.PREF_TAB_ARCHIVE_SETTINGS);
         assertTrue(archiveSettinsEntryPoint.isVisible());
 
-        assertEquals("Inactive", archiveSettinsEntryPoint.getTitle());
-        assertEquals("After 14 days", archiveSettinsEntryPoint.getSummary());
+        assertEquals("Move to inactive section", archiveSettinsEntryPoint.getTitle());
+        assertEquals("After 14 days inactive", archiveSettinsEntryPoint.getSummary());
     }
 
     @Test
-    @SmallTest
     public void testLaunchTabsSettingsShareTabs_noShowWhenDisabled() {
         TabsSettings tabsSettings = launchFragment();
         ChromeSwitchPreference shareTitlesAndUrlsWithOsSwitch =
@@ -230,7 +188,6 @@ public class TabsSettingsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testLaunchTabsSettingsShareTabs_NotShowWhenDeviceNotCompatible() {
         AuxiliarySearchHooks hooksMock = Mockito.mock(AuxiliarySearchHooks.class);
         when(hooksMock.isEnabled()).thenReturn(true);
@@ -251,7 +208,6 @@ public class TabsSettingsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testLaunchTabsSettingsShareTabs() {
         AuxiliarySearchHooks hooksMock = Mockito.mock(AuxiliarySearchHooks.class);
         when(hooksMock.isEnabled()).thenReturn(true);
@@ -282,7 +238,6 @@ public class TabsSettingsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testLaunchTabsSettingsShareTabs_DefaultDisabled() {
         AuxiliarySearchHooks hooksMock = Mockito.mock(AuxiliarySearchHooks.class);
         when(hooksMock.isEnabled()).thenReturn(true);
@@ -314,7 +269,6 @@ public class TabsSettingsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testLaunchTabsSettingsShareTabs_LearnMore() {
         AuxiliarySearchHooks hooksMock = Mockito.mock(AuxiliarySearchHooks.class);
         when(hooksMock.isEnabled()).thenReturn(true);
@@ -335,5 +289,69 @@ public class TabsSettingsUnitTest {
         View view = Mockito.mock(View.class);
         tabsSettings.onLearnMoreClicked(view);
         verify(mCustomTabLauncher).openUrlInCct(eq(mActivity), eq(TabsSettings.LEARN_MORE_URL));
+    }
+
+    @Test
+    public void testSearchableIndex_isTabGroupSyncAutoOpenConfigurable_True() {
+        doReturn(true).when(mTabGroupSyncFeaturesJniMock).isTabGroupSyncEnabled(mProfileMock);
+        var indexProvider = TabsSettings.SEARCH_INDEX_DATA_PROVIDER;
+        indexProvider.updateDynamicPreferences(mActivity, mSearchIndexDataMock, mProfileMock);
+        verify(mSearchIndexDataMock, times(0))
+                .removeEntry(
+                        indexProvider.getUniqueId(
+                                TabsSettings.PREF_AUTO_OPEN_SYNCED_TAB_GROUPS_SWITCH));
+    }
+
+    @Test
+    public void testSearchableIndex_isTabGroupSyncAutoOpenConfigurable_False() {
+        doReturn(false).when(mTabGroupSyncFeaturesJniMock).isTabGroupSyncEnabled(mProfileMock);
+        var indexProvider = TabsSettings.SEARCH_INDEX_DATA_PROVIDER;
+        indexProvider.updateDynamicPreferences(mActivity, mSearchIndexDataMock, mProfileMock);
+        verify(mSearchIndexDataMock)
+                .removeEntry(
+                        indexProvider.getUniqueId(
+                                TabsSettings.PREF_AUTO_OPEN_SYNCED_TAB_GROUPS_SWITCH));
+    }
+
+    @Test
+    public void testSearchableIndex_isShareTitlesAndUrlsEnabled_True() {
+        AuxiliarySearchHooks hooksMock = Mockito.mock(AuxiliarySearchHooks.class);
+        when(hooksMock.isEnabled()).thenReturn(true);
+        AuxiliarySearchControllerFactory.getInstance().setHooksForTesting(hooksMock);
+        ChromeSharedPreferences.getInstance()
+                .writeBoolean(ChromePreferenceKeys.AUXILIARY_SEARCH_CONSUMER_SCHEMA_FOUND, true);
+
+        var indexProvider = TabsSettings.SEARCH_INDEX_DATA_PROVIDER;
+        indexProvider.updateDynamicPreferences(mActivity, mSearchIndexDataMock, mProfileMock);
+        verify(mSearchIndexDataMock, times(0))
+                .removeEntry(
+                        indexProvider.getUniqueId(
+                                TabsSettings.PREF_SHARE_TITLES_AND_URLS_WITH_OS_SWITCH));
+        // Learn more is always removed.
+        verify(mSearchIndexDataMock)
+                .removeEntry(
+                        indexProvider.getUniqueId(
+                                TabsSettings.PREF_SHARE_TITLES_AND_URLS_WITH_OS_LEARN_MORE));
+    }
+
+    @Test
+    public void testSearchableIndex_isShareTitlesAndUrlsEnabled_False() {
+        AuxiliarySearchHooks hooksMock = Mockito.mock(AuxiliarySearchHooks.class);
+        when(hooksMock.isEnabled()).thenReturn(true);
+        AuxiliarySearchControllerFactory.getInstance().setHooksForTesting(hooksMock);
+        ChromeSharedPreferences.getInstance()
+                .writeBoolean(ChromePreferenceKeys.AUXILIARY_SEARCH_CONSUMER_SCHEMA_FOUND, false);
+
+        var indexProvider = TabsSettings.SEARCH_INDEX_DATA_PROVIDER;
+        indexProvider.updateDynamicPreferences(mActivity, mSearchIndexDataMock, mProfileMock);
+        verify(mSearchIndexDataMock)
+                .removeEntry(
+                        indexProvider.getUniqueId(
+                                TabsSettings.PREF_SHARE_TITLES_AND_URLS_WITH_OS_SWITCH));
+        // Learn more is always removed.
+        verify(mSearchIndexDataMock)
+                .removeEntry(
+                        indexProvider.getUniqueId(
+                                TabsSettings.PREF_SHARE_TITLES_AND_URLS_WITH_OS_LEARN_MORE));
     }
 }

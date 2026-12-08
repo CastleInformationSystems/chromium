@@ -46,6 +46,13 @@ IwaKeyDistribution CreateValidData() {
                                                  std::move(kr_info));
   *key_distribution.mutable_key_rotation_data() = std::move(key_rotations);
 
+  IwaSpecialAppPermissions special_app_permissions;
+  IwaSpecialAppPermissions::SpecialAppPermissions special_app_permissions_info;
+  special_app_permissions_info.mutable_multi_screen_capture()
+      ->set_skip_capture_started_notification(true);
+  special_app_permissions.mutable_special_app_permissions()->emplace(
+      kWebBundleId, std::move(special_app_permissions_info));
+
   return key_distribution;
 }
 
@@ -99,10 +106,12 @@ IN_PROC_BROWSER_TEST_F(IwaKeyDistributionComponentInstallBrowserTest,
 
   // Trigger a call to GetKeyRotationInfo() to ensure the correctness of logged
   // UMAs.
-  IwaKeyDistributionInfoProvider::GetInstance()->GetKeyRotationInfo("anything");
+  IwaKeyDistributionInfoProvider::GetInstanceForTesting().GetKeyRotationInfo(
+      "anything");
 
-  EXPECT_THAT(ht.GetAllSamples(kIwaKeyRotationInfoSource),
-              base::BucketsAre(base::Bucket(KeyRotationInfoSource::kNone, 1)));
+  EXPECT_THAT(
+      ht.GetAllSamples(kIwaKeyRotationInfoSource),
+      base::BucketsAre(base::Bucket(KeyDistributionComponentSource::kNone, 1)));
 
   ASSERT_OK_AND_ASSIGN(
       (auto [version, is_preloaded]),
@@ -111,12 +120,13 @@ IN_PROC_BROWSER_TEST_F(IwaKeyDistributionComponentInstallBrowserTest,
 
   // Trigger a call to GetKeyRotationInfo() to ensure the correctness of logged
   // UMAs.
-  IwaKeyDistributionInfoProvider::GetInstance()->GetKeyRotationInfo("anything");
+  IwaKeyDistributionInfoProvider::GetInstanceForTesting().GetKeyRotationInfo(
+      "anything");
 
-  EXPECT_THAT(
-      ht.GetAllSamples(kIwaKeyRotationInfoSource),
-      base::BucketsAre(base::Bucket(KeyRotationInfoSource::kNone, 1),
-                       base::Bucket(KeyRotationInfoSource::kPreloaded, 1)));
+  EXPECT_THAT(ht.GetAllSamples(kIwaKeyRotationInfoSource),
+              base::BucketsAre(
+                  base::Bucket(KeyDistributionComponentSource::kNone, 1),
+                  base::Bucket(KeyDistributionComponentSource::kPreloaded, 1)));
 }
 
 }  // namespace web_app

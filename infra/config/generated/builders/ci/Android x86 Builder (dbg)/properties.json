@@ -10,18 +10,21 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "Android x86 Builder (dbg)",
-              "project": "chromium"
+              "project": "chromium-m147"
             },
             "builder_spec": {
-              "build_gs_bucket": "chromium-android-archive",
               "builder_group": "chromium.android",
               "execution_mode": "COMPILE_AND_TEST",
               "legacy_android_config": {
-                "config": "x86_builder_mb"
+                "config": "base_config"
               },
               "legacy_chromium_config": {
+                "apply_configs": [
+                  "mb"
+                ],
                 "build_config": "Debug",
-                "config": "android",
+                "config": "main_builder",
+                "target_arch": "intel",
                 "target_bits": 32,
                 "target_platform": "android"
               },
@@ -39,7 +42,7 @@
         {
           "bucket": "ci",
           "builder": "Android x86 Builder (dbg)",
-          "project": "chromium"
+          "project": "chromium-m147"
         }
       ],
       "mirroring_builder_group_and_names": [
@@ -48,7 +51,9 @@
           "group": "tryserver.chromium.android"
         }
       ],
-      "targets_spec_directory": "src/infra/config/generated/builders/ci/Android x86 Builder (dbg)/targets"
+      "retry_failed_shards": true,
+      "retry_invalid_shards": true,
+      "targets_spec_directory": "infra/config/generated/builders/ci/Android x86 Builder (dbg)/targets"
     }
   },
   "$build/siso": {
@@ -56,10 +61,9 @@
       "builder"
     ],
     "enable_cloud_monitoring": true,
-    "enable_cloud_profiler": true,
     "enable_cloud_trace": true,
     "experiments": [],
-    "metrics_project": "chromium-reclient-metrics",
+    "profile_mode": "cloud",
     "project": "rbe-chromium-trusted",
     "remote_jobs": 500
   },
@@ -72,10 +76,10 @@
   },
   "builder_group": "chromium.android",
   "gardener_rotations": [
-    "android"
+    "chrome_browser_release"
   ],
   "recipe": "chromium",
   "sheriff_rotations": [
-    "android"
+    "chrome_browser_release"
   ]
 }

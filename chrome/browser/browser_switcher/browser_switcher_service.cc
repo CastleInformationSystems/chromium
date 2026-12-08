@@ -11,6 +11,7 @@
 
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/strings/string_util.h"
 #include "base/syslog_logging.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/browser_switcher/alternative_browser_driver.h"
@@ -167,7 +168,7 @@ network::mojom::URLLoaderFactory* XmlDownloader::GetURLLoaderFactoryForURL(
 }
 
 void XmlDownloader::ParseXml(RulesetSource* source,
-                             std::unique_ptr<std::string> bytes) {
+                             std::optional<std::string> bytes) {
   if (!bytes) {
     DoneParsing(source, ParsedXml({}, {}, "could not fetch XML"));
     return;

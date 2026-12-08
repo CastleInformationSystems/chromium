@@ -57,15 +57,14 @@ class MockAutofillPopupController : public AutofillPopupController {
 
   // AutofillSuggestionController:
   MOCK_METHOD(void, OnSuggestionsChanged, (), (override));
-  MOCK_METHOD(void, AcceptSuggestion, (int), (override));
+  MOCK_METHOD(void,
+              AcceptSuggestion,
+              (int, autofill::AutofillMetrics::SuggestionAcceptedMethod),
+              (override));
   MOCK_METHOD(void,
               PerformButtonActionForSuggestion,
               (int, const SuggestionButtonAction&),
               (override));
-  MOCK_METHOD(std::optional<AutofillClient::PopupScreenLocation>,
-              GetPopupScreenLocation,
-              (),
-              (const override));
   const std::vector<Suggestion>& GetSuggestions() const override {
     return suggestions_;
   }
@@ -103,7 +102,8 @@ class MockAutofillPopupController : public AutofillPopupController {
               (UiSessionId,
                std::vector<Suggestion>,
                AutofillSuggestionTriggerSource,
-               AutoselectFirstSuggestion),
+               AutoselectFirstSuggestion,
+               AutofillSuggestionsIgnoreFocusLoss),
               (override));
   MOCK_METHOD(std::optional<AutofillSuggestionController::UiSessionId>,
               GetUiSessionId,
@@ -133,7 +133,7 @@ class MockAutofillPopupController : public AutofillPopupController {
       // Accessibility requires all focusable AutofillPopupItemView to have
       // ui::AXNodeData with non-empty names. We specify dummy values and labels
       // to satisfy this.
-      suggestions_.emplace_back("dummy_value", "dummy_label",
+      suggestions_.emplace_back(u"dummy_value", u"dummy_label",
                                 Suggestion::Icon::kNoIcon, id);
     }
   }

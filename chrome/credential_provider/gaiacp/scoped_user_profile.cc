@@ -20,9 +20,11 @@
 #include <utility>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/strings/strcat.h"
 #include "base/strings/strcat_win.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -53,7 +55,7 @@ constexpr int kProfilePictureSizes[] = {32, 40, 48, 96, 192, 240, 448};
 
 std::string GetEncryptedRefreshToken(
     base::win::ScopedHandle::Handle logon_handle,
-    const base::Value::Dict& properties) {
+    const base::DictValue& properties) {
   std::string refresh_token = GetDictStringUTF8(properties, kKeyRefreshToken);
   if (refresh_token.empty()) {
     LOGFN(ERROR) << "Refresh token is empty";
@@ -280,7 +282,7 @@ HRESULT UpdateProfilePictures(const std::wstring& sid,
   // FOLDERID_PublicUserTiles\\{user sid}
 
   std::wstring picture_url_path =
-      base::UTF8ToWide(GURL(base::AsStringPiece16(picture_url)).path());
+      base::UTF8ToWide(GURL(base::AsStringPiece16(picture_url)).GetPath());
   if (picture_url_path.size() <= 1) {
     LOGFN(ERROR) << "Invalid picture url=" << picture_url;
     return E_FAIL;
@@ -432,11 +434,11 @@ ScopedUserProfile::ScopedUserProfile(const std::wstring& sid,
 ScopedUserProfile::~ScopedUserProfile() = default;
 
 bool ScopedUserProfile::IsValid() {
-  return token_.IsValid();
+  return token_.is_valid();
 }
 
 HRESULT ScopedUserProfile::ExtractAssociationInformation(
-    const base::Value::Dict& properties,
+    const base::DictValue& properties,
     std::wstring* sid,
     std::wstring* id,
     std::wstring* email,
@@ -510,8 +512,7 @@ HRESULT ScopedUserProfile::RegisterAssociation(
   return S_OK;
 }
 
-HRESULT ScopedUserProfile::SaveAccountInfo(
-    const base::Value::Dict& properties) {
+HRESULT ScopedUserProfile::SaveAccountInfo(const base::DictValue& properties) {
   LOGFN(VERBOSE);
 
   std::wstring sid;
@@ -537,8 +538,8 @@ HRESULT ScopedUserProfile::SaveAccountInfo(
   // but administrators and SYSTEM can.
   {
     wchar_t key_name[128];
-    swprintf_s(key_name, std::size(key_name), L"%s\\%s\\%s", sid.c_str(),
-               kRegHkcuAccountsPath, id.c_str());
+    UNSAFE_TODO(swprintf_s(key_name, std::size(key_name), L"%s\\%s\\%s",
+                           sid.c_str(), kRegHkcuAccountsPath, id.c_str()));
     LOGFN(VERBOSE) << "HKU\\" << key_name;
 
     base::win::RegKey key;
@@ -641,8 +642,8 @@ bool ScopedUserProfile::WaitForProfileCreation(const std::wstring& sid) {
   // but administrators and SYSTEM can.
   base::win::RegKey key;
   wchar_t key_name[128];
-  swprintf_s(key_name, std::size(key_name), L"%s\\%s", sid.c_str(),
-             kRegHkcuAccountsPath);
+  UNSAFE_TODO(swprintf_s(key_name, std::size(key_name), L"%s\\%s", sid.c_str(),
+                         kRegHkcuAccountsPath));
   LOGFN(VERBOSE) << "HKU\\" << key_name;
 
   for (int i = 0; i < kWaitForProfileCreationRetryCount; ++i) {

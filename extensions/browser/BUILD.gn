@@ -3,11 +3,16 @@
 # found in the LICENSE file.
 
 import("//build/config/chromeos/ui_mode.gni")
-import("//build/config/features.gni")
 import("//components/guest_view/buildflags/buildflags.gni")
+import("//components/safe_browsing/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
 import("//pdf/features.gni")
+import("//rlz/buildflags/buildflags.gni")
 import("//testing/libfuzzer/fuzzer_test.gni")
+
+if (enable_desktop_android_extensions) {
+  import("//build/config/android/rules.gni")
+}
 
 assert(enable_extensions_core)
 
@@ -73,6 +78,7 @@ source_set("core_keyed_service_factories") {
   deps = [
     "//components/guest_view/buildflags",
     "//extensions/browser:browser_sources",
+    "//extensions/browser:crx_installer",
     "//extensions/browser/updater",
     "//extensions/buildflags",
   ]
@@ -87,6 +93,8 @@ source_set("browser_sources") {
   visibility = [ "./*" ]
 
   sources = [
+    "active_install_data.cc",
+    "active_install_data.h",
     "activity.cc",
     "activity.h",
     "allowlist_state.h",
@@ -165,8 +173,6 @@ source_set("browser_sources") {
     "api/declarative_webrequest/webrequest_rules_registry.h",
     "api/execute_code_function.cc",
     "api/execute_code_function.h",
-    "api/extensions_api_client.cc",
-    "api/extensions_api_client.h",
     "api/web_accessible_resources/web_accessible_resources_router.cc",
     "api/web_accessible_resources/web_accessible_resources_router.h",
     "api/web_contents_capture_client.cc",
@@ -211,9 +217,17 @@ source_set("browser_sources") {
     "blob_reader.cc",
     "blob_reader.h",
     "blocked_action_type.h",
+    "blocklist.cc",
+    "blocklist.h",
+    "blocklist_check.cc",
+    "blocklist_check.h",
     "blocklist_extension_prefs.cc",
     "blocklist_extension_prefs.h",
     "blocklist_state.h",
+    "blocklist_state_fetcher.cc",
+    "blocklist_state_fetcher.h",
+    "bookmark_app_util.cc",
+    "bookmark_app_util.h",
     "browser_context_keyed_api_factory.h",
     "browser_frame_context_data.cc",
     "browser_frame_context_data.h",
@@ -241,9 +255,15 @@ source_set("browser_sources") {
     "content_verifier/content_verify_job.cc",
     "content_verifier/content_verify_job.h",
     "content_verifier/scoped_uma_recorder.h",
+    "convert_user_script.cc",
+    "convert_user_script.h",
     "crx_file_info.cc",
     "crx_file_info.h",
     "deferred_start_render_host.h",
+    "delayed_install_manager.cc",
+    "delayed_install_manager.h",
+    "delayed_install_manager_factory.cc",
+    "delayed_install_manager_factory.h",
     "disable_reason.cc",
     "disable_reason.h",
     "display_info_provider_base.cc",
@@ -261,10 +281,10 @@ source_set("browser_sources") {
     "event_router_factory.h",
     "events/event_ack_data.cc",
     "events/event_ack_data.h",
+    "events/event_dispatch_helper.cc",
+    "events/event_dispatch_helper.h",
     "events/lazy_event_dispatch_util.cc",
     "events/lazy_event_dispatch_util.h",
-    "events/lazy_event_dispatcher.cc",
-    "events/lazy_event_dispatcher.h",
     "extension_action.cc",
     "extension_action.h",
     "extension_action_icon_factory.cc",
@@ -273,6 +293,8 @@ source_set("browser_sources") {
     "extension_action_manager.h",
     "extension_api_frame_id_map.cc",
     "extension_api_frame_id_map.h",
+    "extension_assets_manager.cc",
+    "extension_assets_manager.h",
     "extension_creator.cc",
     "extension_creator.h",
     "extension_creator_filter.cc",
@@ -309,6 +331,8 @@ source_set("browser_sources") {
     "extension_icon_manager.h",
     "extension_icon_placeholder.cc",
     "extension_icon_placeholder.h",
+    "extension_install_prompt_client.h",
+    "extension_management_client.h",
     "extension_navigation_registry.cc",
     "extension_navigation_registry.h",
     "extension_navigation_throttle.cc",
@@ -352,6 +376,8 @@ source_set("browser_sources") {
     "extension_util.h",
     "extension_web_contents_observer.cc",
     "extension_web_contents_observer.h",
+    "extension_webkit_preferences.cc",
+    "extension_webkit_preferences.h",
     "extension_zoom_request_client.cc",
     "extension_zoom_request_client.h",
     "extensions_browser_api_provider.h",
@@ -370,20 +396,37 @@ source_set("browser_sources") {
     "granted_file_entry.h",
     "host_access_request_helper.cc",
     "host_access_request_helper.h",
+    "icon_util.cc",
+    "icon_util.h",
     "image_loader.cc",
     "image_loader.h",
     "image_loader_factory.cc",
     "image_loader_factory.h",
     "image_sanitizer.cc",
     "image_sanitizer.h",
+    "install_approval.cc",
+    "install_approval.h",
     "install_flag.h",
+    "install_gate.h",
+    "install_observer.cc",
+    "install_observer.h",
     "install_prefs_helper.cc",
     "install_prefs_helper.h",
+    "install_prompt_permissions.cc",
+    "install_prompt_permissions.h",
+    "install_signer.cc",
+    "install_signer.h",
     "install_stage.h",
+    "install_tracker.cc",
+    "install_tracker.h",
+    "install_verifier.cc",
+    "install_verifier.h",
     "json_file_sanitizer.cc",
     "json_file_sanitizer.h",
     "l10n_file_util.cc",
     "l10n_file_util.h",
+    "launch_util.cc",
+    "launch_util.h",
     "lazy_background_task_queue.cc",
     "lazy_background_task_queue.h",
     "lazy_background_task_queue_factory.cc",
@@ -394,8 +437,11 @@ source_set("browser_sources") {
     "lazy_context_task_queue.h",
     "load_and_localize_file.cc",
     "load_and_localize_file.h",
+    "load_error_reporter.cc",
+    "load_error_reporter.h",
     "management_policy.cc",
     "management_policy.h",
+    "manifest_check_level.h",
     "media_capture_util.cc",
     "media_capture_util.h",
     "message_service_api.cc",
@@ -414,6 +460,18 @@ source_set("browser_sources") {
     "path_util.h",
     "pending_extension_info.cc",
     "pending_extension_info.h",
+    "pending_extension_manager.cc",
+    "pending_extension_manager.h",
+    "pending_extension_manager_factory.cc",
+    "pending_extension_manager_factory.h",
+    "permissions/active_tab_permission_granter.cc",
+    "permissions/active_tab_permission_granter.h",
+    "permissions/permissions_updater.cc",
+    "permissions/permissions_updater.h",
+    "permissions/scripting_permissions_modifier.cc",
+    "permissions/scripting_permissions_modifier.h",
+    "permissions/site_permissions_helper.cc",
+    "permissions/site_permissions_helper.h",
     "permissions_manager.cc",
     "permissions_manager.h",
     "policy_check.cc",
@@ -447,8 +505,12 @@ source_set("browser_sources") {
     "rules_registry_ids.h",
     "ruleset_parse_result.cc",
     "ruleset_parse_result.h",
+    "safe_browsing_delegate.cc",
+    "safe_browsing_delegate.h",
     "sandboxed_unpacker.cc",
     "sandboxed_unpacker.h",
+    "scoped_active_install.cc",
+    "scoped_active_install.h",
     "script_executor.cc",
     "script_executor.h",
     "script_injection_tracker.cc",
@@ -456,10 +518,13 @@ source_set("browser_sources") {
     "scripting_constants.h",
     "scripting_utils.cc",
     "scripting_utils.h",
+    "service_worker/sequenced_context_id.h",
     "service_worker/service_worker_host.cc",
     "service_worker/service_worker_host.h",
     "service_worker/service_worker_keepalive.cc",
     "service_worker/service_worker_keepalive.h",
+    "service_worker/service_worker_state.cc",
+    "service_worker/service_worker_state.h",
     "service_worker/service_worker_task_queue.cc",
     "service_worker/service_worker_task_queue.h",
     "service_worker/service_worker_task_queue_factory.cc",
@@ -476,6 +541,8 @@ source_set("browser_sources") {
     "state_store_test_observer.h",
     "suggest_permission_util.cc",
     "suggest_permission_util.h",
+    "supervised_extension_approval_result.h",
+    "supervised_user_extensions_delegate.cc",
     "supervised_user_extensions_delegate.h",
     "task_queue_util.cc",
     "task_queue_util.h",
@@ -483,6 +550,10 @@ source_set("browser_sources") {
     "ui_util.h",
     "uninstall_reason.h",
     "unloaded_extension_reason.h",
+    "unpacked_installer.cc",
+    "unpacked_installer.h",
+    "update_install_gate.cc",
+    "update_install_gate.h",
     "update_observer.h",
     "url_fetcher.h",
     "url_loader_factory_manager.cc",
@@ -524,13 +595,17 @@ source_set("browser_sources") {
     "//components/input",
     "//components/javascript_dialogs",
     "//components/keyed_service/content",
-    "//components/keyed_service/content:content",
     "//components/keyed_service/core",
     "//components/pdf/common:constants",
     "//components/permissions",
     "//components/pref_registry",
     "//components/prefs",
+    "//components/safe_browsing:buildflags",
+    "//components/safe_browsing/core/browser/db:database_manager",
+    "//components/safe_browsing/core/browser/db:util",
+    "//components/safe_browsing/core/browser/db:v4_protocol_manager_util",
     "//components/safe_browsing/core/common",
+    "//components/safe_browsing/core/common/proto:crx_info_proto",
     "//components/services/unzip/content",
     "//components/services/unzip/public/cpp",
     "//components/sessions",
@@ -544,17 +619,18 @@ source_set("browser_sources") {
     "//components/vector_icons",
     "//components/version_info",
     "//components/web_cache/browser",
-    "//components/web_cache/browser:browser",
     "//components/zoom",
     "//content/public/browser",
-    "//content/public/browser:browser",
     "//content/public/common",
+    "//content/public/common:buildflags",
     "//extensions:extensions_browser_resources",
+    "//extensions/browser:keepalive",
+    "//extensions/browser/api:extensions_api_client",
+    "//extensions/browser/api/messaging:native_messaging",
     "//extensions/browser/api/storage:settings_namespace",
     "//extensions/browser/api/storage:settings_observer",
     "//extensions/browser/api/system_display:display_info_provider",
     "//extensions/browser/api/virtual_keyboard_private:virtual_keyboard_delegate",
-    "//extensions/browser/updater:keepalive",
     "//extensions/buildflags",
     "//extensions/common",
     "//extensions/common/api",
@@ -563,8 +639,8 @@ source_set("browser_sources") {
     "//net",
     "//pdf:buildflags",
     "//pdf:features",
-    "//ppapi/buildflags",
-    "//services/data_decoder/public/cpp:cpp",
+    "//rlz/buildflags",
+    "//services/data_decoder/public/cpp",
     "//services/device/public/mojom",
     "//services/metrics/public/cpp:metrics_cpp",
     "//services/metrics/public/cpp:ukm_builders",
@@ -574,7 +650,7 @@ source_set("browser_sources") {
     "//skia",
     "//skia/public/mojom",
     "//third_party/blink/public/common",
-    "//third_party/flatbuffers:flatbuffers",
+    "//third_party/flatbuffers",
     "//third_party/re2",
     "//third_party/zlib/google:zip",
     "//tools/json_schema_compiler:generated_api_util",
@@ -585,11 +661,19 @@ source_set("browser_sources") {
   ]
 
   if (is_chromeos) {
-    deps += [ "//chromeos/constants" ]
+    deps += [
+      "//chromeos/constants",
+      "//extensions/browser/api/clipboard:clipboard_types",
+    ]
+  }
+
+  if (enable_rlz) {
+    deps += [ "//rlz:rlz_lib" ]
   }
 
   public_deps = [
     "//base",
+    "//components/safe_browsing/core/browser/db:v4_protocol_config",
     "//components/url_matcher",
     "//components/url_pattern_index",
     "//components/value_store",
@@ -600,26 +684,40 @@ source_set("browser_sources") {
     "//extensions/common:mojom",
     "//ipc",
     "//mojo/public/cpp/bindings",
-    "//services/device/public/cpp/usb:usb",
+    "//services/device/public/cpp/usb",
     "//third_party/re2",
   ]
 
   # TODO(crbug.com/41323543): Ideally web_view should be a separate target on
   # which the extension system depends.
   if (enable_guest_view) {
+    if (enable_platform_apps) {
+      sources += [
+        "guest_view/app_view/app_view_constants.cc",
+        "guest_view/app_view/app_view_constants.h",
+        "guest_view/app_view/app_view_guest.cc",
+        "guest_view/app_view/app_view_guest.h",
+        "guest_view/app_view/app_view_guest_delegate.cc",
+        "guest_view/app_view/app_view_guest_delegate.h",
+      ]
+    }
+    if (enable_extensions) {
+      sources += [
+        "guest_view/mime_handler_view/mime_handler_stream_manager.cc",
+        "guest_view/mime_handler_view/mime_handler_stream_manager.h",
+        "guest_view/mime_handler_view/mime_handler_view_attach_helper.cc",
+        "guest_view/mime_handler_view/mime_handler_view_attach_helper.h",
+        "guest_view/mime_handler_view/mime_handler_view_constants.cc",
+        "guest_view/mime_handler_view/mime_handler_view_constants.h",
+        "guest_view/mime_handler_view/mime_handler_view_embedder.cc",
+        "guest_view/mime_handler_view/mime_handler_view_embedder.h",
+        "guest_view/mime_handler_view/mime_handler_view_guest.cc",
+        "guest_view/mime_handler_view/mime_handler_view_guest.h",
+        "guest_view/mime_handler_view/mime_handler_view_guest_delegate.cc",
+        "guest_view/mime_handler_view/mime_handler_view_guest_delegate.h",
+      ]
+    }
     sources += [
-      "api/guest_view/app_view/app_view_guest_internal_api.cc",
-      "api/guest_view/app_view/app_view_guest_internal_api.h",
-      "api/guest_view/guest_view_internal_api.cc",
-      "api/guest_view/guest_view_internal_api.h",
-      "api/guest_view/web_view/web_view_internal_api.cc",
-      "api/guest_view/web_view/web_view_internal_api.h",
-      "guest_view/app_view/app_view_constants.cc",
-      "guest_view/app_view/app_view_constants.h",
-      "guest_view/app_view/app_view_guest.cc",
-      "guest_view/app_view/app_view_guest.h",
-      "guest_view/app_view/app_view_guest_delegate.cc",
-      "guest_view/app_view/app_view_guest_delegate.h",
       "guest_view/extension_options/extension_options_constants.cc",
       "guest_view/extension_options/extension_options_constants.h",
       "guest_view/extension_options/extension_options_guest.cc",
@@ -632,18 +730,6 @@ source_set("browser_sources") {
       "guest_view/extensions_guest_view_manager_delegate.h",
       "guest_view/guest_view_events.cc",
       "guest_view/guest_view_events.h",
-      "guest_view/mime_handler_view/mime_handler_stream_manager.cc",
-      "guest_view/mime_handler_view/mime_handler_stream_manager.h",
-      "guest_view/mime_handler_view/mime_handler_view_attach_helper.cc",
-      "guest_view/mime_handler_view/mime_handler_view_attach_helper.h",
-      "guest_view/mime_handler_view/mime_handler_view_constants.cc",
-      "guest_view/mime_handler_view/mime_handler_view_constants.h",
-      "guest_view/mime_handler_view/mime_handler_view_embedder.cc",
-      "guest_view/mime_handler_view/mime_handler_view_embedder.h",
-      "guest_view/mime_handler_view/mime_handler_view_guest.cc",
-      "guest_view/mime_handler_view/mime_handler_view_guest.h",
-      "guest_view/mime_handler_view/mime_handler_view_guest_delegate.cc",
-      "guest_view/mime_handler_view/mime_handler_view_guest_delegate.h",
       "guest_view/web_view/controlled_frame_embedder_url_fetcher.cc",
       "guest_view/web_view/controlled_frame_embedder_url_fetcher.h",
       "guest_view/web_view/javascript_dialog_helper.cc",
@@ -706,8 +792,6 @@ source_set("browser_sources") {
     sources += [
       "api/device_permissions_manager.cc",
       "api/device_permissions_manager.h",
-      "api/device_permissions_prompt.cc",
-      "api/device_permissions_prompt.h",
       "api/hid/hid_api.cc",
       "api/hid/hid_api.h",
       "api/hid/hid_connection_resource.cc",
@@ -720,6 +804,8 @@ source_set("browser_sources") {
       "api/usb/usb_device_manager.h",
       "api/usb/usb_device_resource.cc",
       "api/usb/usb_device_resource.h",
+      "api/usb_device_permissions_prompt.cc",
+      "api/usb_device_permissions_prompt.h",
     ]
 
     deps += [ "//services/device/public/cpp/hid" ]
@@ -748,6 +834,37 @@ source_set("browser_sources") {
   ]
 }
 
+source_set("keepalive") {
+  sources = [
+    "scoped_extension_keep_alive.cc",
+    "scoped_extension_keep_alive.h",
+  ]
+}
+
+source_set("crx_installer") {
+  sources = [
+    "crx_installer.cc",
+    "crx_installer.h",
+  ]
+
+  deps = [
+    ":browser_sources",
+    "//build:chromeos_buildflags",
+    "//components/keyed_service/content",
+    "//components/sync/model",
+    "//content/public/browser",
+    "//extensions/browser:keepalive",
+    "//extensions/browser/forced_extensions",
+    "//extensions/buildflags",
+    "//extensions/common",
+    "//extensions/strings",
+  ]
+
+  if (is_chromeos) {
+    deps += [ "//components/user_manager" ]
+  }
+}
+
 source_set("test_support") {
   testonly = true
   sources = [
@@ -769,16 +886,26 @@ source_set("test_support") {
     "mock_display_info_provider.h",
     "mock_screen.cc",
     "mock_screen.h",
+    "permissions/permissions_test_util.cc",
+    "permissions/permissions_test_util.h",
     "preload_check_test_util.cc",
     "preload_check_test_util.h",
+    "scoped_database_manager_for_test.cc",
+    "scoped_database_manager_for_test.h",
     "script_result_queue.cc",
     "script_result_queue.h",
     "service_worker/service_worker_test_utils.cc",
     "service_worker/service_worker_test_utils.h",
+    "test_blocklist.cc",
+    "test_blocklist.h",
+    "test_blocklist_state_fetcher.cc",
+    "test_blocklist_state_fetcher.h",
     "test_event_router_observer.cc",
     "test_event_router_observer.h",
     "test_extension_console_observer.cc",
     "test_extension_console_observer.h",
+    "test_extension_prefs.cc",
+    "test_extension_prefs.h",
     "updater/extension_cache_fake.cc",
     "updater/extension_cache_fake.h",
     "updater/extension_downloader_test_helper.cc",
@@ -788,21 +915,31 @@ source_set("test_support") {
   deps = [
     "//base",
     "//base/test:test_support",
+    "//components/pref_registry",
+    "//components/safe_browsing/core/browser/db:database_manager",
+    "//components/safe_browsing/core/browser/db:util",
+    "//components/safe_browsing/core/browser/db:v4_protocol_manager_util",
+    "//components/safe_browsing/core/browser/db:v4_test_util",
+    "//components/safe_browsing/core/common/proto:crx_info_proto_gen",
+    "//components/sync/model",
+    "//components/sync_preferences",
+    "//components/sync_preferences:test_support",
+    "//components/update_client",
     "//components/value_store:test_support",
     "//content/public/browser",
     "//content/test:test_support",
     "//extensions/browser",
     "//extensions/browser/api/system_display:display_info_provider",
-    "//extensions/browser/updater:updater",
+    "//extensions/browser/updater",
     "//extensions/common",
     "//extensions/common:test_support",
-    "//extensions/common/api:api",
+    "//extensions/common/api",
     "//net/traffic_annotation:test_support",
     "//services/data_decoder/public/cpp:test_support",
     "//services/network:test_support",
     "//testing/gmock",
     "//testing/gtest",
-    "//ui/base/idle:idle",
+    "//ui/base/idle",
   ]
 
   if (is_chromeos) {
@@ -811,10 +948,25 @@ source_set("test_support") {
       "api/feedback_private/mock_feedback_service.h",
     ]
     deps += [
-      "//components/crash/core/app:app",
+      "//components/crash/core/app",
       "//net:test_support",
     ]
   }
+
+  if (safe_browsing_mode == 1 || safe_browsing_mode == 2) {
+    sources += [
+      "fake_safe_browsing_database_manager.cc",
+      "fake_safe_browsing_database_manager.h",
+    ]
+    deps += [
+      "//components/safe_browsing/core/browser/db:test_database_manager",
+      "//components/safe_browsing/core/browser/db:v4_test_util",
+    ]
+  }
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 # The set of sources that are needed for both browser and unit tests.
@@ -826,6 +978,9 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "api/alarms/alarms_api_unittest.cc",
+    "api/api_resource_manager_unittest.cc",
+    "api/content_settings/content_settings_store_unittest.cc",
+    "api/content_settings/content_settings_unittest.cc",
     "api/declarative/declarative_rule_unittest.cc",
     "api/declarative/deduping_factory_unittest.cc",
     "api/declarative/rules_registry_unittest.cc",
@@ -836,25 +991,37 @@ source_set("unit_tests") {
     "api/declarative_net_request/indexed_ruleset_format_version_unittest.cc",
     "api/declarative_net_request/prefs_helper_unittest.cc",
     "api/declarative_net_request/ruleset_matcher_unittest.cc",
+    "api/declarative_webrequest/webrequest_condition_attribute_unittest.cc",
+    "api/declarative_webrequest/webrequest_condition_unittest.cc",
+    "api/file_handlers/app_file_handler_util_unittest.cc",
+    "api/file_handlers/directory_util_unittest.cc",
+    "api/file_handlers/mime_util_unittest.cc",
     "api/idle/idle_api_unittest.cc",
     "api/power/power_api_unittest.cc",
+    "api/runtime/restart_after_delay_api_unittest.cc",
     "api/storage/session_storage_manager_unittest.cc",
     "api/storage/settings_quota_unittest.cc",
     "api/storage/storage_api_unittest.cc",
     "api/storage/storage_frontend_unittest.cc",
     "api/system_network/system_network_api_unittest.cc",
+    "api/web_request/extension_web_request_event_router_unittest.cc",
     "api/web_request/form_data_parser_unittest.cc",
     "api/web_request/upload_data_presenter_unittest.cc",
     "api/web_request/web_request_info_unittest.cc",
     "api/web_request/web_request_permissions_unittest.cc",
     "api/web_request/web_request_time_tracker_unittest.cc",
+    "blocklist_check_unittest.cc",
+    "blocklist_extension_prefs_unittest.cc",
+    "blocklist_state_fetcher_unittest.cc",
     "browser_frame_context_data_unittest.cc",
     "computed_hashes_unittest.cc",
     "content_hash_fetcher_unittest.cc",
     "content_hash_tree_unittest.cc",
     "content_verifier/content_hash_unittest.cc",
     "content_verifier/content_verifier_unittest.cc",
+    "content_verifier/content_verifier_utils_unittest.cc",
     "content_verifier/content_verify_job_unittest.cc",
+    "convert_user_script_unittest.cc",
     "error_map_unittest.cc",
     "event_listener_map_unittest.cc",
     "event_router_unittest.cc",
@@ -875,12 +1042,14 @@ source_set("unit_tests") {
     "file_reader_unittest.cc",
     "image_loader_unittest.cc",
     "image_sanitizer_unittest.cc",
+    "install_tracker_unittest.cc",
     "json_file_sanitizer_unittest.cc",
     "lazy_background_task_queue_unittest.cc",
     "management_policy_unittest.cc",
     "message_tracker_unittest.cc",
     "mojo/keep_alive_impl_unittest.cc",
     "path_util_unittest.cc",
+    "permissions/site_permissions_helper_unittest.cc",
     "permissions_manager_unittest.cc",
     "policy_check_unittest.cc",
     "preload_check_group_unittest.cc",
@@ -914,10 +1083,12 @@ source_set("unit_tests") {
     "//components/keyed_service/content",
     "//components/onc",
     "//components/permissions:permissions_common",
-    "//components/pref_registry:pref_registry",
+    "//components/policy/core/common:test_support",
+    "//components/pref_registry",
     "//components/prefs:test_support",
     "//components/safe_browsing/core/common",
     "//components/safe_browsing/core/common/hashprefix_realtime:hash_realtime_utils",
+    "//components/safe_browsing/core/common/proto:crx_info_proto_gen",
     "//components/services/unzip:in_process",
     "//components/services/unzip/content",
     "//components/sync_preferences:test_support",
@@ -930,17 +1101,18 @@ source_set("unit_tests") {
     "//device/bluetooth:mocks",
     "//extensions:extensions_browser_resources",
     "//extensions:test_support",
+    "//extensions/browser/api:extensions_api_client",
+    "//extensions/browser/api/content_settings",
     "//extensions/browser/api/storage:settings_namespace",
     "//extensions/browser/api/system_display:display_info_provider",
     "//extensions/browser/api/virtual_keyboard_private:virtual_keyboard_delegate",
-    "//extensions/browser/updater:updater",
+    "//extensions/browser/updater",
     "//extensions/buildflags",
     "//extensions/common",
     "//extensions/common:mojom",
     "//extensions/common:test_support",
     "//extensions/common/api",
     "//extensions/strings",
-    "//ipc:test_support",
     "//net:test_support",
     "//services/data_decoder/public/cpp:test_support",
     "//services/device/public/mojom",
@@ -957,19 +1129,10 @@ source_set("unit_tests") {
   # in the desktop-android build when the related APIs are enabled.
   if (enable_extensions) {
     sources += [
-      "api/api_resource_manager_unittest.cc",
       "api/bluetooth/bluetooth_event_router_unittest.cc",
       "api/bluetooth_socket/bluetooth_socket_api_unittest.cc",
-      "api/content_settings/content_settings_store_unittest.cc",
-      "api/content_settings/content_settings_unittest.cc",
-      "api/declarative_webrequest/webrequest_condition_attribute_unittest.cc",
-      "api/declarative_webrequest/webrequest_condition_unittest.cc",
       "api/feedback_private/feedback_service_unittest.cc",
-      "api/file_handlers/app_file_handler_util_unittest.cc",
-      "api/file_handlers/directory_util_unittest.cc",
-      "api/file_handlers/mime_util_unittest.cc",
       "api/mime_handler_private/mime_handler_private_unittest.cc",
-      "api/runtime/restart_after_delay_api_unittest.cc",
       "api/socket/mojo_data_pump_unittest.cc",
       "api/sockets_tcp/sockets_tcp_api_unittest.cc",
       "api/sockets_udp/sockets_udp_api_unittest.cc",
@@ -978,7 +1141,6 @@ source_set("unit_tests") {
 
     deps += [
       "//components/storage_monitor:test_support",
-      "//extensions/browser/api/content_settings:content_settings",
       "//extensions/browser/api/declarative_net_request/filter_list_converter:unit_tests",
       "//extensions/shell:app_shell_lib",
     ]
@@ -991,7 +1153,6 @@ source_set("unit_tests") {
   if (is_chromeos) {
     sources += [
       "api/audio/audio_device_id_calculator_unittest.cc",
-      "api/audio/audio_service_utils_unittest.cc",
       "api/feedback_private/access_rate_limiter_chromeos_unittest.cc",
       "api/feedback_private/feedback_private_api_chromeos_unittest.cc",
       "api/feedback_private/feedback_private_api_unittest_base_chromeos.cc",
@@ -1032,12 +1193,28 @@ source_set("unit_tests") {
     ]
   }
 
+  if (safe_browsing_mode == 1) {
+    sources += [ "../browser/blocklist_unittest.cc" ]
+    deps +=
+        [ "//components/safe_browsing/content/browser:client_side_detection" ]
+  }
+
   data = [
     "//extensions/browser/extension_event_histogram_value.h",
     "//extensions/browser/extension_function_histogram_value.h",
     "//tools/metrics/histograms/metadata/extensions/enums.xml",
     "//extensions/browser/api/declarative_net_request/flat/extension_ruleset.fbs",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
+}
+
+if (enable_desktop_android_extensions) {
+  java_cpp_enum("extension_action_enums") {
+    sources = [ "extension_action.h" ]
+  }
 }
 
 # TODO(https://crbug.com/356905053): Gradually include more of these sources
@@ -1055,7 +1232,6 @@ if (enable_extensions) {
       # crbug.com/650835.
       "api/bluetooth/bluetooth_appshell_test.cc",
       "api/bluetooth_socket/bluetooth_socket_apitest.cc",
-      "api/dns/dns_apitest.cc",
       "api/feedback_private/feedback_private_apitest.cc",
       "api/hid/hid_apitest.cc",
       "api/socket/socket_apitest.cc",
@@ -1069,7 +1245,6 @@ if (enable_extensions) {
       "api/system_storage/system_storage_eject_apitest.cc",
       "api/usb/usb_apitest.cc",
       "browsertest_util_browsertest.cc",
-      "content_script_matching_browsertest.cc",
       "extension_frame_host_browsertest.cc",
       "guest_view/app_view/app_view_apitest.cc",
       "guest_view/web_view/web_view_apitest.cc",

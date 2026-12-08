@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #ifndef UI_EVENTS_GESTURE_EVENT_DETAILS_H_
 #define UI_EVENTS_GESTURE_EVENT_DETAILS_H_
 
@@ -229,13 +224,7 @@ struct EVENTS_BASE_EXPORT GestureEventDetails {
   }
 
   // Supports comparison over internal structures for testing.
-  bool operator==(const GestureEventDetails& other) const {
-    return type_ == other.type_ &&
-           !memcmp(&data_, &other.data_, sizeof(Details)) &&
-           device_type_ == other.device_type_ &&
-           touch_points_ == other.touch_points_ &&
-           bounding_box_ == other.bounding_box_;
-  }
+  bool operator==(const GestureEventDetails& other) const;
 
  private:
   EventType type_;

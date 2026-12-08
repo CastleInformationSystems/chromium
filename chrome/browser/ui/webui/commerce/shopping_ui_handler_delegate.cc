@@ -16,7 +16,6 @@
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/webui/commerce/product_specifications_disclosure_dialog.h"
 #include "chrome/common/url_constants.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/commerce/core/commerce_feature_list.h"
@@ -70,15 +69,16 @@ ShoppingUiHandlerDelegate::GetOrAddBookmarkForCurrentUrl() {
   const bookmarks::BookmarkNode* existing_node =
       bookmark_model_->GetMostRecentlyAddedUserNodeForURL(
           web_contents->GetLastCommittedURL());
-  if (existing_node != nullptr) {
+  if (existing_node != nullptr &&
+      !bookmark_model_->IsLocalOnlyNode(*existing_node)) {
     return existing_node;
   }
   GURL url;
   std::u16string title;
-  if (chrome::GetURLAndTitleToBookmark(web_contents, &url, &title)) {
-    const bookmarks::BookmarkNode* parent =
-        commerce::GetShoppingCollectionBookmarkFolder(bookmark_model_, true);
+  const bookmarks::BookmarkNode* parent =
+      commerce::GetShoppingCollectionBookmarkFolder(bookmark_model_, true);
 
+  if (chrome::GetURLAndTitleToBookmark(web_contents, &url, &title) && parent) {
     return bookmark_model_->AddNewURL(parent, parent->children().size(), title,
                                       url);
   }
@@ -116,25 +116,6 @@ void ShoppingUiHandlerDelegate::SwitchToOrOpenTab(const GURL& url) {
   }
 
   NavigateToUrl(browser, url);
-}
-
-void ShoppingUiHandlerDelegate::ShowFeedbackForProductSpecifications(
-    const std::string& log_id) {
-  auto* browser = chrome::FindLastActiveWithProfile(profile_);
-  if (!browser) {
-    return;
-  }
-
-  base::Value::Dict feedback_metadata;
-  feedback_metadata.Set("log_id", log_id);
-  chrome::ShowFeedbackPage(
-      browser, feedback::kFeedbackSourceAI,
-      /*description_template=*/std::string(),
-      /*description_placeholder_text=*/
-      l10n_util::GetStringUTF8(IDS_COMPARE_FEEDBACK_PLACEHOLDER),
-      /*category_tag=*/"compare",
-      /*extra_diagnostics=*/std::string(),
-      /*autofill_metadata=*/base::Value::Dict(), std::move(feedback_metadata));
 }
 
 ukm::SourceId ShoppingUiHandlerDelegate::GetCurrentTabUkmSourceId() {

@@ -21,8 +21,14 @@ void RuleSetGroup::AddRuleSet(RuleSet* rule_set) {
   if (!rule_set->UniversalRules().empty()) {
     has_universal_rules_ |= rule_set_mask;
   }
+  if (rule_set->HasAnyInputRules()) {
+    has_any_input_rules_ |= rule_set_mask;
+  }
   if (!rule_set->LinkPseudoClassRules().empty()) {
     has_link_pseudo_class_rules_ |= rule_set_mask;
+  }
+  if (!rule_set->OverscrollTargetRules().empty()) {
+    has_overscroll_target_pseudo_class_rules_ |= rule_set_mask;
   }
   if (!rule_set->FocusPseudoClassRules().empty()) {
     has_focus_pseudo_class_rules_ |= rule_set_mask;

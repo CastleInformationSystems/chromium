@@ -42,8 +42,8 @@ constexpr char kFullSessionResponse[] = R"(
         {
           "kDummyDeviceId":
          {
-            "info": {"device_id":"kDummyDeviceId"},
-            "state":"ACTIVE",
+            "info": {"deviceId":"kDummyDeviceId"},
+            "state":"INACTIVE",
             "activity": {
               "activeTab": {
                 "title": "google"
@@ -53,6 +53,17 @@ constexpr char kFullSessionResponse[] = R"(
                 "viewScreenState": "AVAILABLE",
                 "connectionParam": {
                   "connectionCode": "0123456789"
+                },
+                "viewScreenRequester": {
+                  "user": {
+                    "email": "requester@email.com",
+                    "fullName": "requester",
+                    "gaiaId": "456",
+                    "photoUrl": "data:image/456"
+                  },
+                  "serviceAccount" : {
+                    "email": "robot@email.com"
+                  }
                 }
               }
          }
@@ -126,7 +137,8 @@ constexpr char kFullSessionResponse[] = R"(
               "url": "https://youtube.com"
             }
           ],
-          "locked": true
+          "locked": true,
+          "lockToAppHome": true
         }
       }
     }
@@ -155,14 +167,19 @@ constexpr char kPartialResponse[] = R"(
             "kDummyDeviceId":
           {
               "info": {"device_id":"kDummyDeviceId"},
-              "state":"ACTIVE",
+              "state":"INACTIVE",
               "activity": {
                 "activeTab": {
                   "title": "google"
                   }
                 },
               "viewScreenConfig": {
-                "viewScreenState": "REQUESTED"
+                "viewScreenState": "REQUESTED",
+                "viewScreenRequester": {
+                  "serviceAccount" : {
+                    "email": "robot@email.com"
+                  }
+                }
               }
           }
           }
@@ -305,6 +322,12 @@ TEST_F(SessionParserTest, TestParseSessionConfigProtoFromJson) {
                   .active_bundle()
                   .locked());
 
+  EXPECT_TRUE(session_full->student_group_configs()
+                  .at(kMainStudentGroupName)
+                  .on_task_config()
+                  .active_bundle()
+                  .lock_to_app_home());
+
   auto content_config = std::move(session_full->student_group_configs()
                                       .at(kMainStudentGroupName)
                                       .on_task_config()
@@ -370,6 +393,12 @@ TEST_F(SessionParserTest, TestParseStudentStatusProtoFromJson) {
                           .activity()
                           .active_tab()
                           .title());
+  EXPECT_EQ("kDummyDeviceId", session_full->student_statuses()
+                                  .at("3")
+                                  .devices()
+                                  .at("kDummyDeviceId")
+                                  .info()
+                                  .device_id());
   EXPECT_EQ(::boca::ViewScreenConfig::AVAILABLE,
             session_full->student_statuses()
                 .at("3")
@@ -384,6 +413,22 @@ TEST_F(SessionParserTest, TestParseStudentStatusProtoFromJson) {
                               .view_screen_config()
                               .connection_param()
                               .connection_code());
+  EXPECT_EQ("robot@email.com", session_full->student_statuses()
+                                   .at("3")
+                                   .devices()
+                                   .at("kDummyDeviceId")
+                                   .view_screen_config()
+                                   .view_screen_requester()
+                                   .service_account()
+                                   .email());
+  EXPECT_EQ("requester@email.com", session_full->student_statuses()
+                                       .at("3")
+                                       .devices()
+                                       .at("kDummyDeviceId")
+                                       .view_screen_config()
+                                       .view_screen_requester()
+                                       .user()
+                                       .email());
   EXPECT_EQ(::boca::StudentStatus::ADDED,
             session_full->student_statuses().at("22").state());
   ParseStudentStatusProtoFromJson(session_dict_partial->GetIfDict(),
@@ -398,6 +443,11 @@ TEST_F(SessionParserTest, TestParseStudentStatusProtoFromJson) {
                           .activity()
                           .active_tab()
                           .title());
+  EXPECT_EQ(::boca::StudentDevice::INACTIVE, session_partial->student_statuses()
+                                                 .at("3")
+                                                 .devices()
+                                                 .at("kDummyDeviceId")
+                                                 .state());
   EXPECT_EQ(::boca::ViewScreenConfig::REQUESTED,
             session_partial->student_statuses()
                 .at("3")
@@ -405,6 +455,14 @@ TEST_F(SessionParserTest, TestParseStudentStatusProtoFromJson) {
                 .at("kDummyDeviceId")
                 .view_screen_config()
                 .view_screen_state());
+  EXPECT_EQ("robot@email.com", session_full->student_statuses()
+                                   .at("3")
+                                   .devices()
+                                   .at("kDummyDeviceId")
+                                   .view_screen_config()
+                                   .view_screen_requester()
+                                   .service_account()
+                                   .email());
 }
 }  // namespace
 }  // namespace ash::boca

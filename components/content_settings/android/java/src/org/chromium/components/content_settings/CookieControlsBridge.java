@@ -13,15 +13,12 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.BrowserContextHandle;
 import org.chromium.content_public.browser.WebContents;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /** Communicates between CookieControlsController (C++ backend) and PageInfoView (Java UI). */
 @JNINamespace("content_settings")
 @NullMarked
 public class CookieControlsBridge {
     private long mNativeCookieControlsBridge;
-    private CookieControlsObserver mObserver;
+    private final CookieControlsObserver mObserver;
 
     /**
      * Initializes a CookieControlsBridge instance.
@@ -40,11 +37,7 @@ public class CookieControlsBridge {
         mObserver = observer;
         mNativeCookieControlsBridge =
                 CookieControlsBridgeJni.get()
-                        .init(
-                                CookieControlsBridge.this,
-                                webContents,
-                                originalBrowserContext,
-                                isIncognitoBranded);
+                        .init(this, webContents, originalBrowserContext, isIncognitoBranded);
     }
 
     /**
@@ -92,8 +85,7 @@ public class CookieControlsBridge {
     /** Destroys the native counterpart of this class. */
     public void destroy() {
         if (mNativeCookieControlsBridge != 0) {
-            CookieControlsBridgeJni.get()
-                    .destroy(mNativeCookieControlsBridge, CookieControlsBridge.this);
+            CookieControlsBridgeJni.get().destroy(mNativeCookieControlsBridge);
             mNativeCookieControlsBridge = 0;
         }
     }
@@ -102,56 +94,12 @@ public class CookieControlsBridge {
         return CookieControlsBridgeJni.get().isCookieControlsEnabled(handle);
     }
 
-    /** Container for the struct defined in tracking_protection_feature.h on the C++ side. */
-    public static class TrackingProtectionFeature {
-        // The feature that this struct applies to.
-        public @TrackingProtectionFeatureType int featureType;
-        // If enforced then how (by policy, setting, etc).
-        public @CookieControlsEnforcement int enforcement;
-        // The status of the feature (whether it's allowed, blocked, limited, etc).
-        public @TrackingProtectionBlockingStatus int status;
-
-        public TrackingProtectionFeature(
-                @TrackingProtectionFeatureType int featureType,
-                @CookieControlsEnforcement int enforcement,
-                @TrackingProtectionBlockingStatus int status) {
-            this.featureType = featureType;
-            this.enforcement = enforcement;
-            this.status = status;
-        }
-    }
-
-    @CalledByNative
-    private static List<TrackingProtectionFeature> createTpFeatureList() {
-        return new ArrayList<TrackingProtectionFeature>();
-    }
-
-    @CalledByNative
-    private static void createTpFeatureAndAddToList(
-            List<TrackingProtectionFeature> list,
-            @TrackingProtectionFeatureType int featureType,
-            @CookieControlsEnforcement int enforcement,
-            @TrackingProtectionBlockingStatus int status) {
-        TrackingProtectionFeature feature =
-                new TrackingProtectionFeature(featureType, enforcement, status);
-
-        if (list != null) list.add(feature);
-    }
-
     @CalledByNative
     private void onStatusChanged(
-            boolean controlsVisible,
-            boolean protectionsOn,
+            @CookieControlsState int controlsState,
             @CookieControlsEnforcement int enforcement,
-            @CookieBlocking3pcdStatus int blockingStatus,
-            long expiration,
-            List<TrackingProtectionFeature> features) {
-        // Old cookies API.
-        mObserver.onStatusChanged(
-                controlsVisible, protectionsOn, enforcement, blockingStatus, expiration);
-        // New Tracking Protection API.
-        mObserver.onTrackingProtectionStatusChanged(
-                controlsVisible, protectionsOn, expiration, features);
+            long expiration) {
+        mObserver.onStatusChanged(controlsState, enforcement, expiration);
     }
 
     @CalledByNative
@@ -167,7 +115,7 @@ public class CookieControlsBridge {
     @NativeMethods
     public interface Natives {
         long init(
-                CookieControlsBridge caller,
+                CookieControlsBridge self,
                 WebContents webContents,
                 @Nullable BrowserContextHandle originalContextHandle,
                 boolean isIncognitoBranded);
@@ -178,7 +126,7 @@ public class CookieControlsBridge {
                 @Nullable BrowserContextHandle originalBrowserContext,
                 boolean isIncognitoBranded);
 
-        void destroy(long nativeCookieControlsBridge, CookieControlsBridge caller);
+        void destroy(long nativeCookieControlsBridge);
 
         void setThirdPartyCookieBlockingEnabledForSite(
                 long nativeCookieControlsBridge, boolean blockCookies);

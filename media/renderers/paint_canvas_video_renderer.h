@@ -83,7 +83,7 @@ class MEDIA_EXPORT PaintCanvasVideoRenderer {
   };
   void Paint(scoped_refptr<VideoFrame> video_frame,
              cc::PaintCanvas* canvas,
-             cc::PaintFlags& flags,
+             const cc::PaintFlags& flags,
              const PaintParams& params,
              viz::RasterContextProvider* raster_context_provider);
 
@@ -114,15 +114,23 @@ class MEDIA_EXPORT PaintCanvasVideoRenderer {
   // |rgb_pixels| will be 255 (equivalent to an alpha of 1.0) and therefore the
   // value of |premultiply_alpha| has no effect on the R, G, B samples in
   // |rgb_pixels|.
-  static void ConvertVideoFrameToRGBPixels(const media::VideoFrame* video_frame,
-                                           void* rgb_pixels,
-                                           size_t row_bytes,
-                                           bool premultiply_alpha = true,
-                                           FilterMode filter = kFilterNone,
-                                           bool disable_threading = false);
+  static void ConvertVideoFrameToRGBPixels(
+      const media::VideoFrame* video_frame,
+      base::span<uint8_t> rgb_pixels,
+      size_t row_bytes,
+      SkColorType dst_color_type = kN32_SkColorType,
+      bool premultiply_alpha = true,
+      FilterMode filter = kFilterNone,
+      bool disable_threading = false);
 
   // The output format that ConvertVideoFrameToRGBPixels will write.
   static viz::SharedImageFormat GetRGBPixelsOutputFormat();
+
+  // Return true only if the shared image and texture formats for R and RG
+  // planes for `channel_format` are supported by `raster_context_provider`.
+  static bool MultiPlaneChannelFormatSupported(
+      viz::RasterContextProvider* raster_context_provider,
+      viz::SharedImageFormat::ChannelFormat channel_format);
 
   // Copy the contents of |video_frame| to |texture| of |destination_gl|.
   //
@@ -137,8 +145,8 @@ class MEDIA_EXPORT PaintCanvasVideoRenderer {
       unsigned int format,
       unsigned int type,
       int level,
-      bool premultiply_alpha,
-      bool flip_y);
+      SkAlphaType dst_alpha_type,
+      GrSurfaceOrigin dst_origin);
 
   // Copy the CPU-side YUV contents of |video_frame| to texture |texture| in
   // context |destination_gl|.
@@ -157,8 +165,8 @@ class MEDIA_EXPORT PaintCanvasVideoRenderer {
       unsigned int format,
       unsigned int type,
       int level,
-      bool premultiply_alpha,
-      bool flip_y);
+      SkAlphaType dst_alpha_type,
+      GrSurfaceOrigin dst_origin);
 
   // Calls texImage2D where the texture image data source is the contents of
   // |video_frame|. Texture |texture| needs to be created and bound to |target|
@@ -178,8 +186,8 @@ class MEDIA_EXPORT PaintCanvasVideoRenderer {
                          int internalformat,
                          unsigned format,
                          unsigned type,
-                         bool flip_y,
-                         bool premultiply_alpha);
+                         GrSurfaceOrigin dst_origin,
+                         SkAlphaType dst_alpha_type);
 
   // Calls texSubImage2D where the texture image data source is the contents of
   // |video_frame|.
@@ -197,18 +205,22 @@ class MEDIA_EXPORT PaintCanvasVideoRenderer {
                             unsigned type,
                             int xoffset,
                             int yoffset,
-                            bool flip_y,
-                            bool premultiply_alpha);
+                            GrSurfaceOrigin dst_origin,
+                            SkAlphaType dst_alpha_type);
 
   // Copies VideoFrame contents to the `destination` shared image. if
   // `use_visible_rect` is set to true, only `VideoFrame::visible_rect()`
   // portion is copied, otherwise copies all underlying buffer.
+  // If `video_frame` holds pixels and `yuv_shared_image_cache` is provided, the
+  // intermediate YUV SharedImage to which the pixels are uploaded will be
+  // obtained from and stored in the cache.
   [[nodiscard]] gpu::SyncToken CopyVideoFrameToSharedImage(
       viz::RasterContextProvider* raster_context_provider,
       scoped_refptr<VideoFrame> video_frame,
-      const gpu::Mailbox& dest_mailbox,
+      scoped_refptr<gpu::ClientSharedImage> dest_shared_image,
       const gpu::SyncToken& dest_sync_token,
-      bool use_visible_rect);
+      bool use_visible_rect,
+      VideoFrameSharedImageCache* yuv_shared_image_cache = nullptr);
 
   // Check whether video frame can be uploaded through
   // CopyVideoFrameToSharedImage(). The limitation comes from
@@ -244,10 +256,6 @@ class MEDIA_EXPORT PaintCanvasVideoRenderer {
     // the lifetime of the texture.
     sk_sp<VideoTextureBacking> texture_backing;
 
-    // The GL texture ID used in non-OOP code path.
-    // This is only set if the VideoFrame was texture-backed.
-    uint32_t source_texture = 0;
-
     // The allocated size of VideoFrame texture.
     // This is only set if the VideoFrame was texture-backed.
     gfx::Size coded_size;
@@ -273,22 +281,12 @@ class MEDIA_EXPORT PaintCanvasVideoRenderer {
   // Used for DCHECKs to ensure method calls executed in the correct thread.
   SEQUENCE_CHECKER(sequence_checker_);
 
-  struct YUVTextureCache {
-    YUVTextureCache();
-    ~YUVTextureCache();
-    void Reset();
+  // The RGB shared image cache backing the texture.
+  std::unique_ptr<VideoFrameSharedImageCache> rgb_shared_image_cache_;
 
-    // The ContextProvider that holds the texture.
-    scoped_refptr<viz::RasterContextProvider> raster_context_provider;
-
-    // The RGB shared image cache backing the texture.
-    std::unique_ptr<VideoFrameSharedImageCache> rgb_shared_image_cache;
-
-    // Cache of YUV shared images that are created to upload CPU video frame
-    // data to the GPU.
-    std::unique_ptr<VideoFrameSharedImageCache> yuv_shared_image_cache;
-  };
-  YUVTextureCache yuv_cache_;
+  // Cache of YUV shared images that are created to upload CPU video frame
+  // data to the GPU.
+  std::unique_ptr<VideoFrameSharedImageCache> yuv_shared_image_cache_;
 };
 
 }  // namespace media

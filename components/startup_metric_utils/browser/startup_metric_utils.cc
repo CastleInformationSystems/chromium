@@ -31,18 +31,11 @@
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
-
 #include <winternl.h>
 
-#include "base/win/win_util.h"
+#include "base/win/windows_handle_util.h"
 
 namespace {
-
-// The signature of the NtQuerySystemInformation function.
-typedef NTSTATUS(WINAPI* NtQuerySystemInformationPtr)(SYSTEM_INFORMATION_CLASS,
-                                                      PVOID,
-                                                      ULONG,
-                                                      PULONG);
 
 // These values are taken from the
 // Startup.BrowserMessageLoopStartHardFaultCount histogram. The latest
@@ -96,30 +89,8 @@ struct SYSTEM_PROCESS_INFORMATION_EX {
 namespace {
 const char kProcessType[] = "type";
 
-// An enumeration of startup temperatures. This must be kept in sync with
-// the UMA StartupType enumeration defined in histograms.xml.
-enum StartupTemperature {
-  // The startup was a cold start: nearly all of the binaries and resources
-  // were
-  // brought into memory using hard faults.
-  COLD_STARTUP_TEMPERATURE = 0,
-  // The startup was a warm start: the binaries and resources were mostly
-  // already resident in memory and effectively no hard faults were
-  // observed.
-  WARM_STARTUP_TEMPERATURE = 1,
-  // The startup type couldn't quite be classified as warm or cold, but
-  // rather
-  // was somewhere in between.
-  LUKEWARM_STARTUP_TEMPERATURE = 2,
-  // Startup temperature wasn't yet determined, or could not be determined.
-  UNDETERMINED_STARTUP_TEMPERATURE = 3,
-  // This must be after all meaningful values. All new values should be
-  // added
-  // above this one.
-  STARTUP_TEMPERATURE_COUNT,
-};
-
-StartupTemperature g_startup_temperature = UNDETERMINED_STARTUP_TEMPERATURE;
+startup_metric_utils::StartupTemperature g_startup_temperature =
+    startup_metric_utils::UNDETERMINED_STARTUP_TEMPERATURE;
 
 // Helper function for splitting out an UMA histogram based on startup
 // temperature. |histogram_function| is the histogram type, and corresponds to
@@ -144,20 +115,20 @@ void EmitHistogramWithTemperature(void (*histogram_function)(std::string_view,
   (*histogram_function)(histogram_basename, value);
   // Record to the cold/warm suffixed histogram as appropriate.
   switch (g_startup_temperature) {
-    case COLD_STARTUP_TEMPERATURE:
+    case startup_metric_utils::COLD_STARTUP_TEMPERATURE:
       (*histogram_function)(base::StrCat({histogram_basename, ".ColdStartup"}),
                             value);
       break;
-    case WARM_STARTUP_TEMPERATURE:
+    case startup_metric_utils::WARM_STARTUP_TEMPERATURE:
       (*histogram_function)(base::StrCat({histogram_basename, ".WarmStartup"}),
                             value);
       break;
-    case LUKEWARM_STARTUP_TEMPERATURE:
+    case startup_metric_utils::LUKEWARM_STARTUP_TEMPERATURE:
       // No suffix emitted for lukewarm startups.
       break;
-    case UNDETERMINED_STARTUP_TEMPERATURE:
+    case startup_metric_utils::UNDETERMINED_STARTUP_TEMPERATURE:
       break;
-    case STARTUP_TEMPERATURE_COUNT:
+    case startup_metric_utils::STARTUP_TEMPERATURE_COUNT:
       NOTREACHED();
   }
 }
@@ -174,6 +145,31 @@ void BrowserStartupMetricRecorder::EmitHistogramWithTemperatureAndTraceEvent(
   EmitHistogramWithTemperature(histogram_function, histogram_basename,
                                end_ticks - begin_ticks);
   GetCommon().EmitTraceEvent(histogram_basename, begin_ticks, end_ticks);
+}
+
+void BrowserStartupMetricRecorder::EmitBrowserWindowDisplayHistogram() {
+  if (is_browser_window_display_metric_emitted_) {
+    return;
+  }
+
+  // The metric requires the message loop to have started so that the startup
+  // temperature evaluation has run.
+  if (browser_window_display_ticks_.is_null() ||
+      message_loop_start_ticks_.is_null()) {
+    return;
+  }
+
+  // Skip logging if the main window startup was interrupted, e.g., by
+  // --silent-launch, profile picker, or bad flags prompt.
+  if (!ShouldLogStartupHistogram()) {
+    return;
+  }
+
+  is_browser_window_display_metric_emitted_ = true;
+
+  EmitHistogramWithTemperatureAndTraceEvent(
+      &base::UmaHistogramLongTimes, "Startup.BrowserWindowDisplay",
+      GetCommon().application_start_ticks_, browser_window_display_ticks_);
 }
 
 BrowserStartupMetricRecorder& GetBrowser() {
@@ -195,14 +191,6 @@ BrowserStartupMetricRecorder& GetBrowser() {
 // be determined.
 std::optional<uint32_t>
 BrowserStartupMetricRecorder::GetHardFaultCountForCurrentProcess() {
-  // Get the function pointer.
-  static const NtQuerySystemInformationPtr query_sys_info =
-      reinterpret_cast<NtQuerySystemInformationPtr>(::GetProcAddress(
-          GetModuleHandle(L"ntdll.dll"), "NtQuerySystemInformation"));
-  if (query_sys_info == nullptr) {
-    return std::nullopt;
-  }
-
   // The output of this system call depends on the number of threads and
   // processes on the entire system, and this can change between calls. Retry
   // a small handful of times growing the buffer along the way.
@@ -215,9 +203,9 @@ BrowserStartupMetricRecorder::GetHardFaultCountForCurrentProcess() {
   int num_buffer_resize = 0;
   for (;;) {
     ULONG return_length = 0;
-    const NTSTATUS status =
-        query_sys_info(SystemProcessInformation, buffer.data(),
-                       static_cast<ULONG>(buffer.size()), &return_length);
+    const NTSTATUS status = ::NtQuerySystemInformation(
+        SystemProcessInformation, buffer.data(),
+        static_cast<ULONG>(buffer.size()), &return_length);
 
     // NtQuerySystemInformation succeeded.
     if (NT_SUCCESS(status)) {
@@ -283,6 +271,8 @@ void BrowserStartupMetricRecorder::ResetSessionForTesting() {
   browser_window_first_paint_ticks_ = base::TimeTicks();
   is_privacy_sandbox_attestations_component_ready_recorded_ = false;
   is_privacy_sandbox_attestations_first_check_recorded_ = false;
+  is_first_run_ = false;
+  is_browser_window_display_metric_emitted_ = false;
 }
 
 bool BrowserStartupMetricRecorder::WasMainWindowStartupInterrupted() const {
@@ -314,6 +304,7 @@ void BrowserStartupMetricRecorder::RecordBrowserMainMessageLoopStart(
     base::TimeTicks ticks,
     bool is_first_run) {
   DCHECK(!GetCommon().application_start_ticks_.is_null());
+  is_first_run_ = is_first_run;
 
   RecordMessageLoopStartTicks(ticks);
 
@@ -333,15 +324,10 @@ void BrowserStartupMetricRecorder::RecordBrowserMainMessageLoopStart(
         &base::UmaHistogramLongTimes100, "Startup.BrowserMessageLoopStartTime",
         GetCommon().application_start_ticks_, ticks);
   }
-
   GetCommon().AddStartupEventsForTelemetry();
 
   // Record values stored prior to startup temperature evaluation.
-  if (ShouldLogStartupHistogram() && !browser_window_display_ticks_.is_null()) {
-    EmitHistogramWithTemperatureAndTraceEvent(
-        &base::UmaHistogramLongTimes, "Startup.BrowserWindowDisplay",
-        GetCommon().application_start_ticks_, browser_window_display_ticks_);
-  }
+  EmitBrowserWindowDisplayHistogram();
 
   // Process creation to application start. See comment above
   // RecordApplicationStart().
@@ -388,6 +374,7 @@ void BrowserStartupMetricRecorder::RecordBrowserWindowDisplay(
     base::TimeTicks ticks) {
   DCHECK(!ticks.is_null());
 
+  // Return if it has already been recorded.
   if (!browser_window_display_ticks_.is_null()) {
     return;
   }
@@ -400,6 +387,8 @@ void BrowserStartupMetricRecorder::RecordBrowserWindowDisplay(
   // these cases, the value will not be recorded, which is the desired behavior
   // for a non-conventional launch.
   browser_window_display_ticks_ = ticks;
+
+  EmitBrowserWindowDisplayHistogram();
 }
 
 void BrowserStartupMetricRecorder::RecordBrowserWindowFirstPaintTicks(
@@ -478,26 +467,10 @@ void BrowserStartupMetricRecorder::RecordBrowserWindowFirstPaint(
     return;
   }
 
-  base::TimeTicks latency_origin;
-#if BUILDFLAG(IS_CHROMEOS)
-  // `application_start_ticks_` is inappropriate since the device often boots
-  // to a login screen, and an indefinite amount of time can elapse before a
-  // browser window is opened. Even when restoring a session after a crash
-  // (which has no login screen), the session is not restored automatically.
-  // The user must click a notification first before browser windows are
-  // created and restored, so using `application_start_ticks_` would have the
-  // same issue.
-  //
-  // If `web_contents_start_ticks_` is not set here, that could be intentional
-  // as this metric should not be recorded in certain cases (ex: a manually
-  // opened browser window).
-  if (web_contents_start_ticks_.is_null()) {
+  base::TimeTicks latency_origin = GetApplicationStartTicksForStartup();
+  if (latency_origin.is_null()) {
     return;
   }
-  latency_origin = web_contents_start_ticks_;
-#else
-  latency_origin = GetCommon().application_start_ticks_;
-#endif  // BUILDFLAG(IS_CHROMEOS)
   DCHECK(!latency_origin.is_null());
 
   EmitHistogramWithTemperatureAndTraceEvent(&base::UmaHistogramLongTimes100,
@@ -551,6 +524,37 @@ void BrowserStartupMetricRecorder::RecordHardFaultHistogram() {
 
 bool BrowserStartupMetricRecorder::ShouldLogStartupHistogram() const {
   return !WasMainWindowStartupInterrupted();
+}
+
+StartupTemperature BrowserStartupMetricRecorder::GetStartupTemperature() const {
+  return g_startup_temperature;
+}
+
+bool BrowserStartupMetricRecorder::IsFirstRun() const {
+  return is_first_run_;
+}
+
+base::TimeTicks
+BrowserStartupMetricRecorder::GetApplicationStartTicksForStartup() const {
+#if BUILDFLAG(IS_CHROMEOS)
+  // `application_start_ticks_` is inappropriate since the device often boots
+  // to a login screen, and an indefinite amount of time can elapse before a
+  // browser window is opened. Even when restoring a session after a crash
+  // (which has no login screen), the session is not restored automatically.
+  // The user must click a notification first before browser windows are
+  // created and restored, so using `application_start_ticks_` would have the
+  // same issue.
+  //
+  // If `web_contents_start_ticks_` is not set here, that could be intentional
+  // as this metric should not be recorded in certain cases (ex: a manually
+  // opened browser window).
+  if (web_contents_start_ticks_.is_null()) {
+    return base::TimeTicks();
+  }
+  return web_contents_start_ticks_;
+#else
+  return GetCommon().application_start_ticks_;
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
 #if BUILDFLAG(IS_CHROMEOS)

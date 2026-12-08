@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/memory/singleton.h"
+#include "base/notimplemented.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/win/windows_version.h"
 #include "third_party/iaccessible2/ia2_api_all.h"
@@ -74,20 +75,21 @@ gfx::NativeViewAccessible ViewAXPlatformNodeDelegateWin::GetParent() const {
     ancestor_window = GetWindowParentIncludingTransient(ancestor_window);
   }
 
-  // If that fails, return the NativeViewAccessible for our owning HWND.
+  // Return the IAccessible for this RootView's HWND.
   HWND hwnd = HWNDForView(view());
   if (!hwnd) {
     return nullptr;
   }
 
-  IAccessible* parent;
-  if (SUCCEEDED(
-          ::AccessibleObjectFromWindow(hwnd, OBJID_WINDOW, IID_IAccessible,
-                                       reinterpret_cast<void**>(&parent)))) {
-    return parent;
+  // Hold a reference to the parent in this instance to ensure that it lives
+  // long enough for the caller to take its own reference, if needed. Always
+  // fetch fresh to avoid needing to handle reparenting.
+  if (FAILED(::AccessibleObjectFromWindow(hwnd, OBJID_WINDOW,
+                                          IID_PPV_ARGS(&parent_)))) {
+    parent_.Reset();
   }
 
-  return nullptr;
+  return parent_.Get();
 }
 
 gfx::AcceleratedWidget
@@ -101,7 +103,7 @@ gfx::Rect ViewAXPlatformNodeDelegateWin::GetBoundsRect(
     ui::AXOffscreenResult* offscreen_result) const {
   switch (coordinate_system) {
     case ui::AXCoordinateSystem::kScreenPhysicalPixels:
-      return display::win::ScreenWin::DIPToScreenRect(
+      return display::win::GetScreenWin()->DIPToScreenRect(
           HWNDForView(view()), view()->GetBoundsInScreen());
     case ui::AXCoordinateSystem::kScreenDIPs:
       // We could optionally add clipping here if ever needed.
@@ -121,7 +123,7 @@ gfx::Rect ViewAXPlatformNodeDelegateWin::GetInnerTextRangeBoundsRect(
     ui::AXOffscreenResult* offscreen_result) const {
   switch (coordinate_system) {
     case ui::AXCoordinateSystem::kScreenPhysicalPixels:
-      return display::win::ScreenWin::DIPToScreenRect(
+      return display::win::GetScreenWin()->DIPToScreenRect(
           HWNDForView(view()),
           ViewAXPlatformNodeDelegate::GetInnerTextRangeBoundsRect(
               start_offset, end_offset, ui::AXCoordinateSystem::kScreenDIPs,
@@ -147,8 +149,8 @@ gfx::Point ViewAXPlatformNodeDelegateWin::ScreenToDIPPoint(
   // This is because Chromium transforms the screen physical coordinates it
   // receives from Windows into an internal representation of screen physical
   // coordinates adjusted for multiple displays of different resolutions.
-  return ToRoundedPoint(
-      display::win::ScreenWin::ScreenToDIPPoint(gfx::PointF(screen_point)));
+  return ToRoundedPoint(display::win::GetScreenWin()->ScreenToDIPPoint(
+      gfx::PointF(screen_point)));
 }
 
 }  // namespace views

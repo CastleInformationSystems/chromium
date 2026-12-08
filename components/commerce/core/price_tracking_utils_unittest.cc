@@ -9,6 +9,7 @@
 
 #include "base/functional/callback.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
@@ -19,12 +20,14 @@
 #include "components/commerce/core/commerce_feature_list.h"
 #include "components/commerce/core/mock_shopping_service.h"
 #include "components/commerce/core/pref_names.h"
+#include "components/commerce/core/prefs.h"
 #include "components/commerce/core/subscriptions/commerce_subscription.h"
 #include "components/commerce/core/test_utils.h"
 #include "components/power_bookmarks/core/power_bookmark_utils.h"
 #include "components/power_bookmarks/core/proto/power_bookmark_meta.pb.h"
 #include "components/power_bookmarks/core/proto/shopping_specifics.pb.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/signin/public/base/signin_switches.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
@@ -41,7 +44,7 @@ class PriceTrackingUtilsTest : public testing::Test {
         bookmarks::TestBookmarkClient::CreateModelWithClient(std::move(client));
     shopping_service_ = std::make_unique<MockShoppingService>();
     pref_service_ = std::make_unique<TestingPrefServiceSimple>();
-    RegisterPrefs(pref_service_->registry());
+    RegisterProfilePrefs(pref_service_->registry());
   }
 
   base::test::ScopedFeatureList test_features_;
@@ -374,6 +377,44 @@ TEST_F(PriceTrackingUtilsTest, IsBookmarkPriceTracked_NonProduct) {
   run_loop.Run();
 }
 
+TEST_F(PriceTrackingUtilsTest, SetPriceTrackingStateForAccountBookmark) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      switches::kSyncEnableBookmarksInTransportMode);
+  // Set up the state where the user is signed in but Sync-the-feature is OFF.
+  static_cast<bookmarks::TestBookmarkClient*>(bookmark_model_->client())
+      ->SetIsSyncFeatureEnabledIncludingBookmarks(false);
+  bookmark_model_->CreateAccountPermanentFolders();
+
+  const uint64_t cluster_id = 12345L;
+  const bookmarks::BookmarkNode* product =
+      bookmark_model_->AddURL(bookmark_model_->account_bookmark_bar_node(), 0,
+                              u"product", GURL("http://example.com"));
+
+  AddProductInfoToExistingBookmark(bookmark_model_.get(), product, u"product",
+                                   cluster_id);
+
+  // Simulate successful calls in the subscriptions manager.
+  shopping_service_->SetSubscribeCallbackValue(true);
+  shopping_service_->SetUnsubscribeCallbackValue(true);
+
+  EXPECT_CALL(
+      *shopping_service_,
+      Subscribe(VectorHasSubscriptionWithId(base::NumberToString(cluster_id)),
+                testing::_))
+      .Times(1);
+
+  base::RunLoop run_loop;
+  SetPriceTrackingStateForBookmark(
+      shopping_service_.get(), bookmark_model_.get(), product, true,
+      base::BindOnce(
+          [](base::RunLoop* run_loop, bool success) {
+            EXPECT_TRUE(success);
+            run_loop->Quit();
+          },
+          &run_loop));
+  run_loop.Run();
+}
+
 TEST_F(PriceTrackingUtilsTest, PopulateOrUpdateBookmark) {
   const std::string new_title = "New Title";
   const std::string new_image_url = "https://example.com/product_image.png";
@@ -692,6 +733,33 @@ TEST_F(PriceTrackingUtilsTest, RemoveDanglingSubscriptions) {
                                     run_loop->Quit();
                                   },
                                   &run_loop));
+  run_loop.Run();
+}
+
+// Ensure cleanup is not executed until the model is loaded.
+TEST_F(PriceTrackingUtilsTest, RemoveDanglingSubscriptions_WaitsForModelLoad) {
+  // Use a separate bookmark model so we can control the loading state.
+  std::unique_ptr<bookmarks::BookmarkModel> model{
+      std::make_unique<bookmarks::BookmarkModel>(
+          std::make_unique<bookmarks::TestBookmarkClient>())};
+  ASSERT_FALSE(model->loaded());
+
+  std::vector<CommerceSubscription> subs;
+  subs.push_back(BuildUserSubscriptionForClusterId(12345L));
+  shopping_service_->SetGetAllSubscriptionsCallbackValue(std::move(subs));
+  shopping_service_->SetUnsubscribeCallbackValue(true);
+
+  EXPECT_CALL(*shopping_service_, Unsubscribe(testing::_, testing::_)).Times(0);
+
+  base::RunLoop run_loop;
+  RemoveDanglingSubscriptions(
+      shopping_service_.get(), model.get(),
+      base::BindOnce([](size_t count) {}).Then(run_loop.QuitClosure()));
+
+  EXPECT_CALL(*shopping_service_, Unsubscribe(testing::_, testing::_)).Times(1);
+
+  model->LoadEmptyForTest();
+  ASSERT_TRUE(model->loaded());
   run_loop.Run();
 }
 

@@ -58,10 +58,6 @@ export function isExternalStorageEnabled(): boolean {
   return loadTimeData.getBoolean('isExternalStorageEnabled');
 }
 
-export function isInputDeviceSettingsSplitEnabled(): boolean {
-  return loadTimeData.getBoolean('enableInputDeviceSettingsSplit');
-}
-
 export function isDisplayBrightnessControlInSettingsEnabled(): boolean {
   return loadTimeData.getBoolean('enableDisplayBrightnessControlInSettings');
 }
@@ -80,6 +76,11 @@ export function isAccountManagerEnabled(): boolean {
   return loadTimeData.getBoolean('isAccountManagerEnabled');
 }
 
+// Lockscreen page
+export function isManagedLocalPinAndPasswordEnabled(): boolean {
+  return loadTimeData.getBoolean('managedLocalPinAndPasswordEnabled');
+}
+
 // Reset page
 export function isPowerwashAllowed(): boolean {
   return loadTimeData.getBoolean('allowPowerwash');
@@ -91,10 +92,6 @@ export function isSanitizeAllowed(): boolean {
 }
 
 // Search page
-export function isAssistantAllowed(): boolean {
-  return loadTimeData.getBoolean('isAssistantAllowed');
-}
-
 export function isQuickAnswersSupported(): boolean {
   return loadTimeData.getBoolean('isQuickAnswersSupported');
 }
@@ -109,10 +106,6 @@ export function isMagicBoostNoticeBannerVisible(): boolean {
 
 export function isLobsterSettingsToggleVisible(): boolean {
   return loadTimeData.getBoolean('isLobsterSettingsToggleVisible');
-}
-
-export function isSunfishSettingsToggleVisible(): boolean {
-  return loadTimeData.getBoolean('isSunfishSettingsToggleVisible');
 }
 
 export function isScannerSettingsToggleVisible(): boolean {

@@ -11,6 +11,7 @@ import android.os.ParcelUuid;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ContextUtils;
@@ -23,15 +24,17 @@ import org.chromium.device.bluetooth.wrapper.BluetoothGattCharacteristicWrapper;
 import org.chromium.device.bluetooth.wrapper.BluetoothGattDescriptorWrapper;
 import org.chromium.device.bluetooth.wrapper.BluetoothGattServiceWrapper;
 import org.chromium.device.bluetooth.wrapper.BluetoothGattWrapper;
+import org.chromium.device.bluetooth.wrapper.BluetoothSocketWrapper;
 import org.chromium.device.bluetooth.wrapper.ThreadUtilsWrapper;
 
+import java.io.IOException;
 import java.util.HashMap;
+import java.util.UUID;
 
 /**
- * Exposes android.bluetooth.BluetoothDevice as necessary for C++
- * device::BluetoothDeviceAndroid.
+ * Exposes android.bluetooth.BluetoothDevice as necessary for C++ device::BluetoothDeviceAndroid.
  *
- * Lifetime is controlled by device::BluetoothDeviceAndroid.
+ * <p>Lifetime is controlled by device::BluetoothDeviceAndroid.
  */
 @JNINamespace("device")
 @NullMarked
@@ -121,6 +124,32 @@ final class ChromeBluetoothDevice {
         return uuidStrings;
     }
 
+    // Implements BluetoothDeviceAndroid::ConnectToService.
+    @CalledByNative
+    @Nullable
+    private Outcome<BluetoothSocketWrapper> connectToService(
+            @JniType("std::string") String uuidString) {
+        try {
+            return new Outcome(
+                    mDevice.createRfcommSocketToServiceRecord(UUID.fromString(uuidString)));
+        } catch (IOException e) {
+            return new Outcome(e);
+        }
+    }
+
+    // Implements BluetoothDeviceAndroid::ConnectToServiceInsecurely.
+    @CalledByNative
+    @Nullable
+    private Outcome<BluetoothSocketWrapper> connectToServiceInsecurely(
+            @JniType("std::string") String uuidString) {
+        try {
+            return new Outcome(
+                    mDevice.createInsecureRfcommSocketToServiceRecord(UUID.fromString(uuidString)));
+        } catch (IOException e) {
+            return new Outcome(e);
+        }
+    }
+
     // Implements BluetoothDeviceAndroid::CreateGattConnectionImpl.
     @CalledByNative
     private void createGattConnectionImpl() {
@@ -180,7 +209,6 @@ final class ChromeBluetoothDevice {
                 ChromeBluetoothDeviceJni.get()
                         .onConnectionStateChange(
                                 mNativeBluetoothDeviceAndroid,
-                                ChromeBluetoothDevice.this,
                                 status,
                                 newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED);
             }
@@ -236,14 +264,10 @@ final class ChromeBluetoothDevice {
                                     + service.getInstanceId();
                     ChromeBluetoothDeviceJni.get()
                             .createGattRemoteService(
-                                    mNativeBluetoothDeviceAndroid,
-                                    ChromeBluetoothDevice.this,
-                                    serviceInstanceId,
-                                    service);
+                                    mNativeBluetoothDeviceAndroid, serviceInstanceId, service);
                 }
                 ChromeBluetoothDeviceJni.get()
-                        .onGattServicesDiscovered(
-                                mNativeBluetoothDeviceAndroid, ChromeBluetoothDevice.this);
+                        .onGattServicesDiscovered(mNativeBluetoothDeviceAndroid);
             }
         }
 
@@ -357,20 +381,15 @@ final class ChromeBluetoothDevice {
     interface Natives {
         // Binds to BluetoothDeviceAndroid::OnConnectionStateChange.
         void onConnectionStateChange(
-                long nativeBluetoothDeviceAndroid,
-                ChromeBluetoothDevice caller,
-                int status,
-                boolean connected);
+                long nativeBluetoothDeviceAndroid, int status, boolean connected);
 
         // Binds to BluetoothDeviceAndroid::CreateGattRemoteService.
         void createGattRemoteService(
                 long nativeBluetoothDeviceAndroid,
-                ChromeBluetoothDevice caller,
                 String instanceId,
                 BluetoothGattServiceWrapper serviceWrapper);
 
         // Binds to BluetoothDeviceAndroid::GattServicesDiscovered.
-        void onGattServicesDiscovered(
-                long nativeBluetoothDeviceAndroid, ChromeBluetoothDevice caller);
+        void onGattServicesDiscovered(long nativeBluetoothDeviceAndroid);
     }
 }

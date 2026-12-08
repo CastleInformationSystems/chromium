@@ -4,32 +4,25 @@
 
 #include "chrome/browser/password_manager/android/password_store_android_local_backend.h"
 
-#include "base/android/build_info.h"
 #include "base/metrics/histogram_functions.h"
-#include "chrome/browser/password_manager/android/password_manager_eviction_util.h"
 #include "chrome/browser/password_manager/android/password_manager_lifecycle_helper_impl.h"
 #include "components/password_manager/core/browser/features/password_features.h"
-#include "components/password_manager/core/common/password_manager_pref_names.h"
 
 namespace password_manager {
 
-PasswordStoreAndroidLocalBackend::PasswordStoreAndroidLocalBackend(
-    PrefService* prefs)
+PasswordStoreAndroidLocalBackend::PasswordStoreAndroidLocalBackend()
     : PasswordStoreAndroidLocalBackend(
           // The local android backend can only be created for the profile
           // store.
           PasswordStoreAndroidBackendBridgeHelper::Create(
               password_manager::kProfileStore),
-          std::make_unique<PasswordManagerLifecycleHelperImpl>(),
-          prefs) {}
+          std::make_unique<PasswordManagerLifecycleHelperImpl>()) {}
 
 PasswordStoreAndroidLocalBackend::PasswordStoreAndroidLocalBackend(
     std::unique_ptr<PasswordStoreAndroidBackendBridgeHelper> bridge_helper,
-    std::unique_ptr<PasswordManagerLifecycleHelper> lifecycle_helper,
-    PrefService* prefs)
+    std::unique_ptr<PasswordManagerLifecycleHelper> lifecycle_helper)
     : PasswordStoreAndroidBackend(std::move(bridge_helper),
-                                  std::move(lifecycle_helper),
-                                  prefs) {}
+                                  std::move(lifecycle_helper)) {}
 
 PasswordStoreAndroidLocalBackend::~PasswordStoreAndroidLocalBackend() = default;
 
@@ -49,8 +42,8 @@ void PasswordStoreAndroidLocalBackend::Shutdown(
   PasswordStoreAndroidBackend::Shutdown(std::move(shutdown_completed));
 }
 
-bool PasswordStoreAndroidLocalBackend::IsAbleToSavePasswords() {
-  return !should_disable_saving_due_to_error_;
+ActionableError PasswordStoreAndroidLocalBackend::GetError() {
+  return last_error();
 }
 
 void PasswordStoreAndroidLocalBackend::GetAllLoginsAsync(
@@ -129,18 +122,6 @@ PasswordStoreAndroidLocalBackend::CreateSyncControllerDelegate() {
 void PasswordStoreAndroidLocalBackend::OnSyncServiceInitialized(
     syncer::SyncService* sync_service) {}
 
-void PasswordStoreAndroidLocalBackend::RecordAddLoginAsyncCalledFromTheStore() {
-  base::UmaHistogramBoolean(
-      "PasswordManager.PasswordStore.LocalBackend.AddLoginCalledOnStore", true);
-}
-
-void PasswordStoreAndroidLocalBackend::
-    RecordUpdateLoginAsyncCalledFromTheStore() {
-  base::UmaHistogramBoolean(
-      "PasswordManager.PasswordStore.LocalBackend.UpdateLoginCalledOnStore",
-      true);
-}
-
 SmartBubbleStatsStore*
 PasswordStoreAndroidLocalBackend::GetSmartBubbleStatsStore() {
   return nullptr;
@@ -152,14 +133,7 @@ PasswordStoreAndroidLocalBackend::AsWeakPtr() {
 }
 
 void PasswordStoreAndroidLocalBackend::RecoverOnError(
-    AndroidBackendAPIErrorCode error) {
-  should_disable_saving_due_to_error_ = true;
-}
-
-void PasswordStoreAndroidLocalBackend::OnCallToGMSCoreSucceeded() {
-  // Since the API call has succeeded, it's safe to reenable saving.
-  should_disable_saving_due_to_error_ = false;
-}
+    AndroidBackendAPIErrorCode error) {}
 
 std::string PasswordStoreAndroidLocalBackend::GetAccountToRetryOperation() {
   return std::string();

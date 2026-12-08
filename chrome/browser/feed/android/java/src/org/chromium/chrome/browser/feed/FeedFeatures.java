@@ -4,11 +4,14 @@
 
 package org.chromium.chrome.browser.feed;
 
-import androidx.annotation.NonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
 
 import org.chromium.base.CommandLine;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.LocaleUtils;
 import org.chromium.base.ResettersForTesting;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.feed.componentinterfaces.SurfaceCoordinator.StreamTabId;
 import org.chromium.chrome.browser.feed.webfeed.WebFeedBridge;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
@@ -22,10 +25,11 @@ import org.chromium.components.user_prefs.UserPrefs;
 import java.util.concurrent.TimeUnit;
 
 /** Helper methods covering more complex Feed related feature checks and states. */
+@NullMarked
 public final class FeedFeatures {
     private static final long ONE_DAY_DELTA_MILLIS = TimeUnit.DAYS.toMillis(1L);
 
-    private static PrefService sFakePrefServiceForTest;
+    private static @Nullable PrefService sFakePrefServiceForTest;
 
     /**
      * @param profile the profile of the current user.
@@ -33,7 +37,9 @@ public final class FeedFeatures {
      *     enterprise policy, or by flag. The value returned should not be cached as it may change.
      */
     public static boolean isFeedEnabled(Profile profile) {
-        return FeedServiceBridge.isEnabled() && isFeedEnabledByDSE(profile);
+        return (!ChromeFeatureList.sNtpSimplification.isEnabled() || !DeviceInfo.isDesktop())
+                && FeedServiceBridge.isEnabled()
+                && isFeedEnabledByDSE(profile);
     }
 
     /**
@@ -41,13 +47,11 @@ public final class FeedFeatures {
      * @return Whether the WebFeed UI should be enabled. Checks for the WEB_FEED flag, if the user
      *     is signed in and confirms it's not a child profile.
      */
-    public static boolean isWebFeedUIEnabled(@NonNull Profile profile) {
-        // TODO(b/197354832, b/188188861): change consent check to SIGNIN.
+    public static boolean isWebFeedUIEnabled(Profile profile) {
         boolean isPrimaryAccountSignedIn = false;
         if (IdentityServicesProvider.get().getSigninManager(profile) != null) {
             isPrimaryAccountSignedIn =
-                    IdentityServicesProvider.get()
-                            .getSigninManager(profile)
+                    assumeNonNull(IdentityServicesProvider.get().getSigninManager(profile))
                             .getIdentityManager()
                             .hasPrimaryAccount(ConsentLevel.SIGNIN);
         }

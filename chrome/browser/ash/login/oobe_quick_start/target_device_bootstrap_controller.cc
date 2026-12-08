@@ -4,16 +4,17 @@
 
 #include "chrome/browser/ash/login/oobe_quick_start/target_device_bootstrap_controller.h"
 
+#include <algorithm>
 #include <optional>
+#include <variant>
 
+#include "base/check_deref.h"
 #include "base/check_is_test.h"
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/functional/overloaded.h"
 #include "base/no_destructor.h"
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/values.h"
 #include "chrome/browser/ash/login/oobe_quick_start/connectivity/account_transfer_client_data.h"
 #include "chrome/browser/ash/login/oobe_quick_start/connectivity/fido_assertion_info.h"
@@ -24,13 +25,12 @@
 #include "chrome/browser/ash/login/oobe_quick_start/oobe_quick_start_pref_names.h"
 #include "chrome/browser/ash/login/oobe_quick_start/second_device_auth_broker.h"
 #include "chrome/browser/ash/nearby/quick_start_connectivity_service.h"
-#include "chrome/browser/browser_process.h"
 #include "chromeos/ash/components/quick_start/logging.h"
 #include "chromeos/ash/components/quick_start/quick_start_metrics.h"
 #include "chromeos/ash/components/quick_start/types.h"
 #include "chromeos/ash/services/nearby/public/mojom/quick_start_decoder_types.mojom.h"
 #include "components/prefs/pref_service.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/chromeos/devicetype_utils.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -53,12 +53,14 @@ TargetDeviceBootstrapController::GaiaCredentials::GaiaCredentials(
 TargetDeviceBootstrapController::GaiaCredentials::~GaiaCredentials() = default;
 
 TargetDeviceBootstrapController::TargetDeviceBootstrapController(
+    PrefService* local_state,
     std::unique_ptr<SecondDeviceAuthBroker> auth_broker,
     std::unique_ptr<
         TargetDeviceBootstrapController::AccessibilityManagerWrapper>
         accessibility_manager_wrapper,
     QuickStartConnectivityService* quick_start_connectivity_service)
-    : auth_broker_(std::move(auth_broker)),
+    : local_state_(CHECK_DEREF(local_state)),
+      auth_broker_(std::move(auth_broker)),
       accessibility_manager_wrapper_(std::move(accessibility_manager_wrapper)),
       quick_start_connectivity_service_(quick_start_connectivity_service) {
   connection_broker_ = TargetDeviceConnectionBrokerFactory::Create(
@@ -109,7 +111,7 @@ void TargetDeviceBootstrapController::StartAdvertisingAndMaybeGetQRCode() {
   // selecting an unsupported account type (edu, enterprise, or unicorn), but
   // then goes back and attempts to setup with Quick Start again.
   constexpr Step kPossibleSteps[] = {Step::NONE, Step::SETUP_COMPLETE};
-  CHECK(base::Contains(kPossibleSteps, status_.step))
+  CHECK(std::ranges::contains(kPossibleSteps, status_.step))
       << "Unexpected status step: " << status_.step;
   session_context_.FillOrResetSession();
 
@@ -153,7 +155,7 @@ void TargetDeviceBootstrapController::CloseOpenConnections(
 void TargetDeviceBootstrapController::PrepareForUpdate() {
   constexpr Step kPossibleSteps[] = {Step::EMPTY_WIFI_CREDENTIALS_RECEIVED,
                                      Step::WIFI_CREDENTIALS_RECEIVED};
-  if (!base::Contains(kPossibleSteps, status_.step) ||
+  if (!std::ranges::contains(kPossibleSteps, status_.step) ||
       !authenticated_connection_) {
     return;
   }
@@ -167,7 +169,7 @@ void TargetDeviceBootstrapController::OnPinVerificationRequested(
     const std::string& pin) {
   constexpr Step kPossibleSteps[] = {Step::ADVERTISING_WITHOUT_QR_CODE,
                                      Step::ADVERTISING_WITH_QR_CODE};
-  CHECK(base::Contains(kPossibleSteps, status_.step))
+  CHECK(std::ranges::contains(kPossibleSteps, status_.step))
       << "Unexpected status step: " << status_.step;
 
   UpdateStatus(/*step=*/Step::PIN_VERIFICATION, /*payload=*/PinString(pin));
@@ -179,12 +181,12 @@ void TargetDeviceBootstrapController::OnConnectionAuthenticated(
   constexpr Step kPossibleSteps[] = {Step::ADVERTISING_WITH_QR_CODE,
                                      Step::ADVERTISING_WITHOUT_QR_CODE,
                                      Step::PIN_VERIFICATION};
-  CHECK(base::Contains(kPossibleSteps, status_.step))
+  CHECK(std::ranges::contains(kPossibleSteps, status_.step))
       << "Unexpected status step: " << status_.step;
   authenticated_connection_ = authenticated_connection;
 
   if (session_context_.is_resume_after_update()) {
-    UpdateStatus(/*step=*/Step::CONNECTED, /*payload=*/absl::monostate());
+    UpdateStatus(/*step=*/Step::CONNECTED, /*payload=*/std::monostate());
     return;
   }
 
@@ -207,7 +209,7 @@ void TargetDeviceBootstrapController::OnConnectionClosed(
 
   if (reason == ConnectionClosedReason::kUserAborted) {
     UpdateStatus(/*step=*/Step::FLOW_ABORTED,
-                 /*payload=*/absl::monostate());
+                 /*payload=*/std::monostate());
   } else if (status_.step != Step::SETUP_COMPLETE) {
     // UI observer will automatically exit the QuickStartScreen if there's an
     // error. We want the user to manually exit the Quick Start screen when the
@@ -235,8 +237,8 @@ void TargetDeviceBootstrapController::UpdateStatus(Step step, Payload payload) {
         /*success=*/true,
         /*is_automatic_resume=*/session_context_.is_resume_after_update());
   } else if (step == Step::ERROR &&
-             base::Contains(kPossibleBootstrappingConnectionSteps,
-                            status_.step)) {
+             std::ranges::contains(kPossibleBootstrappingConnectionSteps,
+                                   status_.step)) {
     QuickStartMetrics::RecordEstablishConnection(
         /*success=*/false,
         /*is_automatic_resume=*/session_context_.is_resume_after_update());
@@ -259,7 +261,7 @@ void TargetDeviceBootstrapController::NotifyObservers() {
 void TargetDeviceBootstrapController::OnStartAdvertisingResult(bool success) {
   constexpr Step kPossibleSteps[] = {Step::ADVERTISING_WITH_QR_CODE,
                                      Step::ADVERTISING_WITHOUT_QR_CODE};
-  CHECK(base::Contains(kPossibleSteps, status_.step))
+  CHECK(std::ranges::contains(kPossibleSteps, status_.step))
       << "Unexpected status step: " << status_.step;
   if (success) {
     return;
@@ -276,7 +278,7 @@ void TargetDeviceBootstrapController::OnStopAdvertising() {
   // status.
   if (status_.step == Step::ADVERTISING_WITH_QR_CODE ||
       status_.step == Step::ADVERTISING_WITHOUT_QR_CODE) {
-    UpdateStatus(/*step=*/Step::NONE, /*payload=*/absl::monostate());
+    UpdateStatus(/*step=*/Step::NONE, /*payload=*/std::monostate());
   }
 
   CleanupIfNeeded();
@@ -289,12 +291,11 @@ void TargetDeviceBootstrapController::OnNotifySourceOfUpdateResponse(
   if (ack_successful) {
     QS_LOG(INFO) << "Update ack sucessfully received. Preparing to resume "
                     "Quick Start after the update.";
-    PrefService* prefs = g_browser_process->local_state();
-    prefs->SetBoolean(prefs::kShouldResumeQuickStartAfterReboot, true);
-    base::Value::Dict info =
-        authenticated_connection_->GetPrepareForUpdateInfo();
-    prefs->SetDict(prefs::kResumeQuickStartAfterRebootInfo, std::move(info));
-    prefs->CommitPendingWrite();
+    local_state_->SetBoolean(prefs::kShouldResumeQuickStartAfterReboot, true);
+    base::DictValue info = authenticated_connection_->GetPrepareForUpdateInfo();
+    local_state_->SetDict(prefs::kResumeQuickStartAfterRebootInfo,
+                          std::move(info));
+    local_state_->CommitPendingWrite();
   }
 
   authenticated_connection_->Close(ConnectionClosedReason::kTargetDeviceUpdate);
@@ -316,12 +317,12 @@ void TargetDeviceBootstrapController::OnUserVerificationResult(
     return;
   }
 
-  UpdateStatus(/*step=*/Step::CONNECTED, /*payload=*/absl::monostate());
+  UpdateStatus(/*step=*/Step::CONNECTED, /*payload=*/std::monostate());
 }
 
 void TargetDeviceBootstrapController::AttemptWifiCredentialTransfer() {
   UpdateStatus(/*step=*/Step::REQUESTING_WIFI_CREDENTIALS,
-               /*payload=*/absl::monostate());
+               /*payload=*/std::monostate());
 
   authenticated_connection_->RequestWifiCredentials(base::BindOnce(
       &TargetDeviceBootstrapController::OnWifiCredentialsReceived,
@@ -337,7 +338,7 @@ void TargetDeviceBootstrapController::OnWifiCredentialsReceived(
                  /*payload=*/credentials.value());
   } else {
     UpdateStatus(/*step=*/Step::EMPTY_WIFI_CREDENTIALS_RECEIVED,
-                 /*payload=*/absl::monostate());
+                 /*payload=*/std::monostate());
   }
 
   // Record successful wifi credentials transfer. Failures will be
@@ -350,7 +351,7 @@ void TargetDeviceBootstrapController::RequestGoogleAccountInfo() {
   CHECK(authenticated_connection_) << "Missing authenticated_connection_";
 
   UpdateStatus(/*step=*/Step::REQUESTING_GOOGLE_ACCOUNT_INFO,
-               /*payload=*/absl::monostate());
+               /*payload=*/std::monostate());
 
   authenticated_connection_->RequestAccountInfo(base::BindOnce(
       &TargetDeviceBootstrapController::OnGoogleAccountInfoReceived,
@@ -367,7 +368,7 @@ void TargetDeviceBootstrapController::AttemptGoogleAccountTransfer() {
   CHECK(authenticated_connection_) << "Missing authenticated_connection_";
 
   UpdateStatus(/*step=*/Step::TRANSFERRING_GOOGLE_ACCOUNT_DETAILS,
-               /*payload=*/absl::monostate());
+               /*payload=*/std::monostate());
 
   // In tests we skip contacting Gaia and return test credentials instead.
   if (GetTestCredentials().has_value()) {
@@ -394,7 +395,7 @@ void TargetDeviceBootstrapController::Cleanup() {
 
 void TargetDeviceBootstrapController::OnSetupComplete() {
   CHECK(authenticated_connection_) << "Missing authenticated_connection_";
-  UpdateStatus(/*step=*/Step::SETUP_COMPLETE, /*payload=*/absl::monostate());
+  UpdateStatus(/*step=*/Step::SETUP_COMPLETE, /*payload=*/std::monostate());
   authenticated_connection_->NotifyPhoneSetupComplete();
 }
 
@@ -455,7 +456,7 @@ void TargetDeviceBootstrapController::OnFidoAssertionReceived(
 
 void TargetDeviceBootstrapController::CleanupIfNeeded() {
   constexpr Step kPossibleSteps[] = {Step::NONE, Step::ERROR};
-  if (base::Contains(kPossibleSteps, status_.step)) {
+  if (std::ranges::contains(kPossibleSteps, status_.step)) {
     quick_start_connectivity_service_->Cleanup();
   }
 }
@@ -488,8 +489,8 @@ void TargetDeviceBootstrapController::OnAuthCodeReceived(
     const quick_start::SecondDeviceAuthBroker::AuthCodeResponse& response) {
   bool is_error = true;
 
-  absl::visit(
-      base::Overloaded{
+  std::visit(
+      absl::Overload{
           [&](SecondDeviceAuthBroker::AuthCodeSuccessResponse res) {
             GaiaCredentials gaia_creds;
             gaia_creds.auth_code = res.auth_code;

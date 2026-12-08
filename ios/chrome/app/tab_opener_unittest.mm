@@ -10,7 +10,6 @@
 #import "ios/chrome/app/application_delegate/url_opener_params.h"
 #import "ios/chrome/app/profile/profile_init_stage.h"
 #import "ios/chrome/app/profile/profile_state.h"
-#import "ios/chrome/browser/main/ui_bundled/browser_view_wrangler.h"
 #import "ios/chrome/browser/main/ui_bundled/wrangled_browser.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_controller.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_controller_testing.h"
@@ -41,10 +40,10 @@ using HandleLaunchOptions = void (^)(id,
 class TabOpenerTest : public PlatformTest {
  protected:
   void TearDown() override {
-    if (scene_controller_) {
-      [scene_controller_ teardownUI];
-      scene_controller_ = nil;
-    }
+    [scene_controller_ teardownUI];
+    scene_controller_ = nil;
+    [scene_state_ shutdown];
+    scene_state_ = nil;
     PlatformTest::TearDown();
   }
 
@@ -106,7 +105,7 @@ class TabOpenerTest : public PlatformTest {
   web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
   ProfileState* profile_state_;
-  SceneState* scene_state_;
+  FakeSceneState* scene_state_;
   SceneController* scene_controller_;
 
   BOOL swizzle_block_executed_;

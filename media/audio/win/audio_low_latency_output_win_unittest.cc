@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/audio/win/audio_low_latency_output_win.h"
 
 #include <windows.h>
@@ -17,6 +12,7 @@
 
 #include <memory>
 
+#include "base/compiler_specific.h"
 #include "base/environment.h"
 #include "base/files/file_util.h"
 #include "base/logging.h"
@@ -39,6 +35,8 @@
 #include "media/audio/mock_audio_source_callback.h"
 #include "media/audio/test_audio_thread.h"
 #include "media/audio/win/core_audio_util_win.h"
+#include "media/base/audio_bus.h"
+#include "media/base/audio_sample_types.h"
 #include "media/base/decoder_buffer.h"
 #include "media/base/seekable_buffer.h"
 #include "media/base/test_data_util.h"
@@ -70,16 +68,15 @@ class ReadFromFileAudioSource : public AudioOutputStream::AudioSourceCallback {
   explicit ReadFromFileAudioSource(const std::string& name)
       : pos_(0),
         previous_call_time_(base::TimeTicks::Now()),
-        text_file_(nullptr),
-        elements_to_write_(0) {
+        text_file_(nullptr) {
     // Reads a test file from media/test/data directory.
     file_ = ReadTestDataFile(name);
 
-    // Creates an array that will store delta times between callbacks.
-    // The content of this array will be written to a text file at
+    // Creates a vector that will store delta times between callbacks.
+    // The content of this vector will be written to a text file at
     // destruction and can then be used for off-line analysis of the exact
     // timing of callbacks. The text file will be stored in media/test/data.
-    delta_times_.reset(new int[kMaxDeltaSamples]);
+    delta_times_.reserve(kMaxDeltaSamples);
   }
 
   ~ReadFromFileAudioSource() override {
@@ -93,13 +90,9 @@ class ReadFromFileAudioSource : public AudioOutputStream::AudioSourceCallback {
     text_file_ = base::OpenFile(file_name, "wt");
     DLOG_IF(ERROR, !text_file_) << "Failed to open log file.";
 
-    // Write the array which contains delta times to a text file.
-    size_t elements_written = 0;
-    while (elements_written < elements_to_write_) {
-      fprintf(text_file_.get(), "%d\n", delta_times_[elements_written]);
-      ++elements_written;
+    for (auto delta : delta_times_) {
+      fprintf(text_file_.get(), "%d\n", delta);
     }
-
     base::CloseFile(text_file_);
   }
 
@@ -113,12 +106,11 @@ class ReadFromFileAudioSource : public AudioOutputStream::AudioSourceCallback {
     const base::TimeTicks now_time = base::TimeTicks::Now();
     const int diff = (now_time - previous_call_time_).InMilliseconds();
     previous_call_time_ = now_time;
-    if (elements_to_write_ < kMaxDeltaSamples) {
-      delta_times_[elements_to_write_] = diff;
-      ++elements_to_write_;
+    if (delta_times_.size() < kMaxDeltaSamples) {
+      delta_times_.push_back(diff);
     }
 
-    int max_size = dest->frames() * dest->channels() * kBitsPerSample / 8;
+    size_t max_size = dest->frames() * dest->channels() * kBitsPerSample / 8;
 
     // Use samples read from a data file and fill up the audio buffer
     // provided to us in the callback.
@@ -128,7 +120,9 @@ class ReadFromFileAudioSource : public AudioOutputStream::AudioSourceCallback {
     if (max_size) {
       static_assert(kBitsPerSample == 16, "FromInterleaved expects 2 bytes.");
       dest->FromInterleaved<SignedInt16SampleTypeTraits>(
-          reinterpret_cast<const int16_t*>(file_->data() + pos_), frames);
+          reinterpret_cast<const int16_t*>(
+              base::span(*file_).subspan(pos_).data()),
+          frames);
       pos_ += max_size;
     }
     return frames;
@@ -136,15 +130,14 @@ class ReadFromFileAudioSource : public AudioOutputStream::AudioSourceCallback {
 
   void OnError(ErrorType type) override {}
 
-  int file_size() { return base::checked_cast<int>(file_->size()); }
+  size_t file_size() { return base::checked_cast<int>(file_->size()); }
 
  private:
   scoped_refptr<DecoderBuffer> file_;
-  std::unique_ptr<int[]> delta_times_;
-  int pos_;
+  std::vector<int> delta_times_;
+  size_t pos_;
   base::TimeTicks previous_call_time_;
   raw_ptr<FILE> text_file_;
-  size_t elements_to_write_;
 };
 
 static bool ExclusiveModeIsEnabled() {

@@ -22,7 +22,9 @@ namespace gfx {
 class ImageSkia;
 }
 
-class SkBitmap;
+namespace ui {
+class ImageModel;
+}
 
 namespace payments {
 
@@ -35,18 +37,6 @@ inline constexpr int kHeaderIconTopPadding = 16;
 
 // Line height of the title text.
 inline constexpr int kTitleLineHeight = 24;
-
-// Spacing between the icons in the inline title row.
-inline constexpr int kInlineTitleRowHorizontalSpacing = 5;
-
-// Required height of the icons in the inline title row.
-inline constexpr int kInlineTitleIconHeight = 24;
-
-// Max width of the icons in the inline title row.
-inline constexpr int kInlineTitleMaxIconWidth = 40;
-
-// Height of the separator between the icons in the inline title row.
-inline constexpr int kInlineTitleIconSeparatorHeight = 20;
 
 // Line height of the description text.
 inline constexpr int kDescriptionLineHeight = 20;
@@ -66,29 +56,17 @@ std::unique_ptr<views::View> CreateSecurePaymentConfirmationHeaderIcon(
     int header_icon_id,
     bool use_cart_image = false);
 
-// Creates the 'inline' title view, where the network and issuer icons are
-// placed beside the title text. Either or both of the network and issuer icons
-// may be empty (i.e., drawsNothing returns true) in which case they are
-// omitted from the output view.
-//
-// +------------------------------------------+
-// | Title                        icon | icon |
-// +------------------------------------------+
-std::unique_ptr<views::View>
-CreateSecurePaymentConfirmationInlineImageTitleView(
-    std::unique_ptr<views::Label> title_text,
-    const SkBitmap& network_icon,
-    int network_icon_id,
-    const SkBitmap& issuer_icon,
-    int issuer_icon_id);
-
 // Creates the label view for the SPC title text.
 std::unique_ptr<views::Label> CreateSecurePaymentConfirmationTitleLabel(
     const std::u16string& title);
 
 /// Creates an image view for an icon in the SPC transactions details table.
 std::unique_ptr<views::ImageView> CreateSecurePaymentConfirmationIconView(
-    const gfx::ImageSkia& bitmap);
+    const gfx::ImageSkia& image);
+
+/// Creates an image view for an icon in the SPC dialog using an ImageModel.
+std::unique_ptr<views::ImageView> CreateSecurePaymentConfirmationIconView(
+    const ui::ImageModel& image);
 
 // Formats the merchant label by combining the name and origin for display.
 std::u16string FormatMerchantLabel(

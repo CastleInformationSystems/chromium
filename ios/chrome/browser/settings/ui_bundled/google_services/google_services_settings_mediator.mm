@@ -15,17 +15,12 @@
 #import "components/signin/public/base/signin_pref_names.h"
 #import "components/signin/public/identity_manager/tribool.h"
 #import "components/supervised_user/core/browser/family_link_user_capabilities.h"
-#import "components/supervised_user/core/browser/supervised_user_preferences.h"
-#import "components/supervised_user/core/common/features.h"
 #import "components/sync/service/sync_service.h"
 #import "components/unified_consent/pref_names.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_account_item.h"
-#import "ios/chrome/browser/parcel_tracking/features.h"
-#import "ios/chrome/browser/parcel_tracking/parcel_tracking_opt_in_status.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/settings/model/sync/utils/sync_util.h"
-#import "ios/chrome/browser/settings/ui_bundled/cells/account_sign_in_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/settings_image_detail_text_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/sync_switch_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/google_services_settings_command_handler.h"
@@ -36,7 +31,6 @@
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/utils/observable_boolean.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
-#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_detail_icon_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_info_button_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_switch_item.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
@@ -64,7 +58,6 @@ NSString* const kTrackPricesOnTabsItemAccessibilityID =
 // List of sections.
 typedef NS_ENUM(NSInteger, SectionIdentifier) {
   NonPersonalizedSectionIdentifier = kSectionIdentifierEnumZero,
-  ParcelTrackingSectionIdentifier
 };
 
 // List of items. For implementation details in
@@ -81,7 +74,6 @@ typedef NS_ENUM(NSInteger, ItemType) {
   ImproveSearchSuggestionsItemType,
   ImproveSearchSuggestionsManagedItemType,
   TrackPricesOnTabsItemType,
-  ParcelTrackingItemType,
 };
 
 // TODO(crbug.com/40788009): Use the Authentication Service sign-in status API
@@ -120,17 +112,10 @@ bool GetStatusForSigninPolicy() {
 
 @interface GoogleServicesSettingsMediator () <BooleanObserver>
 
-// Returns YES if the user is authenticated.
-@property(nonatomic, assign, readonly) BOOL hasPrimaryIdentity;
 // ** Non personalized section.
 // Preference value for the "Allow Chrome Sign-in" feature.
 @property(nonatomic, strong, readonly)
     PrefBackedBoolean* allowChromeSigninPreference;
-// Preference value for the "Help improve Chromium's features" for Wifi-Only.
-// TODO(crbug.com/40588486): Needs to create the UI to change from Wifi-Only to
-// always
-@property(nonatomic, strong, readonly)
-    PrefBackedBoolean* sendDataUsageWifiOnlyPreference;
 // Preference value for the "Make searches and browsing better" feature.
 @property(nonatomic, strong, readonly)
     PrefBackedBoolean* anonymizedDataCollectionPreference;
@@ -200,6 +185,19 @@ bool GetStatusForSigninPolicy() {
   return self;
 }
 
+- (void)disconnect {
+  [_allowChromeSigninPreference stop];
+  _allowChromeSigninPreference = nil;
+  [_anonymizedDataCollectionPreference stop];
+  _anonymizedDataCollectionPreference = nil;
+  [_improveSearchSuggestionsPreference stop];
+  _improveSearchSuggestionsPreference = nil;
+  [_sendDataUsagePreference stop];
+  _sendDataUsagePreference = nil;
+  [_trackPricesOnTabsPreference stop];
+  _trackPricesOnTabsPreference = nil;
+}
+
 - (TableViewItem*)allowChromeSigninItem {
   // Supervised users cannot manually enable/disable sign-in.
   if (![self isSubjectToParentalControls] &&
@@ -242,15 +240,15 @@ bool GetStatusForSigninPolicy() {
     ItemType type = static_cast<ItemType>(item.type);
     switch (type) {
       case AllowChromeSigninItemType: {
-        SyncSwitchItem* signinDisabledItem =
+        SyncSwitchItem* switchItem =
             base::apple::ObjCCast<SyncSwitchItem>(item);
         // Supervised users cannot manually enable/disable sign-in.
         if (![self isSubjectToParentalControls] &&
             IsControllingSigninAllowedByPolicy()) {
-          signinDisabledItem.on = self.allowChromeSigninPreference.value;
+          switchItem.on = self.allowChromeSigninPreference.value;
         } else {
-          signinDisabledItem.on = NO;
-          signinDisabledItem.enabled = NO;
+          switchItem.on = NO;
+          switchItem.enabled = NO;
         }
         break;
       }
@@ -288,24 +286,14 @@ bool GetStatusForSigninPolicy() {
         base::apple::ObjCCast<SyncSwitchItem>(item).on =
             self.trackPricesOnTabsPreference.value;
         break;
-      case ParcelTrackingItemType:
-        break;
     }
   }
   if (notifyConsumer) {
-    TableViewModel* model = self.consumer.tableViewModel;
-    NSUInteger sectionIndex =
-        [model sectionForSectionIdentifier:NonPersonalizedSectionIdentifier];
-    NSIndexSet* indexSet = [NSIndexSet indexSetWithIndex:sectionIndex];
-    [self.consumer reloadSections:indexSet];
+    [self reloadUniqueSection];
   }
 }
 
 #pragma mark - Properties
-
-- (BOOL)hasPrimaryIdentity {
-  return self.authService->HasPrimaryIdentity(signin::ConsentLevel::kSignin);
-}
 
 - (ItemArray)nonPersonalizedItems {
   if (!_nonPersonalizedItems) {
@@ -314,54 +302,54 @@ bool GetStatusForSigninPolicy() {
     TableViewItem* allowSigninItem = [self allowChromeSigninItem];
     allowSigninItem.accessibilityIdentifier =
         kAllowSigninItemAccessibilityIdentifier;
-    [items addObject:allowSigninItem];
+    // [items addObject:allowSigninItem];
 
-    if (self.localPrefService->IsManagedPreference(
-            metrics::prefs::kMetricsReportingEnabled) &&
-        !self.localPrefService->GetBoolean(
-            metrics::prefs::kMetricsReportingEnabled)) {
-      TableViewInfoButtonItem* improveChromeItem = [self
-          tableViewInfoButtonItemType:ImproveChromeManagedItemType
-                         textStringID:
-                             IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_CHROME_TEXT
-                       detailStringID:
-                           IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_CHROME_DETAIL
-                               status:self.sendDataUsagePreference];
-      [items addObject:improveChromeItem];
-    } else {
-      SyncSwitchItem* improveChromeItem = [self
-          switchItemWithItemType:ImproveChromeItemType
-                    textStringID:
-                        IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_CHROME_TEXT
-                  detailStringID:
-                      IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_CHROME_DETAIL];
-      improveChromeItem.accessibilityIdentifier =
-          kImproveChromeItemAccessibilityIdentifier;
-      [items addObject:improveChromeItem];
-    }
-    if (self.userPrefService->IsManagedPreference(
-            unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled)) {
-      TableViewInfoButtonItem* betterSearchAndBrowsingItem = [self
-          tableViewInfoButtonItemType:BetterSearchAndBrowsingManagedItemType
-                         textStringID:
-                             IDS_IOS_GOOGLE_SERVICES_SETTINGS_BETTER_SEARCH_AND_BROWSING_TEXT
-                       detailStringID:
-                           IDS_IOS_GOOGLE_SERVICES_SETTINGS_BETTER_SEARCH_AND_BROWSING_DETAIL
-                               status:self.anonymizedDataCollectionPreference];
-      betterSearchAndBrowsingItem.accessibilityIdentifier =
-          kBetterSearchAndBrowsingItemAccessibilityID;
-      [items addObject:betterSearchAndBrowsingItem];
-    } else {
-      SyncSwitchItem* betterSearchAndBrowsingItem = [self
-          switchItemWithItemType:BetterSearchAndBrowsingItemType
-                    textStringID:
-                        IDS_IOS_GOOGLE_SERVICES_SETTINGS_BETTER_SEARCH_AND_BROWSING_TEXT
-                  detailStringID:
-                      IDS_IOS_GOOGLE_SERVICES_SETTINGS_BETTER_SEARCH_AND_BROWSING_DETAIL];
-      betterSearchAndBrowsingItem.accessibilityIdentifier =
-          kBetterSearchAndBrowsingItemAccessibilityID;
-      [items addObject:betterSearchAndBrowsingItem];
-    }
+    // if (self.localPrefService->IsManagedPreference(
+    //         metrics::prefs::kMetricsReportingEnabled) &&
+    //     !self.localPrefService->GetBoolean(
+    //         metrics::prefs::kMetricsReportingEnabled)) {
+    //   TableViewInfoButtonItem* improveChromeItem = [self
+    //       tableViewInfoButtonItemType:ImproveChromeManagedItemType
+    //                      textStringID:
+    //                          IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_CHROME_TEXT
+    //                    detailStringID:
+    //                        IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_CHROME_DETAIL
+    //                            status:self.sendDataUsagePreference];
+    //   [items addObject:improveChromeItem];
+    // } else {
+    //   SyncSwitchItem* improveChromeItem = [self
+    //       switchItemWithItemType:ImproveChromeItemType
+    //                 textStringID:
+    //                     IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_CHROME_TEXT
+    //               detailStringID:
+    //                   IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_CHROME_DETAIL];
+    //   improveChromeItem.accessibilityIdentifier =
+    //       kImproveChromeItemAccessibilityIdentifier;
+    //   [items addObject:improveChromeItem];
+    // }
+    // if (self.userPrefService->IsManagedPreference(
+    //         unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled)) {
+    //   TableViewInfoButtonItem* betterSearchAndBrowsingItem = [self
+    //       tableViewInfoButtonItemType:BetterSearchAndBrowsingManagedItemType
+    //                      textStringID:
+    //                          IDS_IOS_GOOGLE_SERVICES_SETTINGS_BETTER_SEARCH_AND_BROWSING_TEXT
+    //                    detailStringID:
+    //                        IDS_IOS_GOOGLE_SERVICES_SETTINGS_BETTER_SEARCH_AND_BROWSING_DETAIL
+    //                            status:self.anonymizedDataCollectionPreference];
+    //   betterSearchAndBrowsingItem.accessibilityIdentifier =
+    //       kBetterSearchAndBrowsingItemAccessibilityID;
+    //   [items addObject:betterSearchAndBrowsingItem];
+    // } else {
+    //   SyncSwitchItem* betterSearchAndBrowsingItem = [self
+    //       switchItemWithItemType:BetterSearchAndBrowsingItemType
+    //                 textStringID:
+    //                     IDS_IOS_GOOGLE_SERVICES_SETTINGS_BETTER_SEARCH_AND_BROWSING_TEXT
+    //               detailStringID:
+    //                   IDS_IOS_GOOGLE_SERVICES_SETTINGS_BETTER_SEARCH_AND_BROWSING_DETAIL];
+    //   betterSearchAndBrowsingItem.accessibilityIdentifier =
+    //       kBetterSearchAndBrowsingItemAccessibilityID;
+    //   [items addObject:betterSearchAndBrowsingItem];
+    // }
     if (self.userPrefService->IsManagedPreference(
             prefs::kSearchSuggestEnabled)) {
       TableViewInfoButtonItem* improveSearchSuggestionsItem = [self
@@ -382,31 +370,35 @@ bool GetStatusForSigninPolicy() {
                       IDS_IOS_GOOGLE_SERVICES_SETTINGS_IMPROVE_SEARCH_SUGGESTIONS_DETAIL];
       [items addObject:improveSearchSuggestionsItem];
     }
-    if (self.userPrefService->IsManagedPreference(
-            prefs::kTrackPricesOnTabsEnabled)) {
-      TableViewInfoButtonItem* trackPricesOnTabsItem = [self
-          tableViewInfoButtonItemType:TrackPricesOnTabsItemType
-                         textStringID:IDS_IOS_TRACK_PRICES_ON_TABS
-                       detailStringID:IDS_IOS_TRACK_PRICES_ON_TABS_DESCRIPTION
-                               status:self.trackPricesOnTabsPreference];
-      trackPricesOnTabsItem.accessibilityIdentifier =
-          kTrackPricesOnTabsItemAccessibilityID;
-      [items addObject:trackPricesOnTabsItem];
-    } else {
-      SyncSwitchItem* trackPricesOnTabsItem = [self
-          switchItemWithItemType:TrackPricesOnTabsItemType
-                    textStringID:IDS_IOS_TRACK_PRICES_ON_TABS
-                  detailStringID:IDS_IOS_TRACK_PRICES_ON_TABS_DESCRIPTION];
-      trackPricesOnTabsItem.accessibilityIdentifier =
-          kTrackPricesOnTabsItemAccessibilityID;
-      [items addObject:trackPricesOnTabsItem];
-    }
+    // if (self.userPrefService->IsManagedPreference(
+    //         prefs::kTrackPricesOnTabsEnabled)) {
+    //   TableViewInfoButtonItem* trackPricesOnTabsItem = [self
+    //       tableViewInfoButtonItemType:TrackPricesOnTabsItemType
+    //                      textStringID:IDS_IOS_TRACK_PRICES_ON_TABS
+    //                    detailStringID:IDS_IOS_TRACK_PRICES_ON_TABS_DESCRIPTION
+    //                            status:self.trackPricesOnTabsPreference];
+    //   trackPricesOnTabsItem.accessibilityIdentifier =
+    //       kTrackPricesOnTabsItemAccessibilityID;
+    //   [items addObject:trackPricesOnTabsItem];
+    // } else {
+    //   SyncSwitchItem* trackPricesOnTabsItem = [self
+    //       switchItemWithItemType:TrackPricesOnTabsItemType
+    //                 textStringID:IDS_IOS_TRACK_PRICES_ON_TABS
+    //               detailStringID:IDS_IOS_TRACK_PRICES_ON_TABS_DESCRIPTION];
+    //   trackPricesOnTabsItem.accessibilityIdentifier =
+    //       kTrackPricesOnTabsItemAccessibilityID;
+    //   [items addObject:trackPricesOnTabsItem];
+    // }
     _nonPersonalizedItems = items;
   }
   return _nonPersonalizedItems;
 }
 
 #pragma mark - Private
+
+- (void)reloadUniqueSection {
+  [self.consumer reload];
+}
 
 // Creates an item with a switch toggle.
 - (SyncSwitchItem*)switchItemWithItemType:(NSInteger)itemType
@@ -417,6 +409,9 @@ bool GetStatusForSigninPolicy() {
   if (detailStringID) {
     switchItem.detailText = GetNSString(detailStringID);
   }
+  switchItem.target = self;
+  switchItem.selector = @selector(itemSwitchToggled:);
+  switchItem.tag = itemType;
   return switchItem;
 }
 
@@ -436,6 +431,19 @@ bool GetStatusForSigninPolicy() {
     managedItem.iconTintColor = [UIColor colorNamed:kGrey300Color];
   }
 
+  if (itemType == AllowChromeSigninItemType &&
+      self.authService->GetServiceStatus() ==
+          AuthenticationService::ServiceStatus::SigninForcedByPolicy) {
+    // Use a specific target when tapping the info button of the allow
+    // sign-in item while forced sign-in is enabled. This is because the info
+    // bubble has different textual content.
+    managedItem.target = self;
+    managedItem.selector = @selector(didTapForcedSigninUIInfoButton:);
+  } else {
+    managedItem.target = self;
+    managedItem.selector = @selector(didTapManagedUIInfoButton:);
+  }
+
   // This item is not controllable; set to lighter colors.
   managedItem.textColor = [UIColor colorNamed:kTextSecondaryColor];
   managedItem.detailTextColor = [UIColor colorNamed:kTextTertiaryColor];
@@ -444,101 +452,59 @@ bool GetStatusForSigninPolicy() {
   return managedItem;
 }
 
+- (void)didTapManagedUIInfoButton:(UIButton*)buttonView {
+  [self.consumer showManagedInfoPopoverOnButton:buttonView
+                          isForcedSigninEnabled:NO];
+}
+
+- (void)didTapForcedSigninUIInfoButton:(UIButton*)buttonView {
+  [self.consumer showManagedInfoPopoverOnButton:buttonView
+                          isForcedSigninEnabled:YES];
+}
+
 #pragma mark - GoogleServicesSettingsViewControllerModelDelegate
 
 - (void)googleServicesSettingsViewControllerLoadModel:
     (GoogleServicesSettingsViewController*)controller {
   DCHECK_EQ(self.consumer, controller);
   [self loadNonPersonalizedSection];
-
-  if (IsIOSParcelTrackingEnabled()) {
-    TableViewModel* model = self.consumer.tableViewModel;
-    [model addSectionWithIdentifier:ParcelTrackingSectionIdentifier];
-
-    TableViewDetailIconItem* parcelTrackingItem =
-        [[TableViewDetailIconItem alloc] initWithType:ParcelTrackingItemType];
-    parcelTrackingItem.text = l10n_util::GetNSString(
-        IDS_IOS_CONTENT_SUGGESTIONS_PARCEL_TRACKING_MODULE_TITLE);
-    parcelTrackingItem.accessoryType =
-        UITableViewCellAccessoryDisclosureIndicator;
-    parcelTrackingItem.accessibilityTraits |= UIAccessibilityTraitButton;
-    [model addItem:parcelTrackingItem
-        toSectionWithIdentifier:ParcelTrackingSectionIdentifier];
-
-    IOSParcelTrackingOptInStatus optInStatus =
-        static_cast<IOSParcelTrackingOptInStatus>(
-            self.userPrefService->GetInteger(
-                prefs::kIosParcelTrackingOptInStatus));
-    NSString* currentOptInStatusString = nil;
-    switch (optInStatus) {
-      case IOSParcelTrackingOptInStatus::kAlwaysTrack:
-        currentOptInStatusString = l10n_util::GetNSString(
-            IDS_IOS_GOOGLE_SERVICES_SETTINGS_AUTO_TRACK_PACKAGES_ALL);
-        break;
-      case IOSParcelTrackingOptInStatus::kAskToTrack:
-      case IOSParcelTrackingOptInStatus::kStatusNotSet:
-        currentOptInStatusString = l10n_util::GetNSString(
-            IDS_IOS_PARCEL_TRACKING_OPT_IN_TERTIARY_ACTION);
-        break;
-      case IOSParcelTrackingOptInStatus::kNeverTrack:
-        currentOptInStatusString = l10n_util::GetNSString(
-            IDS_IOS_GOOGLE_SERVICES_SETTINGS_AUTO_TRACK_PACKAGES_NEVER);
-        break;
-    }
-    parcelTrackingItem.detailText = currentOptInStatusString;
-  }
-}
-
-- (BOOL)isAllowChromeSigninItem:(int)type {
-  return type == AllowChromeSigninItemType;
 }
 
 - (BOOL)isViewControllerSubjectToParentalControls {
   return [self isSubjectToParentalControls];
 }
 
-- (void)googleServicesSettingsViewControllerDidSelectItemAtIndexPath:
-    (NSIndexPath*)indexPath {
-  if ([self.consumer.tableViewModel itemAtIndexPath:indexPath].type ==
-      ParcelTrackingItemType) {
-    [self.commandHandler showParcelTrackingSettingsPage];
-  }
+#pragma mark - BooleanObserver
+
+- (void)booleanDidChange:(id<ObservableBoolean>)observableBoolean {
+  [self updateNonPersonalizedSectionWithNotification:YES];
 }
 
-#pragma mark - GoogleServicesSettingsServiceDelegate
+#pragma mark - Private
 
-- (void)toggleSwitchItem:(TableViewItem*)item
-               withValue:(BOOL)value
-              targetRect:(CGRect)targetRect {
-  SyncSwitchItem* syncSwitchItem = base::apple::ObjCCast<SyncSwitchItem>(item);
+// Handler for the switches.
+- (void)itemSwitchToggled:(UISwitch*)sender {
+  BOOL value = sender.on;
+  CGRect targetRect = [sender convertRect:sender.bounds toView:nil];
+
+  SyncSwitchItem* syncSwitchItem;
+  ItemType type = static_cast<ItemType>(sender.tag);
+  for (TableViewItem* item in self.nonPersonalizedItems) {
+    if (item.type == type) {
+      syncSwitchItem = base::apple::ObjCCastStrict<SyncSwitchItem>(item);
+      break;
+    }
+  }
   syncSwitchItem.on = value;
-  ItemType type = static_cast<ItemType>(item.type);
   switch (type) {
     case AllowChromeSigninItemType: {
-      if (self.hasPrimaryIdentity) {
-        __weak GoogleServicesSettingsMediator* weakSelf = self;
-        [self.commandHandler
-            showSignOutFromTargetRect:targetRect
-                           completion:^(BOOL success) {
-                             weakSelf.allowChromeSigninPreference.value =
-                                 success ? value : !value;
-                             [weakSelf
-                                 updateNonPersonalizedSectionWithNotification:
-                                     YES];
-                           }];
-      } else {
-        self.allowChromeSigninPreference.value = value;
-      }
+      [self handleUpdateIsSigninAllowedValue:value
+                                  targetRect:targetRect
+                                        item:syncSwitchItem];
       break;
     }
     case ImproveChromeItemType:
       self.sendDataUsagePreference.value = value;
-      // Don't set value if sendDataUsageWifiOnlyPreference has not been
-      // allocated.
-      if (value && self.sendDataUsageWifiOnlyPreference) {
-        // Should be wifi only, until https://crbug.com/872101 is fixed.
-        self.sendDataUsageWifiOnlyPreference.value = YES;
-      }
       break;
     case BetterSearchAndBrowsingItemType:
       self.anonymizedDataCollectionPreference.value = value;
@@ -553,29 +519,52 @@ bool GetStatusForSigninPolicy() {
     case ImproveChromeManagedItemType:
     case ImproveSearchSuggestionsManagedItemType:
       NOTREACHED();
-    case ParcelTrackingItemType:
-      break;
   }
 }
 
-#pragma mark - BooleanObserver
-
-- (void)booleanDidChange:(id<ObservableBoolean>)observableBoolean {
-  [self updateNonPersonalizedSectionWithNotification:YES];
+- (BOOL)isSubjectToParentalControls {
+  return self.identityManager &&
+         supervised_user::IsPrimaryAccountSubjectToParentalControls(
+             self.identityManager) == signin::Tribool::kTrue;
 }
 
-#pragma mark - Private
+// The user toggled the "allow sign-in" toggle to `value`.
+// Register it, unless it requires a sign-out, in which case ask for
+// confirmation first.
+- (void)handleUpdateIsSigninAllowedValue:(BOOL)value
+                              targetRect:(CGRect)targetRect
+                                    item:(SyncSwitchItem*)item {
+  if (value) {
+    // The user can always allow sign-in.
+    self.allowChromeSigninPreference.value = YES;
+    return;
+  }
+  // Before signing-out, we need to check whether the user accepts to sign-out,
+  // here or in another profile. Furthermore, we must warn the user that this
+  // could cause loss of unsynced data if either there are unsynced data here or
+  // if another profile is signed-in.
+  __weak __typeof(self) weakSelf = self;
+  void (^completion)(BOOL, SceneState*) =
+      ^(BOOL success, SceneState* scene_state) {
+        BOOL newValue = !success;
+        // The pref change is in this block in order to ensure it is done even
+        // if weakSelf was set to nil.
+        GetApplicationContext()->GetLocalState()->SetBoolean(
+            prefs::kSigninAllowedOnDevice, newValue);
+        [weakSelf signoutCompletionWithToggledToValue:newValue
+                                              success:success
+                                                 item:item];
+      };
+  [self.commandHandler maybeShowSignOutFromTargetRect:targetRect
+                                           completion:completion];
+}
 
-- (BOOL)isSubjectToParentalControls {
-  if (base::FeatureList::IsEnabled(
-          supervised_user::
-              kReplaceSupervisionPrefsWithAccountCapabilitiesOnIOS)) {
-    return self.identityManager &&
-           supervised_user::IsPrimaryAccountSubjectToParentalControls(
-               self.identityManager) == signin::Tribool::kTrue;
-  } else {
-    return self.userPrefService &&
-           supervised_user::IsSubjectToParentalControls(*self.userPrefService);
+- (void)signoutCompletionWithToggledToValue:(BOOL)newValue
+                                    success:(BOOL)success
+                                       item:(SyncSwitchItem*)item {
+  if (!success) {
+    item.on = newValue;
+    [self reloadUniqueSection];
   }
 }
 

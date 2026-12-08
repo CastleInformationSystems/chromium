@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/webui/ash/enterprise_reporting/enterprise_reporting_ui.h"
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/webui_url_constants.h"
 #include "base/containers/span.h"
 #include "base/json/json_writer.h"
 #include "base/values.h"
@@ -15,7 +16,6 @@
 #include "chrome/browser/profiles/reporting_util.h"
 #include "chrome/browser/ui/webui/ash/enterprise_reporting/enterprise_reporting.mojom.h"
 #include "chrome/browser/ui/webui/ash/enterprise_reporting/enterprise_reporting_page_handler.h"
-#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/enterprise_reporting_resources.h"
 #include "chrome/grit/enterprise_reporting_resources_map.h"
 #include "components/version_info/version_info.h"
@@ -29,8 +29,8 @@
 namespace {
 // Returns the device information to be displayed on the
 // chrome://enterprise-reporting page.
-base::Value::Dict GetDeviceInfo(content::WebUI* web_ui) {
-  base::Value::Dict device_info;
+base::DictValue GetDeviceInfo(content::WebUI* web_ui) {
+  base::DictValue device_info;
   policy::BrowserPolicyConnectorAsh* connector =
       g_browser_process->platform_part()->browser_policy_connector_ash();
 
@@ -57,12 +57,11 @@ EnterpriseReportingUI::EnterpriseReportingUI(content::WebUI* web_ui)
   content::WebUIDataSource* html_source =
       content::WebUIDataSource::CreateAndAdd(
           web_ui->GetWebContents()->GetBrowserContext(),
-          chrome::kChromeUIEnterpriseReportingHost);
+          ash::kChromeUIEnterpriseReportingHost);
 
   // Populate device info.
-  std::string device_info_json;
-  base::JSONWriter::Write(GetDeviceInfo(web_ui), &device_info_json);
-  html_source->AddString("deviceInfo", device_info_json);
+  html_source->AddString("deviceInfo",
+                         base::WriteJson(GetDeviceInfo(web_ui)).value_or(""));
 
   // Add required resources.
   webui::SetupWebUIDataSource(

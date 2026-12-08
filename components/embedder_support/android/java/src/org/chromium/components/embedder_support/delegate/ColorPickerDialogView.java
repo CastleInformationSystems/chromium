@@ -33,20 +33,20 @@ import org.chromium.ui.widget.ButtonCompat;
 @NullMarked
 public class ColorPickerDialogView extends AlertDialog implements OnColorChangedListener {
     // Callbacks to handle user interactions (picking a color, switching views, and closing dialog).
-    @Nullable private Callback<Integer> mCustomColorPickedCallback;
-    @Nullable private Callback<@Nullable Void> mViewSwitchedCallback;
-    @Nullable private Callback<Boolean> mMakeChoiceCallback;
-    @Nullable private Callback<Integer> mDialogDismissedCallback;
+    private @Nullable Callback<Integer> mCustomColorPickedCallback;
+    private @Nullable Callback<@Nullable Void> mViewSwitchedCallback;
+    private @Nullable Callback<Boolean> mMakeChoiceCallback;
+    private @Nullable Callback<Integer> mDialogDismissedCallback;
 
     // GridView of the suggested colors from the web dev (or the default list if empty).
-    private ColorPickerSuggestionsView mSuggestionsView;
+    private final ColorPickerSuggestionsView mSuggestionsView;
 
     // View elements.
-    private View mDialogContent;
-    private View mChosenColor;
-    private LinearLayout mChosenColorContainer;
-    private ButtonCompat mViewSwitcher;
-    private ColorPickerAdvanced mCustomView;
+    private final View mDialogContent;
+    private final View mChosenColor;
+    private final LinearLayout mChosenColorContainer;
+    private final ButtonCompat mViewSwitcher;
+    private final ColorPickerAdvanced mCustomView;
 
     public ColorPickerDialogView(Context context) {
         super(context);

@@ -24,7 +24,6 @@ class AwPrefetchServiceDelegate : public content::PrefetchServiceDelegate {
       delete;
 
   /// content::PrefetchServiceDelegate
-  std::string GetMajorVersionNumber() override;
   std::string GetAcceptLanguageHeader() override;
   GURL GetDefaultPrefetchProxyHost() override;
   std::string GetAPIKey() override;
@@ -41,7 +40,7 @@ class AwPrefetchServiceDelegate : public content::PrefetchServiceDelegate {
   bool IsBatterySaverEnabled() override;
   bool IsExtendedPreloadingEnabled() override;
   bool IsDomainInPrefetchAllowList(const GURL& referring_url) override;
-  bool IsContaminationExempt(const GURL& referring_url) override;
+  bool IsContaminationExempt(const url::Origin& referring_origin) override;
   void OnPrefetchLikely(content::WebContents* web_contents) override;
   void SetAcceptLanguageHeader(std::string accept_language_header) override;
 

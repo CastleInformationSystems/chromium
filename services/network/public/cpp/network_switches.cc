@@ -16,6 +16,10 @@ const char kForcePermissionPolicyUnloadDefaultEnabled[] =
 
 // These mappings only apply to the host resolver.
 const char kHostResolverRules[] = "host-resolver-rules";
+// Deprecated alias for backwards compatibility, now does the same thing as
+// --host-resolver-rules which should be used instead.
+// TODO(crbug.com/40070729): consider removing in some future release.
+const char kHostRules[] = "host-rules";
 
 // A set of public key hashes for which to ignore certificate-related errors.
 //
@@ -31,10 +35,10 @@ const char kHostResolverRules[] = "host-resolver-rules";
 const char kIgnoreCertificateErrorsSPKIList[] =
     "ignore-certificate-errors-spki-list";
 
-// Enables saving net log events to a file. If a value is given, it used as the
-// path the the file, otherwise the file is named netlog.json and placed in the
-// user data directory.
-const char kLogNetLog[] = "log-net-log";
+// Specifies the duration (in seconds) for network logging. When this flag is
+// provided with a positive integer value X, Chrome will automatically stop
+// collecting NetLog events after X seconds and flush the log to disk.
+const char kLogNetLogDuration[] = "net-log-duration";
 
 // Sets the granularity of events to capture in the network log. The mode can be
 // set to one of the following values:
@@ -99,28 +103,41 @@ const char kUseFirstPartySet[] = "use-first-party-set";
 const char kUseRelatedWebsiteSet[] = "use-related-website-set";
 
 // Specifies manual overrides to the IP endpoint -> IP address space mapping.
-// This allows running local tests against "public" and "private" IP addresses.
+// This allows running local tests against "public" and "local" IP addresses.
 //
 // This switch is specified as a comma-separated list of overrides. Each
-// override is given as a colon-separated "<endpoint>:<address space>" pair.
+// override is an equals-separated "<endpoint|ip-range>=<address space>" pair.
+//
 // Grammar, in pseudo-BNF format:
 //
 //   switch := override-list
 //   override-list := override “,” override-list | <nil>
-//   override := ip-endpoint “=” address-space
-//   address-space := “public” | “private” | “local”
+//   override := (ip-endpoint | ip_range) “=” address-space
+//   address-space := “public” | “private” | “local” | "loopback"
 //   ip-endpoint := ip-address ":" port
 //   ip-address := see `net::ParseURLHostnameToAddress()` for details
 //   port := integer in the [0-65535] range
+//   ip-range := ip-address "/" bitmask
+//   bitmask := integer in the [0-128] range
 //
-// Any invalid entries in the comma-separated list are ignored.
+// Any invalid entries in the comma-separated list are ignored. If the port
+// specified is 0, all ports for the given ip-address will be overridden.
 //
 // See also the design doc:
 // https://docs.google.com/document/d/1-umCGylIOuSG02k9KGDwKayt3bzBXtGwVlCQHHkIcnQ/edit#
 //
 // And the Web Platform Test RFC #72 behind it:
 // https://github.com/web-platform-tests/rfcs/blob/master/rfcs/address_space_overrides.md
+//
+// Note that since the doc and the RFC were written, the address space names
+// have changed slightly due to Local Network Access (LNA) replacing Private
+// Network Access (PNA).
 const char kIpAddressSpaceOverrides[] = "ip-address-space-overrides";
+
+// If set, Local Network Access (LNA) permissions policy features will be
+// default enabled in all frames, rather than requiring explicit delegation.
+const char kLocalNetworkAccessPermissionsPolicyDefaultEnabled[] =
+    "local-network-access-permissions-policy-default-enabled";
 
 // The switch to disable the shared dictionary storage clean up task. Only for
 // testing.

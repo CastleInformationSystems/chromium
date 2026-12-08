@@ -7,7 +7,6 @@
 #include <optional>
 #include <string_view>
 
-#include "base/hash/md5_constexpr.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 
@@ -31,6 +30,10 @@ class BackgroundTracingHelperTest : public testing::Test {
   static std::pair<StringView, std::optional<uint32_t>> SplitMarkNameAndId(
       StringView mark_name) {
     return BackgroundTracingHelper::SplitMarkNameAndId(mark_name);
+  }
+
+  static bool MarkNameIsTrigger(StringView mark_name) {
+    return BackgroundTracingHelper::MarkNameIsTrigger(mark_name);
   }
 
   static SiteHashSet ParsePerformanceMarkSiteHashes(
@@ -59,15 +62,21 @@ TEST_F(BackgroundTracingHelperTest, GetIdSuffixPos) {
 TEST_F(BackgroundTracingHelperTest, MD5Hash32) {
   static constexpr char kFoo[] = "foo";
   static constexpr uint32_t kFooHash = 0xacbd18db;
-  static_assert(kFooHash == base::MD5Hash32Constexpr(kFoo), "unexpected hash");
   EXPECT_EQ(kFooHash, MD5Hash32(kFoo));
 
   static constexpr char kQuickFox[] =
       "the quick fox jumps over the lazy brown dog";
   static constexpr uint32_t kQuickFoxHash = 0x01275c33;
-  static_assert(kQuickFoxHash == base::MD5Hash32Constexpr(kQuickFox),
-                "unexpected hash");
   EXPECT_EQ(kQuickFoxHash, MD5Hash32(kQuickFox));
+}
+
+TEST_F(BackgroundTracingHelperTest, MarkNameIsTrigger) {
+  EXPECT_FALSE(MarkNameIsTrigger(""));
+  EXPECT_FALSE(MarkNameIsTrigger("a"));
+  EXPECT_FALSE(MarkNameIsTrigger("foo"));
+  EXPECT_FALSE(MarkNameIsTrigger("aaaaaaaaa"));
+  EXPECT_FALSE(MarkNameIsTrigger("trigger:"));
+  EXPECT_TRUE(MarkNameIsTrigger("trigger:foo"));
 }
 
 TEST_F(BackgroundTracingHelperTest, GetMarkHashAndSequenceNumber) {
@@ -75,6 +84,7 @@ TEST_F(BackgroundTracingHelperTest, GetMarkHashAndSequenceNumber) {
   static constexpr char kInvalidSuffix0[] = "trigger:foo_";
   static constexpr char kInvalidSuffix1[] = "trigger:foo123";
   static constexpr char kHasSuffix[] = "trigger:foo_123";
+  static constexpr char kHasBigSuffix[] = "trigger:foo_2147483648";
 
   {
     auto result = SplitMarkNameAndId(kNoSuffix);
@@ -98,6 +108,12 @@ TEST_F(BackgroundTracingHelperTest, GetMarkHashAndSequenceNumber) {
     auto result = SplitMarkNameAndId(kHasSuffix);
     EXPECT_EQ("foo", result.first);
     EXPECT_EQ(123u, result.second);
+  }
+
+  {
+    auto result = SplitMarkNameAndId(kHasBigSuffix);
+    EXPECT_EQ("foo", result.first);
+    EXPECT_EQ(0x80000000, result.second);
   }
 }
 

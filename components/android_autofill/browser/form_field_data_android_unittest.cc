@@ -65,11 +65,11 @@ TEST_F(FormFieldDataAndroidTest, FieldTypesEquality) {
 
   const FieldTypes mixed_types(/*heuristic_type=*/USERNAME,
                                /*server_type=*/NAME_FIRST,
-                               /*computed_type=*/"NAME_FIRST",
+                               /*overall_type=*/"NAME_FIRST",
                                /*server_predictions=*/{NAME_FIRST});
   const FieldTypes same_types(/*heuristic_type=*/USERNAME,
                               /*server_type=*/USERNAME,
-                              /*computed_type=*/"USERNAME",
+                              /*overall_type=*/"USERNAME",
                               /*server_predictions=*/{USERNAME});
   EXPECT_NE(mixed_types, USERNAME);
   EXPECT_NE(mixed_types, NAME_FIRST);
@@ -100,11 +100,11 @@ TEST_F(FormFieldDataAndroidTest, OnFormFieldDidChange) {
   constexpr std::u16string_view kSampleValue = u"SomeValue";
 
   FormFieldData field;
-  field.set_is_autofilled(true);
+  field.set_is_autofilled_according_to_renderer(true);
   FormFieldDataAndroid field_android(&field);
   EXPECT_CALL(bridge(), UpdateValue(kSampleValue));
   field_android.OnFormFieldDidChange(kSampleValue);
-  EXPECT_FALSE(field.is_autofilled());
+  EXPECT_FALSE(field.is_autofilled_according_to_renderer());
   EXPECT_EQ(field.value(), kSampleValue);
 }
 
@@ -114,23 +114,18 @@ TEST_F(FormFieldDataAndroidTest, OnFormFieldVisibilityDidChange) {
   FormFieldData field;
   field.set_is_focusable(false);
   field.set_role(FormFieldData::RoleAttribute::kOther);
-  EXPECT_FALSE(field.IsFocusable());
+  EXPECT_FALSE(field.is_focusable());
 
   FormFieldDataAndroid field_android(&field);
   FormFieldData field_copy = field;
 
   // A field with `is_focusable=true` and a non-presentation role is focusable
   // in Autofill terms and therefore visible in Android Autofill terms.
-  EXPECT_CALL(bridge(), UpdateVisible(true));
+  EXPECT_CALL(bridge(), UpdateFocusable(true));
   field_copy.set_is_focusable(true);
   field_android.OnFormFieldVisibilityDidChange(field_copy);
-  EXPECT_TRUE(FormFieldData::DeepEqual(field, field_copy));
-
-  // A field with a presentation role is not focusable in Autofill terms.
-  EXPECT_CALL(bridge(), UpdateVisible(false));
-  field_copy.set_role(FormFieldData::RoleAttribute::kPresentation);
-  field_android.OnFormFieldVisibilityDidChange(field_copy);
-  EXPECT_TRUE(FormFieldData::DeepEqual(field, field_copy));
+  EXPECT_TRUE(
+      FormFieldData::IdenticalAndEquivalentDomElements(field, field_copy));
 }
 
 // Tests that field similarity checks include name, name_attribute, id_attribute

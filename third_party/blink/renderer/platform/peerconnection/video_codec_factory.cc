@@ -5,7 +5,9 @@
 #include "third_party/blink/renderer/platform/peerconnection/video_codec_factory.h"
 
 #include "base/feature_list.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
+#include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "media/base/media_switches.h"
@@ -98,7 +100,7 @@ class EncoderAdapter : public webrtc::VideoEncoderFactory {
     // not allow profile mismatch when only software encoder factory is used for
     // creating the simulcast encoder adapter.
     if (base::EqualsCaseInsensitiveASCII(format.name.c_str(),
-                                         cricket::kH264CodecName) &&
+                                         webrtc::kH264CodecName) &&
         supported_in_hardware) {
       allow_h264_profile_fallback = IsFormatSupported(
           &software_encoder_factory_,

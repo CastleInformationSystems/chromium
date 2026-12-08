@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 
+#include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -35,7 +36,6 @@
 #include "mojo/public/cpp/bindings/message.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "net/base/features.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "services/device/public/mojom/screen_orientation.mojom.h"
 #include "services/network/public/cpp/features.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
@@ -50,11 +50,6 @@
 #include "third_party/blink/public/mojom/manifest/manifest_observer.mojom.h"
 #include "third_party/blink/public/mojom/page/display_cutout.mojom.h"
 #include "third_party/blink/public/mojom/shared_storage/shared_storage.mojom.h"
-
-#if BUILDFLAG(ENABLE_PPAPI)
-#include "content/browser/renderer_host/render_frame_host_impl_ppapi_support.h"
-#include "content/common/pepper_plugin.mojom.h"
-#endif
 
 namespace content {
 
@@ -227,13 +222,33 @@ void RenderFrameHostImpl::SetUpMojoConnection() {
            mojo::PendingAssociatedReceiver<
                blink::mojom::SharedStorageDocumentService> receiver) {
           if (SharedStorageDocumentServiceImpl::GetForCurrentDocument(impl)) {
-            // The renderer somehow requested two shared storage worklets
-            // associated with the same document. This could indicate a
-            // compromised renderer, so let's terminate it.
-            mojo::ReportBadMessage(
-                "Attempted to request two shared storage worklets associated "
-                "with the same document.");
-            return;
+            // TODO(crbug.com/401559926): The renderer somehow requested two
+            // SharedStorageDocumentServiceImpl associated with the same
+            // document. In theory, this shouldn't be possible, but in practice
+            // it does happen. We add diagnostics to help diagnose why.
+            SCOPED_CRASH_KEY_BOOL("RFHI", "IsInPrimaryMainFrame",
+                                  impl->IsInPrimaryMainFrame());
+            SCOPED_CRASH_KEY_BOOL(
+                "RFHI", "IsSameOriginToMainFrame",
+                impl->GetLastCommittedOrigin().IsSameOriginWith(
+                    impl->GetMainFrame()->GetLastCommittedOrigin()));
+            SCOPED_CRASH_KEY_BOOL("RFHI", "IsCrossProcessSubframe",
+                                  impl->IsCrossProcessSubframe());
+            SCOPED_CRASH_KEY_BOOL("RFHI", "HasPendingCommitNavigation",
+                                  impl->HasPendingCommitNavigation());
+            SCOPED_CRASH_KEY_BOOL(
+                "RFHI", "HasPendingCommitForXDocNav",
+                impl->HasPendingCommitForCrossDocumentNavigation());
+            SCOPED_CRASH_KEY_BOOL("RFHI", "IsPendingDeletion",
+                                  impl->IsPendingDeletion());
+            SCOPED_CRASH_KEY_BOOL("RFHI", "IsInBackForwardCache",
+                                  impl->IsInBackForwardCache());
+            SCOPED_CRASH_KEY_BOOL("RFHI", "BeforeUnloadTimedOut",
+                                  impl->BeforeUnloadTimedOut());
+            SCOPED_CRASH_KEY_BOOL("RFHI", "IsWaitingForUnloadACK",
+                                  impl->IsWaitingForUnloadACK());
+            base::debug::DumpWithoutCrashing();
+            SharedStorageDocumentServiceImpl::DeleteForCurrentDocument(impl);
           }
 
           SharedStorageDocumentServiceImpl::GetOrCreateForCurrentDocument(impl)
@@ -278,18 +293,10 @@ void RenderFrameHostImpl::SetUpMojoConnection() {
           base::Unretained(this)));
 
   file_system_manager_.reset(new FileSystemManagerImpl(
-      GetProcess()->GetDeprecatedID(),
+      ChildProcessSecurityPolicyImpl::GetInstance()->CreateHandle(
+          GetProcess()->GetID()),
       GetProcess()->GetStoragePartition()->GetFileSystemContext(),
       ChromeBlobStorageContext::GetFor(GetProcess()->GetBrowserContext())));
-
-#if BUILDFLAG(ENABLE_PPAPI)
-  associated_registry_->AddInterface<mojom::PepperHost>(base::BindRepeating(
-      [](RenderFrameHostImpl* impl,
-         mojo::PendingAssociatedReceiver<mojom::PepperHost> receiver) {
-        impl->GetPpapiSupport().Bind(std::move(receiver));
-      },
-      base::Unretained(this)));
-#endif
 
   associated_registry_->AddInterface<media::mojom::MediaPlayerHost>(
       base::BindRepeating(
@@ -378,16 +385,18 @@ void RenderFrameHostImpl::TearDownMojoConnection() {
   non_associated_local_frame_host_receiver_.reset();
   local_main_frame_host_receiver_.reset();
 
-  broker_receiver_.reset();
+  if (broker_holder_) {
+    if (base::FeatureList::IsEnabled(features::kLazyBrowserInterfaceBroker)) {
+      broker_holder_.reset();
+    } else {
+      broker_holder_->broker_receiver().reset();
+    }
+  }
 
   render_accessibility_.reset();
   render_accessibility_host_.Reset();
 
   dom_automation_controller_receiver_.reset();
-
-#if BUILDFLAG(ENABLE_PPAPI)
-  ppapi_support_.reset();
-#endif
 
   // Audio stream factories are tied to a live RenderFrame: see
   // //content/browser/media/forwarding_audio_stream_factory.h.

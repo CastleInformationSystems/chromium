@@ -4,6 +4,7 @@
 
 #include "base/metrics/sparse_histogram.h"
 
+#include <memory>
 #include <utility>
 
 #include "base/logging.h"
@@ -28,10 +29,11 @@ typedef HistogramBase::Count32 Count32;
 // static
 HistogramBase* SparseHistogram::FactoryGet(std::string_view name,
                                            int32_t flags) {
-  HistogramBase* histogram = StatisticsRecorder::FindHistogram(name);
+  uint64_t name_hash = HashMetricName(name);
+  HistogramBase* histogram = StatisticsRecorder::FindHistogram(name_hash, name);
   if (!histogram) {
-    bool should_record =
-        StatisticsRecorder::ShouldRecordHistogram(HashMetricNameAs32Bits(name));
+    bool should_record = StatisticsRecorder::ShouldRecordHistogram(
+        ParseMetricHashTo32Bits(name_hash));
     if (!should_record) {
       return DummyHistogram::GetInstance();
     }
@@ -43,7 +45,8 @@ HistogramBase* SparseHistogram::FactoryGet(std::string_view name,
     PersistentHistogramAllocator* allocator = GlobalHistogramAllocator::Get();
     if (allocator) {
       tentative_histogram = allocator->AllocateHistogram(
-          SPARSE_HISTOGRAM, name, 0, 0, nullptr, flags, &histogram_ref);
+          SPARSE_HISTOGRAM, name, name_hash, /*minimum=*/0, /*maximum=*/0,
+          /*bucket_ranges=*/nullptr, flags, &histogram_ref);
     }
 
     // Handle the case where no persistent allocator is present or the
@@ -51,7 +54,8 @@ HistogramBase* SparseHistogram::FactoryGet(std::string_view name,
     if (!tentative_histogram) {
       DCHECK(!histogram_ref);  // Should never have been set.
       flags &= ~HistogramBase::kIsPersistent;
-      tentative_histogram.reset(new SparseHistogram(GetPermanentName(name)));
+      tentative_histogram.reset(
+          new SparseHistogram(GetPermanentName(name), name_hash));
       tentative_histogram->SetFlags(flags);
     }
 
@@ -79,7 +83,7 @@ HistogramBase* SparseHistogram::FactoryGet(std::string_view name,
     // Note: Theoretically the below line could be re-entrant if something has
     // gone very wrong, but crashing w/ an infinite recursion seems OK then.
     UmaHistogramSparse("Histogram.MismatchedConstructionArguments",
-                       static_cast<Sample32>(HashMetricName(name)));
+                       static_cast<Sample32>(name_hash));
     DLOG(ERROR) << "Histogram " << name << " has a mismatched type";
     return DummyHistogram::GetInstance();
   }
@@ -90,10 +94,11 @@ HistogramBase* SparseHistogram::FactoryGet(std::string_view name,
 std::unique_ptr<HistogramBase> SparseHistogram::PersistentCreate(
     PersistentHistogramAllocator* allocator,
     DurableStringView durable_name,
+    uint64_t name_hash,
     HistogramSamples::Metadata* meta,
     HistogramSamples::Metadata* logged_meta) {
-  return WrapUnique(
-      new SparseHistogram(allocator, durable_name, meta, logged_meta));
+  return WrapUnique(new SparseHistogram(allocator, durable_name, name_hash,
+                                        meta, logged_meta));
 }
 
 SparseHistogram::~SparseHistogram() = default;
@@ -133,7 +138,7 @@ void SparseHistogram::AddCount(Sample32 value, int count) {
 }
 
 std::unique_ptr<HistogramSamples> SparseHistogram::SnapshotSamples() const {
-  std::unique_ptr<SampleMap> snapshot(new SampleMap(name_hash()));
+  auto snapshot = std::make_unique<SampleMap>(name_hash());
 
   base::AutoLock auto_lock(lock_);
   snapshot->Add(*unlogged_samples_);
@@ -143,7 +148,7 @@ std::unique_ptr<HistogramSamples> SparseHistogram::SnapshotSamples() const {
 
 std::unique_ptr<HistogramSamples> SparseHistogram::SnapshotUnloggedSamples()
     const {
-  std::unique_ptr<SampleMap> snapshot(new SampleMap(name_hash()));
+  auto snapshot = std::make_unique<SampleMap>(name_hash());
 
   base::AutoLock auto_lock(lock_);
   snapshot->Add(*unlogged_samples_);
@@ -174,7 +179,7 @@ std::unique_ptr<HistogramSamples> SparseHistogram::SnapshotFinalDelta() const {
   DCHECK(!final_delta_created_);
   final_delta_created_ = true;
 
-  std::unique_ptr<SampleMap> snapshot(new SampleMap(name_hash()));
+  auto snapshot = std::make_unique<SampleMap>(name_hash());
   base::AutoLock auto_lock(lock_);
   snapshot->Add(*unlogged_samples_);
 
@@ -191,7 +196,7 @@ bool SparseHistogram::AddSamplesFromPickle(PickleIterator* iter) {
   return unlogged_samples_->AddFromPickle(iter);
 }
 
-base::Value::Dict SparseHistogram::ToGraphDict() const {
+base::DictValue SparseHistogram::ToGraphDict() const {
   std::unique_ptr<HistogramSamples> snapshot = SnapshotSamples();
   return snapshot->ToGraphDict(histogram_name(), flags());
 }
@@ -202,12 +207,19 @@ void SparseHistogram::SerializeInfoImpl(Pickle* pickle) const {
 }
 
 SparseHistogram::SparseHistogram(DurableStringView durable_name)
+    : SparseHistogram(durable_name, HashMetricName(*durable_name)) {}
+
+SparseHistogram::SparseHistogram(DurableStringView durable_name,
+                                 uint64_t name_hash)
     : HistogramBase(durable_name),
-      unlogged_samples_(new SampleMap(HashMetricName(*durable_name))),
-      logged_samples_(new SampleMap(unlogged_samples_->id())) {}
+      unlogged_samples_(new SampleMap(name_hash)),
+      logged_samples_(new SampleMap(unlogged_samples_->id())) {
+  DCHECK_EQ(name_hash, HashMetricName(*durable_name)) << "Name hash mismatch";
+}
 
 SparseHistogram::SparseHistogram(PersistentHistogramAllocator* allocator,
                                  DurableStringView durable_name,
+                                 uint64_t name_hash,
                                  HistogramSamples::Metadata* meta,
                                  HistogramSamples::Metadata* logged_meta)
     : HistogramBase(durable_name),
@@ -221,14 +233,15 @@ SparseHistogram::SparseHistogram(PersistentHistogramAllocator* allocator,
       // "active" samples use, for convenience purposes, an ID matching
       // that of the histogram while the "logged" samples use that number
       // plus 1.
-      unlogged_samples_(new PersistentSampleMap(HashMetricName(*durable_name),
-                                                allocator,
-                                                meta)),
+      unlogged_samples_(new PersistentSampleMap(name_hash, allocator, meta)),
       logged_samples_(new PersistentSampleMap(unlogged_samples_->id() + 1,
                                               allocator,
-                                              logged_meta)) {}
+                                              logged_meta)) {
+  DCHECK_EQ(name_hash, HashMetricName(*durable_name)) << "Name hash mismatch";
+}
 
-HistogramBase* SparseHistogram::DeserializeInfoImpl(PickleIterator* iter) {
+HistogramBase* SparseHistogram::DeserializeInfoImpl(PickleIterator* iter,
+                                                    NameMapper mapper) {
   std::string histogram_name;
   int flags;
   if (!iter->ReadString(&histogram_name) || !iter->ReadInt(&flags)) {
@@ -238,13 +251,21 @@ HistogramBase* SparseHistogram::DeserializeInfoImpl(PickleIterator* iter) {
 
   flags &= ~HistogramBase::kIPCSerializationSourceFlag;
 
-  return SparseHistogram::FactoryGet(histogram_name, flags);
+  std::string_view name_to_use = histogram_name;
+  if (mapper) {
+    name_to_use = mapper.Run(histogram_name);
+    if (name_to_use.empty()) {
+      return DummyHistogram::GetInstance();
+    }
+  }
+
+  return SparseHistogram::FactoryGet(name_to_use, flags);
 }
 
-Value::Dict SparseHistogram::GetParameters() const {
+DictValue SparseHistogram::GetParameters() const {
   // Unlike Histogram::GetParameters, only set the type here, and no other
   // params. The other params do not make sense for sparse histograms.
-  Value::Dict params;
+  DictValue params;
   params.Set("type", HistogramTypeToString(GetHistogramType()));
   return params;
 }

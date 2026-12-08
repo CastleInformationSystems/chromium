@@ -4,6 +4,7 @@
 
 #include "ash/style/tab_slider.h"
 
+#include <algorithm>
 #include <cstddef>
 
 #include "ash/style/style_util.h"
@@ -135,7 +136,7 @@ TabSliderButton* TabSlider::GetButtonAtIndex(size_t index) {
 
 void TabSlider::OnButtonSelected(TabSliderButton* button) {
   DCHECK(button);
-  DCHECK(base::Contains(buttons_, button));
+  DCHECK(std::ranges::contains(buttons_, button));
   DCHECK(button->selected());
 
   // Deselect all the other buttons and check if the tab slider has focus.
@@ -209,7 +210,7 @@ void TabSlider::AddButtonInternal(TabSliderButton* button) {
 
   // Add the button as a child of the tab slider and insert it in the
   // `buttons_` list.
-  AddChildView(button);
+  AddChildViewRaw(button);
   buttons_.emplace_back(button);
   button->AddedToSlider(this);
 }

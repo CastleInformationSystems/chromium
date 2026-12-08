@@ -58,7 +58,7 @@ class LoginBaseBubbleViewTest : public LoginTestBase {
     container_ = new views::View();
     container_->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical));
-    container_->AddChildView(anchor_.get());
+    container_->AddChildViewRaw(anchor_.get());
 
     SetWidget(CreateWidgetWithContent(container_));
 
@@ -68,14 +68,22 @@ class LoginBaseBubbleViewTest : public LoginTestBase {
                                    views::style::STYLE_PRIMARY);
     bubble_->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical));
-    bubble_->AddChildView(label);
+    bubble_->AddChildViewRaw(label);
 
-    container_->AddChildView(bubble_.get());
+    container_->AddChildViewRaw(bubble_.get());
   }
 
-  raw_ptr<LoginBaseBubbleView, DanglingUntriaged> bubble_;
-  raw_ptr<views::View, DanglingUntriaged> container_;
-  raw_ptr<AnchorView, DanglingUntriaged> anchor_;
+  // LoginTestBase:
+  void TearDown() override {
+    bubble_ = nullptr;
+    container_ = nullptr;
+    anchor_ = nullptr;
+    LoginTestBase::TearDown();
+  }
+
+  raw_ptr<LoginBaseBubbleView> bubble_;
+  raw_ptr<views::View> container_;
+  raw_ptr<AnchorView> anchor_;
 };
 
 TEST_F(LoginBaseBubbleViewTest, BasicProperties) {
@@ -85,9 +93,8 @@ TEST_F(LoginBaseBubbleViewTest, BasicProperties) {
   EXPECT_TRUE(bubble_->GetVisible());
 
   EXPECT_EQ(bubble_->width(), kBubbleTotalWidthDp);
-  SkColor background_color = bubble_->GetColorProvider()->GetColor(
-      cros_tokens::kCrosSysSystemBaseElevated);
-  EXPECT_EQ(bubble_->background()->get_color(), background_color);
+  EXPECT_EQ(bubble_->background()->color(),
+            cros_tokens::kCrosSysSystemBaseElevated);
 
   bubble_->Hide();
   EXPECT_FALSE(bubble_->GetVisible());

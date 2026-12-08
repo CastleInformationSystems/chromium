@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_WEB_APPLICATIONS_JOBS_GET_PROGRESSIVE_WEB_APP_SIZE_JOB_H_
 #define CHROME_BROWSER_WEB_APPLICATIONS_JOBS_GET_PROGRESSIVE_WEB_APP_SIZE_JOB_H_
 
+#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "chrome/browser/browsing_data/site_data_size_collector.h"
 #include "chrome/browser/web_applications/web_app.h"
@@ -32,7 +33,7 @@ class GetProgressiveWebAppSizeJob {
 
   GetProgressiveWebAppSizeJob(Profile* profile,
                               const webapps::AppId& app_id,
-                              base::Value::Dict& debug_value,
+                              base::DictValue& debug_value,
                               ResultCallback result_callback);
   ~GetProgressiveWebAppSizeJob();
 
@@ -54,7 +55,7 @@ class GetProgressiveWebAppSizeJob {
   uint64_t icon_size_ = 0u;
   const raw_ptr<Profile> profile_;
   raw_ptr<WithAppResources> lock_with_app_resources_ = nullptr;
-  const raw_ref<base::Value::Dict> debug_value_;
+  const raw_ref<base::DictValue> debug_value_;
   ResultCallback result_callback_;
   scoped_refptr<BrowsingDataQuotaHelper> quota_helper_;
   url::Origin origin_;

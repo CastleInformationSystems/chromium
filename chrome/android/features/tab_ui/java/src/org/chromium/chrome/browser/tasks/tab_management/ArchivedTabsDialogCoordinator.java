@@ -6,11 +6,14 @@ package org.chromium.chrome.browser.tasks.tab_management;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.app.Activity;
+import android.content.Context;
 import android.content.res.Resources;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -21,55 +24,69 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.util.Function;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackUtils;
+import org.chromium.base.lifetime.DestroyChecker;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.build.annotations.EnsuresNonNull;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
+import org.chromium.chrome.browser.hub.PaneManager;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabArchiveSettings;
 import org.chromium.chrome.browser.tab_ui.OnTabSelectingListener;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
+import org.chromium.chrome.browser.tab_ui.TabSwitcherUtils;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
+import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
-import org.chromium.chrome.browser.tasks.tab_management.MessageService.MessageType;
 import org.chromium.chrome.browser.tasks.tab_management.TabListCoordinator.TabListItemSizeChangedObserver;
 import org.chromium.chrome.browser.tasks.tab_management.TabListCoordinator.TabListMode;
+import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.CreationMode;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.NavigationProvider;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.TabListEditorController;
 import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.GridCardOnClickListenerProvider;
-import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabActionListener;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.TabActionState;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.UiType;
+import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherMessageManager.MessageType;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeControllerFactory;
-import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
-import org.chromium.chrome.browser.undo_tab_close_snackbar.UndoBarController;
+import org.chromium.chrome.browser.undo_tab_close_snackbar.SavedTabGroupUndoBarController;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgePadAdjuster;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.DialogDismissType;
 import org.chromium.components.browser_ui.widget.FadingShadow;
 import org.chromium.components.browser_ui.widget.FadingShadowView;
 import org.chromium.components.browser_ui.widget.StrictButtonPressController.ButtonClickResult;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
+import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.SavedTabGroup;
+import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.components.tab_group_sync.TriggerSource;
+import org.chromium.ui.base.LocalizationUtils;
+import org.chromium.ui.edge_to_edge.EdgeToEdgePadAdjuster;
 import org.chromium.ui.interpolators.Interpolators;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.LayoutViewBuilder;
@@ -79,11 +96,15 @@ import org.chromium.ui.util.TokenHolder;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 
+@NullMarked
 public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarManageable {
 
     private static final int ANIM_DURATION_MS = 250;
+    public static final String COMPONENT_NAME = "ArchivedTabsDialog";
 
     /** Interface exposing functionality to the menu items for the archived tabs dialog */
     public interface ArchiveDelegate {
@@ -96,11 +117,11 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
         /** Start tab selection process. */
         void startTabSelection();
 
-        /** Restore the given list of tabs. */
-        void restoreArchivedTabs(List<Tab> tabs);
+        /** Restore the given list of tabs and tab groups. */
+        void restoreArchivedTabs(List<Tab> tabs, List<String> tabGroupSyncIds);
 
-        /** Close the given list of tabs. */
-        void closeArchivedTabs(List<Tab> tabs);
+        /** Close the given list of tabs and tab groups. */
+        void closeArchivedTabs(List<Tab> tabs, List<String> tabGroupSyncIds);
     }
 
     private final ArchiveDelegate mArchiveDelegate =
@@ -109,10 +130,19 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                 public void restoreAllArchivedTabs() {
                     List<Tab> tabs = TabModelUtils.convertTabListToListOfTabs(mArchivedTabModel);
                     int tabCount = tabs.size();
-                    ArchivedTabsDialogCoordinator.this.restoreArchivedTabs(tabs);
+                    List<String> archivedTabGroupSyncIds = getArchivedTabGroupSyncIds();
+                    int tabGroupTabCount = getSyncedTabGroupTabsCount(archivedTabGroupSyncIds);
+                    ArchivedTabsDialogCoordinator.this.restoreArchivedTabs(
+                            tabs, archivedTabGroupSyncIds);
                     RecordHistogram.recordCount1000Histogram(
                             "Tabs.RestoreAllArchivedTabsMenuItem.TabCount", tabCount);
                     RecordUserAction.record("Tabs.RestoreAllArchivedTabsMenuItem");
+                    RecordHistogram.recordCount1000Histogram(
+                            "TabGroups.RestoreAllArchivedTabsMenuItem.TabGroupCount",
+                            archivedTabGroupSyncIds.size());
+                    RecordHistogram.recordCount1000Histogram(
+                            "TabGroups.RestoreAllArchivedTabsMenuItem.TabGroupTabCount",
+                            tabGroupTabCount);
                 }
 
                 @Override
@@ -129,25 +159,39 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                 }
 
                 @Override
-                public void restoreArchivedTabs(List<Tab> tabs) {
+                public void restoreArchivedTabs(List<Tab> tabs, List<String> tabGroupSyncIds) {
                     int tabCount = tabs.size();
-                    ArchivedTabsDialogCoordinator.this.restoreArchivedTabs(tabs);
+                    ArchivedTabsDialogCoordinator.this.restoreArchivedTabs(tabs, tabGroupSyncIds);
                     moveToState(TabActionState.CLOSABLE);
                     RecordHistogram.recordCount1000Histogram(
                             "Tabs.RestoreArchivedTabsMenuItem.TabCount", tabCount);
                     RecordUserAction.record("Tabs.RestoreArchivedTabsMenuItem");
+                    RecordHistogram.recordCount1000Histogram(
+                            "TabGroups.RestoreArchivedTabsMenuItem.TabGroupCount",
+                            tabGroupSyncIds.size());
+                    RecordHistogram.recordCount1000Histogram(
+                            "TabGroups.RestoreArchivedTabsMenuItem.TabGroupTabCount",
+                            getSyncedTabGroupTabsCount(tabGroupSyncIds));
                 }
 
                 @Override
-                public void closeArchivedTabs(List<Tab> tabs) {
+                public void closeArchivedTabs(List<Tab> tabs, List<String> tabGroupSyncIds) {
                     mArchivedTabModel
                             .getTabRemover()
                             .closeTabs(
                                     TabClosureParams.closeTabs(tabs).build(),
                                     /* allowDialog= */ false);
+                    closeArchivedTabGroups(tabGroupSyncIds);
+                    mUndoBarController.queueUndoBar(tabs, tabGroupSyncIds);
                     RecordHistogram.recordCount1000Histogram(
                             "Tabs.CloseArchivedTabsMenuItem.TabCount", tabs.size());
                     RecordUserAction.record("Tabs.CloseArchivedTabsMenuItem");
+                    RecordHistogram.recordCount1000Histogram(
+                            "TabGroups.CloseArchivedTabsMenuItem.TabGroupCount",
+                            tabGroupSyncIds.size());
+                    RecordHistogram.recordCount1000Histogram(
+                            "TabGroups.CloseArchivedTabsMenuItem.TabGroupTabCount",
+                            getSyncedTabGroupTabsCount(tabGroupSyncIds));
                 }
             };
 
@@ -170,8 +214,8 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
      * dialog when no archived tabs remain.
      */
     private final Callback<Integer> mTabCountObserver =
-            (count) -> {
-                if (count == 0 && !ArchivedTabsDialogCoordinator.this.mIsOpeningLastTab) {
+            (tabCount) -> {
+                if (tabCount == 0 && !ArchivedTabsDialogCoordinator.this.mIsOpeningLastItem) {
                     // Post task to allow the last tab to be unregistered.
                     PostTask.postTask(
                             TaskTraits.UI_DEFAULT,
@@ -182,18 +226,69 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
             };
 
     /** Used to override the default tab click behavior to restore/open the tab. */
-    private final GridCardOnClickListenerProvider mGridCardOnCLickListenerProvider =
+    private final GridCardOnClickListenerProvider mGridCardOnClickListenerProvider =
             new GridCardOnClickListenerProvider() {
                 @Nullable
                 @Override
-                public TabActionListener openTabGridDialog(@NonNull Tab tab) {
+                public TabActionListener openTabGridDialog(Tab tab) {
                     return null;
+                }
+
+                @Nullable
+                @Override
+                public TabActionListener openTabGridDialog(String syncId) {
+                    return new TabActionListener() {
+                        @Override
+                        public void run(
+                                View view, int tabId, @Nullable MotionEventInfo triggeringMotion) {
+                            // Intentional no-op.
+                        }
+
+                        @Override
+                        public void run(
+                                View view,
+                                String syncId,
+                                @Nullable MotionEventInfo triggeringMotion) {
+                            assumeNonNull(mTabGroupSyncService);
+                            SavedTabGroup savedTabGroup = mTabGroupSyncService.getGroup(syncId);
+                            assumeNonNull(savedTabGroup);
+                            mIsOpeningLastItem =
+                                    getArchivedTabCount() == savedTabGroup.savedTabs.size();
+
+                            TabSwitcherPaneBase tabSwitcherPaneBase =
+                                    (TabSwitcherPaneBase)
+                                            mPaneManagerSupplier.get().getDefaultPane();
+                            assumeNonNull(tabSwitcherPaneBase);
+                            Callback<Integer> requestOpenTabGroupDialog =
+                                    (rootId) -> {
+                                        hide(
+                                                ANIM_DURATION_MS,
+                                                () -> {
+                                                    tabSwitcherPaneBase.requestOpenTabGroupDialog(
+                                                            rootId);
+                                                });
+                                    };
+                            // Archive status is reset through any tab group open action in
+                            // LocalTabGroupMutationHelper#createNewTabGroup().
+                            TabSwitcherUtils.openTabGroupDialog(
+                                    syncId,
+                                    mTabGroupSyncService,
+                                    mTabGroupUiActionHandlerSupplier.get(),
+                                    assumeNonNull(mCurrentTabGroupModelFilterSupplier.get()),
+                                    requestOpenTabGroupDialog);
+                            RecordUserAction.record("TabGroups.RestoreSingleTabGroup");
+                            RecordHistogram.recordCount1000Histogram(
+                                    "TabGroups.RestoreSingleTabGroup.TabGroupTabCount",
+                                    savedTabGroup.savedTabs.size());
+                        }
+                    };
                 }
 
                 @Override
                 public void onTabSelecting(int tabId, boolean fromActionButton) {
-                    mIsOpeningLastTab = mArchivedTabModel.getCount() == 1;
+                    mIsOpeningLastItem = getArchivedTabCount() == 1;
                     Tab tab = mArchivedTabModel.getTabById(tabId);
+                    assumeNonNull(tab);
                     mArchivedTabModelOrchestrator
                             .getTabArchiver()
                             .unarchiveAndRestoreTabs(
@@ -208,7 +303,11 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                                 // Post task to allow the tab to be unregistered.
                                 PostTask.postTask(
                                         TaskTraits.UI_DEFAULT,
-                                        () -> mOnTabSelectingListener.onTabSelecting(tab.getId()));
+                                        () -> {
+                                            if (mOnTabSelectingListener != null) {
+                                                mOnTabSelectingListener.onTabSelecting(tab.getId());
+                                            }
+                                        });
                                 RecordUserAction.record("Tabs.RestoreSingleTab");
                             });
                 }
@@ -219,6 +318,34 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                 @Override
                 public void onSettingChanged() {
                     updateIphPropertyModel();
+                }
+            };
+
+    private final TabGroupSyncService.Observer mTabGroupSyncObserver =
+            new TabGroupSyncService.Observer() {
+                @Override
+                public void onTabGroupUpdated(SavedTabGroup group, @TriggerSource int source) {
+                    if (group.archivalTimeMs != null) {
+                        refreshArchivedTabList();
+                    }
+                }
+
+                @Override
+                public void onTabGroupRemoved(LocalTabGroupId localId, @TriggerSource int source) {
+                    refreshArchivedTabList();
+
+                    if (mTabActionState == TabActionState.SELECTABLE) {
+                        moveToState(TabActionState.CLOSABLE);
+                    }
+                }
+
+                @Override
+                public void onTabGroupRemoved(String syncId, @TriggerSource int source) {
+                    refreshArchivedTabList();
+
+                    if (mTabActionState == TabActionState.SELECTABLE) {
+                        moveToState(TabActionState.CLOSABLE);
+                    }
                 }
             };
 
@@ -270,34 +397,41 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                 }
             };
 
-    private final @NonNull Activity mActivity;
-    private final @NonNull ArchivedTabModelOrchestrator mArchivedTabModelOrchestrator;
-    private final @NonNull TabModel mArchivedTabModel;
-    private final @NonNull BrowserControlsStateProvider mBrowserControlsStateProvider;
-    private final @NonNull TabContentManager mTabContentManager;
+    private final Activity mActivity;
+    private final ArchivedTabModelOrchestrator mArchivedTabModelOrchestrator;
+    private final TabModel mArchivedTabModel;
+    private final BrowserControlsStateProvider mBrowserControlsStateProvider;
+    private final TabContentManager mTabContentManager;
     private final @TabListMode int mMode;
-    private final @NonNull ViewGroup mRootView;
-    private final @NonNull SnackbarManager mSnackbarManager;
-    private final @NonNull TabCreator mRegularTabCreator;
-    private final @NonNull BackPressManager mBackPressManager;
-    private final @NonNull TabArchiveSettings mTabArchiveSettings;
-    private final @NonNull ModalDialogManager mModalDialogManager;
-    private final @NonNull UndoBarController mUndoBarController;
-    private final @NonNull ActionConfirmationDialog mActionConfirmationDialog;
-    private final @NonNull ViewGroup mDialogView;
-    private final @NonNull ViewGroup mTabSwitcherView;
-    private final @NonNull FadingShadowView mShadowView;
+    private final ViewGroup mRootView;
+    private final SnackbarManager mSnackbarManager;
+    private final TabCreator mRegularTabCreator;
+    private final BackPressManager mBackPressManager;
+    private final TabArchiveSettings mTabArchiveSettings;
+    private final ModalDialogManager mModalDialogManager;
+    private final SavedTabGroupUndoBarController mUndoBarController;
+    private final ActionConfirmationDialog mActionConfirmationDialog;
+    private final ViewGroup mDialogView;
+    private final ViewGroup mTabSwitcherView;
+    private final FadingShadowView mShadowView;
     private final @Nullable DesktopWindowStateManager mDesktopWindowStateManager;
-    private final @NonNull ObservableSupplier<EdgeToEdgeController> mEdgeToEdgeSupplier;
-    private @Nullable EdgeToEdgePadAdjuster mEdgeToEdgePadAdjuster;
+    private final MonotonicObservableSupplier<EdgeToEdgeController> mEdgeToEdgeSupplier;
+    private final @Nullable TabGroupSyncService mTabGroupSyncService;
+    private final Supplier<PaneManager> mPaneManagerSupplier;
+    private final Supplier<TabGroupUiActionHandler> mTabGroupUiActionHandlerSupplier;
+    private final NullableObservableSupplier<TabGroupModelFilter>
+            mCurrentTabGroupModelFilterSupplier;
+    private final DestroyChecker mDestroyChecker = new DestroyChecker();
+
+    private EdgeToEdgePadAdjuster mEdgeToEdgePadAdjuster;
     private TabListRecyclerView mDialogRecyclerView;
     private WeakReference<TabListRecyclerView> mTabSwitcherRecyclerView;
     private @TabActionState int mTabActionState = TabActionState.CLOSABLE;
-    private TabListEditorCoordinator mTabListEditorCoordinator;
-    private OnTabSelectingListener mOnTabSelectingListener;
-    private PropertyModel mIphMessagePropertyModel;
+    private @Nullable TabListEditorCoordinator mTabListEditorCoordinator;
+    private @Nullable OnTabSelectingListener mOnTabSelectingListener;
+    private @Nullable PropertyModel mIphMessagePropertyModel;
     private int mSnackbarOverrideToken;
-    private boolean mIsOpeningLastTab;
+    private boolean mIsOpeningLastItem;
     private boolean mIsShowing;
 
     /**
@@ -314,22 +448,31 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
      * @param modalDialogManager Used for managing the modal dialogs.
      * @param desktopWindowStateManager Manager to get desktop window and app header state.
      * @param edgeToEdgeSupplier Supplier for the {@link EdgeToEdgeController}.
+     * @param tabGroupSyncService The {@link TabGroupSyncService} used for tab group sync.
+     * @param paneManagerSupplier Used to switch and communicate with other panes.
+     * @param tabGroupUiActionHandlerSupplier Used to open hidden tab groups.
+     * @param currentTabGroupModelFilterSupplier The supplier of the current {@link
+     *     TabGroupModelFilter}.
      */
     public ArchivedTabsDialogCoordinator(
-            @NonNull Activity activity,
-            @NonNull ArchivedTabModelOrchestrator archivedTabModelOrchestrator,
-            @NonNull BrowserControlsStateProvider browserControlsStateProvider,
-            @NonNull TabContentManager tabContentManager,
+            Activity activity,
+            ArchivedTabModelOrchestrator archivedTabModelOrchestrator,
+            BrowserControlsStateProvider browserControlsStateProvider,
+            TabContentManager tabContentManager,
             @TabListMode int mode,
-            @NonNull ViewGroup rootView,
-            @NonNull ViewGroup tabSwitcherView,
-            @NonNull SnackbarManager snackbarManager,
-            @NonNull TabCreator regularTabCreator,
-            @NonNull BackPressManager backPressManager,
-            @NonNull TabArchiveSettings tabArchiveSettings,
-            @NonNull ModalDialogManager modalDialogManager,
+            ViewGroup rootView,
+            ViewGroup tabSwitcherView,
+            SnackbarManager snackbarManager,
+            TabCreator regularTabCreator,
+            BackPressManager backPressManager,
+            TabArchiveSettings tabArchiveSettings,
+            ModalDialogManager modalDialogManager,
             @Nullable DesktopWindowStateManager desktopWindowStateManager,
-            @NonNull ObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier) {
+            MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier,
+            @Nullable TabGroupSyncService tabGroupSyncService,
+            Supplier<PaneManager> paneManagerSupplier,
+            Supplier<TabGroupUiActionHandler> tabGroupUiActionHandlerSupplier,
+            NullableObservableSupplier<TabGroupModelFilter> currentTabGroupModelFilterSupplier) {
         mActivity = activity;
         mBrowserControlsStateProvider = browserControlsStateProvider;
         mTabContentManager = tabContentManager;
@@ -343,16 +486,15 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
         mDesktopWindowStateManager = desktopWindowStateManager;
 
         mArchivedTabModelOrchestrator = archivedTabModelOrchestrator;
-        mArchivedTabModel =
-                mArchivedTabModelOrchestrator
-                        .getTabModelSelector()
-                        .getModel(/* incognito= */ false);
+        TabModelSelectorBase tabModelSelector = mArchivedTabModelOrchestrator.getTabModelSelector();
+        assumeNonNull(tabModelSelector);
+        mArchivedTabModel = tabModelSelector.getModel(/* incognito= */ false);
         mUndoBarController =
-                new UndoBarController(
+                new SavedTabGroupUndoBarController(
                         mActivity,
-                        mArchivedTabModelOrchestrator.getTabModelSelector(),
+                        tabModelSelector,
                         /* snackbarManageable= */ this,
-                        /* dialogVisibilitySupplier= */ null);
+                        tabGroupSyncService);
         mTabSwitcherView = tabSwitcherView;
 
         // Inflate the dialog view and hook it up
@@ -373,15 +515,26 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
         mActionConfirmationDialog = new ActionConfirmationDialog(mActivity, mModalDialogManager);
 
         mEdgeToEdgeSupplier = edgeToEdgeSupplier;
-        if (EdgeToEdgeUtils.isDrawKeyNativePageToEdgeEnabled()) {
-            mEdgeToEdgePadAdjuster =
-                    EdgeToEdgeControllerFactory.createForViewAndObserveSupplier(
-                            getCloseAllTabsButtonContainer(), mEdgeToEdgeSupplier);
+        mEdgeToEdgePadAdjuster =
+                EdgeToEdgeControllerFactory.createForViewAndObserveSupplier(
+                        getCloseAllTabsButtonContainer(), mEdgeToEdgeSupplier);
+
+        mTabGroupSyncService = tabGroupSyncService;
+        mPaneManagerSupplier = paneManagerSupplier;
+        mTabGroupUiActionHandlerSupplier = tabGroupUiActionHandlerSupplier;
+        mCurrentTabGroupModelFilterSupplier = currentTabGroupModelFilterSupplier;
+
+        if (mTabGroupSyncService != null) {
+            mTabGroupSyncService.addObserver(mTabGroupSyncObserver);
         }
     }
 
     /** Hides the dialog. */
+    @SuppressWarnings("NullAway")
     public void destroy() {
+        mDestroyChecker.checkNotDestroyed();
+        mDestroyChecker.destroy();
+
         if (mTabListEditorCoordinator != null) {
             mRootView.removeView(mDialogView);
             mTabListEditorCoordinator.removeTabListItemSizeChangedObserver(
@@ -403,11 +556,15 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
             mOnTabSelectingListener = null;
         }
 
+        if (mTabGroupSyncService != null) {
+            mTabGroupSyncService.removeObserver(mTabGroupSyncObserver);
+        }
+
         mTabArchiveSettings.removeObserver(mTabArchiveSettingsObserver);
-        mUndoBarController.destroy();
     }
 
     private void tearDownTabListEditorCoordinator() {
+        assumeNonNull(mTabListEditorCoordinator);
         mTabListEditorCoordinator.destroy();
         mTabListEditorCoordinator = null;
     }
@@ -419,10 +576,17 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
      */
     public void show(OnTabSelectingListener onTabSelectingListener) {
         if (mIsShowing) return;
+        showInternal(onTabSelectingListener);
+    }
+
+    @Initializer
+    private void showInternal(OnTabSelectingListener onTabSelectingListener) {
         mIsShowing = true;
-        mTabSwitcherRecyclerView =
-                new WeakReference<>(mTabSwitcherView.findViewById(R.id.tab_list_recycler_view));
-        mTabSwitcherRecyclerView.get().setBlockTouchInput(true);
+        TabListRecyclerView tabListRecyclerView =
+                mTabSwitcherView.findViewById(R.id.tab_list_recycler_view);
+        assumeNonNull(tabListRecyclerView);
+        mTabSwitcherRecyclerView = new WeakReference<>(tabListRecyclerView);
+        tabListRecyclerView.setBlockTouchInput(true);
 
         boolean tabListFirstShown = false;
         if (mTabListEditorCoordinator == null) {
@@ -431,12 +595,16 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
         }
 
         mOnTabSelectingListener = onTabSelectingListener;
-        mArchivedTabModel.getTabCountSupplier().addObserver(mTabCountObserver);
-        mUndoBarController.initialize();
+        mArchivedTabModelOrchestrator
+                .getTabCountSupplier()
+                .addSyncObserverAndPostIfNonNull(mTabCountObserver);
 
         TabListEditorController controller = mTabListEditorCoordinator.getController();
         controller.setLifecycleObserver(mTabListEditorLifecycleObserver);
-        controller.show(TabModelUtils.convertTabListToListOfTabs(mArchivedTabModel), null);
+        controller.show(
+                TabModelUtils.convertTabListToListOfTabs(mArchivedTabModel),
+                getArchivedTabGroupSyncIds(),
+                /* recyclerViewPosition= */ null);
         controller.setNavigationProvider(mNavigationProvider);
         mTabListEditorCoordinator.overrideContentDescriptions(
                 R.string.accessibility_archived_tabs_dialog,
@@ -460,8 +628,8 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
         if (mTabArchiveSettings.shouldShowDialogIph()) {
             if (tabListFirstShown) {
                 mTabListEditorCoordinator.registerItemType(
-                        TabProperties.UiType.MESSAGE,
-                        new LayoutViewBuilder(R.layout.resizable_tab_grid_message_card_item),
+                        UiType.ARCHIVED_TABS_IPH_MESSAGE,
+                        new LayoutViewBuilder<>(R.layout.resizable_tab_grid_message_card_item),
                         ResizableMessageCardViewBinder::bind);
             }
             mIphMessagePropertyModel =
@@ -469,7 +637,7 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                             mActivity, this::onIphReviewClicked, this::onIphDismissClicked);
             updateIphPropertyModel();
             mTabListEditorCoordinator.addSpecialListItem(
-                    0, UiType.MESSAGE, mIphMessagePropertyModel);
+                    0, UiType.ARCHIVED_TABS_IPH_MESSAGE, mIphMessagePropertyModel);
             mTabListEditorCoordinator.addTabListItemSizeChangedObserver(
                     mTabListItemSizeChangedObserver);
             RecordUserAction.record("Tabs.ArchivedTabsDialogIphShown");
@@ -486,8 +654,11 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
 
         mDialogView.post(
                 () -> {
+                    int dialogViewWidth = mDialogView.getWidth();
+                    int translationFactor =
+                            LocalizationUtils.isLayoutRtl() ? -dialogViewWidth : dialogViewWidth;
                     mDialogView.setVisibility(View.VISIBLE);
-                    mDialogView.setTranslationX(mDialogView.getWidth());
+                    mDialogView.setTranslationX(translationFactor);
 
                     AnimatorSet animatorSet = new AnimatorSet();
                     animatorSet.setDuration(duration);
@@ -499,14 +670,15 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
     }
 
     private List<Animator> getAnimateInAnimators() {
+        int tabSwitcherViewWidth = mTabSwitcherView.getWidth();
+        int translationFactor =
+                LocalizationUtils.isLayoutRtl() ? tabSwitcherViewWidth : -tabSwitcherViewWidth;
         List<Animator> animators = new ArrayList<>(2);
         ObjectAnimator animator = ObjectAnimator.ofFloat(mDialogView, View.TRANSLATION_X, 0f);
         animator.setInterpolator(Interpolators.ACCELERATE_INTERPOLATOR);
         animators.add(animator);
 
-        animator =
-                ObjectAnimator.ofFloat(
-                        mTabSwitcherView, View.TRANSLATION_X, -mTabSwitcherView.getWidth());
+        animator = ObjectAnimator.ofFloat(mTabSwitcherView, View.TRANSLATION_X, translationFactor);
         animator.setInterpolator(Interpolators.ACCELERATE_INTERPOLATOR);
         animators.add(animator);
 
@@ -533,9 +705,12 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
     }
 
     private List<Animator> getAnimateOutAnimators() {
+        int dialogViewWidth = mDialogView.getWidth();
+        int translationFactor =
+                LocalizationUtils.isLayoutRtl() ? -dialogViewWidth : dialogViewWidth;
         List<Animator> animators = new ArrayList<>(2);
         ObjectAnimator animator =
-                ObjectAnimator.ofFloat(mDialogView, View.TRANSLATION_X, mDialogView.getWidth());
+                ObjectAnimator.ofFloat(mDialogView, View.TRANSLATION_X, translationFactor);
         animator.setInterpolator(Interpolators.ACCELERATE_INTERPOLATOR);
         animators.add(animator);
 
@@ -550,28 +725,38 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
         animateOut(
                 animationDuration,
                 () -> {
-                    mTabListEditorCoordinator.removeTabListItemSizeChangedObserver(
-                            mTabListItemSizeChangedObserver);
-                    TabListEditorController controller = mTabListEditorCoordinator.getController();
-                    controller.hide();
+                    // The mTabListEditorCoordinator may be teared down and destroyed after
+                    // the animation finished.
+                    if (mTabListEditorCoordinator != null) {
+                        mTabListEditorCoordinator.removeTabListItemSizeChangedObserver(
+                                mTabListItemSizeChangedObserver);
+                        TabListEditorController controller =
+                                mTabListEditorCoordinator.getController();
+                        controller.hide();
+                    }
                     animationFinishCallback.run();
                 });
     }
 
     void hideInternal() {
+        assumeNonNull(mTabListEditorCoordinator);
         TabListEditorController controller = mTabListEditorCoordinator.getController();
         controller.setLifecycleObserver(null);
         mBackPressManager.removeHandler(mTabListEditorCoordinator.getController());
         mTabArchiveSettings.removeObserver(mTabArchiveSettingsObserver);
-        mArchivedTabModel.getTabCountSupplier().removeObserver(mTabCountObserver);
+        mArchivedTabModelOrchestrator.getTabCountSupplier().removeObserver(mTabCountObserver);
         mSnackbarOverrideToken = TokenHolder.INVALID_TOKEN;
         mIsShowing = false;
-        mTabSwitcherRecyclerView.get().setBlockTouchInput(false);
+        TabListRecyclerView recyclerView = mTabSwitcherRecyclerView.get();
+        if (recyclerView != null) {
+            recyclerView.setBlockTouchInput(false);
+        }
         mTabSwitcherRecyclerView.clear();
     }
 
     void moveToState(@TabActionState int tabActionState) {
         mTabActionState = tabActionState;
+        if (mTabListEditorCoordinator == null) return;
         mTabListEditorCoordinator.getController().setTabActionState(mTabActionState);
         updateTitle();
 
@@ -590,7 +775,8 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
 
     @VisibleForTesting
     void updateTitle() {
-        int numInactiveTabs = mArchivedTabModel.getCount();
+        if (mTabListEditorCoordinator == null) return;
+        int numInactiveTabs = getArchivedTabCount();
         String title =
                 mActivity
                         .getResources()
@@ -601,6 +787,7 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
         mTabListEditorCoordinator.getController().setToolbarTitle(title);
     }
 
+    @EnsuresNonNull("mTabListEditorCoordinator")
     private void createTabListEditorCoordinator() {
         mTabListEditorCoordinator =
                 new TabListEditorCoordinator(
@@ -608,41 +795,58 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                         mRootView,
                         /* parentView= */ mDialogView.findViewById(R.id.tab_list_editor_container),
                         mBrowserControlsStateProvider,
-                        mArchivedTabModelOrchestrator
-                                .getTabModelSelector()
-                                .getTabGroupModelFilterProvider()
+                        assumeNonNull(mArchivedTabModelOrchestrator.getTabModelSelector())
                                 .getCurrentTabGroupModelFilterSupplier(),
                         mTabContentManager,
-                        /* clientTabListRecyclerViewPositionSetter= */ null,
+                        /* clientTabListRecyclerViewPositionSetter= */ CallbackUtils
+                                .emptyCallback(),
                         mMode,
                         /* displayGroups= */ true,
                         mSnackbarManager,
                         /* bottomSheetController= */ null,
                         TabProperties.TabActionState.CLOSABLE,
-                        mGridCardOnCLickListenerProvider,
+                        mGridCardOnClickListenerProvider,
                         mModalDialogManager,
                         mDesktopWindowStateManager,
-                        /* edgeToEdgeSupplier= */ null);
+                        /* edgeToEdgeSupplier= */ null,
+                        CreationMode.FULL_SCREEN,
+                        /* itemPickerSelectionHandler= */ null,
+                        mUndoBarController,
+                        COMPONENT_NAME,
+                        TabListEditorCoordinator.UNLIMITED_SELECTION,
+                        /* isSingleContextMode= */ false);
     }
 
     @VisibleForTesting
     void onCloseAllInactiveTabsButtonClicked(View view) {
         int tabCount = mArchivedTabModel.getCount();
+        List<String> archivedTabGroupSyncIds = getArchivedTabGroupSyncIds();
+        int tabGroupTabsCount = getSyncedTabGroupTabsCount(archivedTabGroupSyncIds);
         showCloseAllArchivedTabsConfirmation(
-                tabCount,
+                tabCount + tabGroupTabsCount,
+                archivedTabGroupSyncIds,
                 () -> {
                     RecordHistogram.recordCount1000Histogram(
                             "Tabs.CloseAllArchivedTabs.TabCount", tabCount);
                     RecordUserAction.record("Tabs.CloseAllArchivedTabsMenuItem");
+                    RecordHistogram.recordCount1000Histogram(
+                            "TabGroups.CloseAllArchivedTabGroups.TabGroupCount",
+                            archivedTabGroupSyncIds.size());
+                    RecordHistogram.recordCount1000Histogram(
+                            "TabGroups.CloseAllArchivedTabGroups.TabGroupTabCount",
+                            tabGroupTabsCount);
                 });
     }
 
     /**
      * Shows a confirmation dialog when the close operation cannot be undone.
      *
+     * @param tabCount Total number of tabs to be closed.
+     * @param archivedTabGroupSyncIds The syncIds representing {@link SavedTabGroup}s to be closed.
      * @param onConfirmRunnable A runnable which is run if the dialog is confirmed.
      */
-    private void showCloseAllArchivedTabsConfirmation(int tabCount, Runnable onConfirmRunnable) {
+    private void showCloseAllArchivedTabsConfirmation(
+            int tabCount, List<String> archivedTabGroupSyncIds, Runnable onConfirmRunnable) {
         Function<Resources, String> titleResolver =
                 (res) -> {
                     return res.getQuantityString(
@@ -673,13 +877,18 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                                                 .allowUndo(false)
                                                 .build(),
                                         /* allowDialog= */ false);
+                        closeArchivedTabGroups(archivedTabGroupSyncIds);
                         onConfirmRunnable.run();
                     }
                     return DialogDismissType.DISMISS_IMMEDIATELY;
                 });
     }
 
-    private void restoreArchivedTabs(List<Tab> tabs) {
+    private int getArchivedTabCount() {
+        return mArchivedTabModelOrchestrator.getTabCountSupplier().get();
+    }
+
+    private void restoreArchivedTabs(List<Tab> tabs, List<String> tabGroupSyncIds) {
         mArchivedTabModelOrchestrator
                 .getTabArchiver()
                 .unarchiveAndRestoreTabs(
@@ -687,6 +896,14 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                         tabs,
                         /* updateTimestamp= */ true,
                         /* areTabsBeingOpened= */ false);
+        for (String syncId : tabGroupSyncIds) {
+            mTabGroupUiActionHandlerSupplier.get().openTabGroup(syncId);
+            if (mTabListEditorCoordinator != null) {
+                mTabListEditorCoordinator.removeListItem(
+                        UiType.TAB_GROUP,
+                        TabListEditorItemSelectionId.createTabGroupSyncId(syncId));
+            }
+        }
     }
 
     private void onIphReviewClicked() {
@@ -697,41 +914,112 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
 
     private void onIphDismissClicked(@MessageType int messageType) {
         mTabArchiveSettings.markDialogIphDismissed();
-        mTabListEditorCoordinator.removeSpecialListItem(
-                UiType.MESSAGE, MessageService.MessageType.ARCHIVED_TABS_IPH_MESSAGE);
+        if (mTabListEditorCoordinator != null) {
+            mTabListEditorCoordinator.removeSpecialListItem(
+                    UiType.ARCHIVED_TABS_IPH_MESSAGE, MessageType.ARCHIVED_TABS_IPH_MESSAGE);
+        }
+
         RecordUserAction.record("Tabs.ArchivedTabsDialogIphDismissed");
     }
 
     private void updateIphPropertyModel() {
         if (mIphMessagePropertyModel == null) return;
+        mIphMessagePropertyModel.set(
+                MessageCardViewProperties.DESCRIPTION_TEXT,
+                getIphDescription(mActivity, mTabArchiveSettings));
+    }
 
-        int archiveTimeDeltaDays = mTabArchiveSettings.getArchiveTimeDeltaDays();
-        int autoDeleteTimeDeletaDays = mTabArchiveSettings.getAutoDeleteTimeDeltaDays();
+    private void refreshArchivedTabList() {
+        if (mTabListEditorCoordinator == null) return;
+        mTabListEditorCoordinator.resetWithListOfTabs(
+                TabModelUtils.convertTabListToListOfTabs(mArchivedTabModel),
+                getArchivedTabGroupSyncIds(),
+                /* quickMode= */ false);
+        if (mTabArchiveSettings.shouldShowDialogIph()) {
+            assumeNonNull(mIphMessagePropertyModel);
+            mTabListEditorCoordinator.addSpecialListItem(
+                    0, UiType.ARCHIVED_TABS_IPH_MESSAGE, mIphMessagePropertyModel);
+        }
+    }
+
+    @VisibleForTesting
+    public static CharSequence getIphDescription(
+            Context context, TabArchiveSettings tabArchiveSettings) {
+        int archiveTimeDeltaDays = tabArchiveSettings.getArchiveTimeDeltaDays();
+        int autoDeleteTimeDeltaMonths = tabArchiveSettings.getAutoDeleteTimeDeltaMonths();
         String settingsTitle =
-                mActivity.getString(R.string.archived_tab_iph_card_subtitle_settings_title);
+                context.getString(R.string.archived_tab_iph_card_subtitle_settings_title);
         // The auto-delete section is blank when the feature param is disabled.
         String autoDeleteTitle =
-                mTabArchiveSettings.isAutoDeleteEnabled()
-                        ? mActivity.getString(
+                tabArchiveSettings.isAutoDeleteEnabled()
+                        ? context.getString(
                                 R.string.archived_tab_iph_card_subtitle_autodelete_section,
-                                autoDeleteTimeDeletaDays)
+                                autoDeleteTimeDeltaMonths)
                         : "";
+        int iphCardSubtitleRes = R.string.archived_tab_iph_card_subtitle_with_tab_groups;
         String description =
-                mActivity.getString(
-                        R.string.archived_tab_iph_card_subtitle,
-                        archiveTimeDeltaDays,
-                        autoDeleteTitle,
-                        settingsTitle);
+                context.getString(
+                        iphCardSubtitleRes, archiveTimeDeltaDays, autoDeleteTitle, settingsTitle);
+
         SpannableString ss = new SpannableString(description);
         ForegroundColorSpan fcs =
-                new ForegroundColorSpan(SemanticColorUtils.getDefaultTextColorAccent1(mActivity));
+                new ForegroundColorSpan(SemanticColorUtils.getDefaultTextColorAccent1(context));
         ss.setSpan(
                 fcs,
                 description.indexOf(settingsTitle),
                 description.indexOf(settingsTitle) + settingsTitle.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return ss;
+    }
 
-        mIphMessagePropertyModel.set(MessageCardViewProperties.DESCRIPTION_TEXT, ss);
+    private List<String> getArchivedTabGroupSyncIds() {
+        if (mTabGroupSyncService == null) {
+            return Collections.emptyList();
+        }
+
+        List<String> tabGroupSyncIds = new ArrayList<>();
+        for (String syncGroupId : mTabGroupSyncService.getAllGroupIds()) {
+            SavedTabGroup savedTabGroup = mTabGroupSyncService.getGroup(syncGroupId);
+
+            if (savedTabGroup != null) {
+                if (savedTabGroup.archivalTimeMs != null) {
+                    tabGroupSyncIds.add(syncGroupId);
+                }
+            }
+        }
+
+        return tabGroupSyncIds;
+    }
+
+    private int getSyncedTabGroupTabsCount(List<String> archivedTabGroupSyncIds) {
+        if (mTabGroupSyncService == null) return 0;
+
+        int tabGroupTabCount = 0;
+        for (String syncGroupId : archivedTabGroupSyncIds) {
+            SavedTabGroup savedTabGroup = mTabGroupSyncService.getGroup(syncGroupId);
+
+            if (savedTabGroup != null) {
+                assert !savedTabGroup.savedTabs.isEmpty();
+                tabGroupTabCount += savedTabGroup.savedTabs.size();
+            }
+        }
+
+        return tabGroupTabCount;
+    }
+
+    private void closeArchivedTabGroups(List<String> archivedTabGroupSyncIds) {
+        if (mTabGroupSyncService != null) {
+            for (String syncGroupId : archivedTabGroupSyncIds) {
+                mTabGroupSyncService.updateArchivalStatus(syncGroupId, false);
+                if (mTabListEditorCoordinator != null) {
+                    mTabListEditorCoordinator.removeListItem(
+                            UiType.TAB_GROUP,
+                            TabListEditorItemSelectionId.createTabGroupSyncId(syncGroupId));
+                }
+            }
+
+            moveToState(TabActionState.CLOSABLE);
+        }
     }
 
     // SnackbarManageable implementation.
@@ -759,6 +1047,10 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
         return mDialogView;
     }
 
+    GridCardOnClickListenerProvider getGridCardOnClickListenerProviderForTesting() {
+        return mGridCardOnClickListenerProvider;
+    }
+
     /** Returns the Edge to edge pad adjuster. */
     @Nullable
     EdgeToEdgePadAdjuster getEdgeToEdgePadAdjusterForTesting() {
@@ -768,5 +1060,9 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
     @VisibleForTesting
     FrameLayout getCloseAllTabsButtonContainer() {
         return mDialogView.findViewById(R.id.close_all_tabs_button_container);
+    }
+
+    DestroyChecker getDestroyCheckerForTesting() {
+        return mDestroyChecker;
     }
 }

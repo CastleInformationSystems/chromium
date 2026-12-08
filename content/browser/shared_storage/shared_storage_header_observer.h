@@ -5,7 +5,6 @@
 #ifndef CONTENT_BROWSER_SHARED_STORAGE_SHARED_STORAGE_HEADER_OBSERVER_H_
 #define CONTENT_BROWSER_SHARED_STORAGE_SHARED_STORAGE_HEADER_OBSERVER_H_
 
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,9 +21,6 @@
 #include "url/origin.h"
 
 namespace content {
-
-using AccessType =
-    SharedStorageRuntimeManager::SharedStorageObserverInterface::AccessType;
 
 // Receives notifications from `StoragePartitionImpl` when a parsed
 // "Shared-Storage-Write" header is received from the network service. The
@@ -120,11 +116,6 @@ class CONTENT_EXPORT SharedStorageHeaderObserver {
       NavigationOrDocumentHandle* navigation_or_document_handle,
       const url::Origin& request_origin,
       std::string* out_debug_message = nullptr);
-
-  void NotifySharedStorageAccessed(AccessType type,
-                                   FrameTreeNodeId main_frame_id,
-                                   const url::Origin& request_origin,
-                                   const SharedStorageEventParams& params);
 
   // `storage_partition_` owns `this`, so it will outlive `this`.
   raw_ptr<StoragePartitionImpl> storage_partition_;

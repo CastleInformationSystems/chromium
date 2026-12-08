@@ -73,10 +73,10 @@ void PolicyStatusProvider::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-base::Value::Dict PolicyStatusProvider::GetStatus() {
+base::DictValue PolicyStatusProvider::GetStatus() {
   // This method is called when the client is not enrolled.
   // Thus return an empty dictionary.
-  return base::Value::Dict();
+  return base::DictValue();
 }
 
 void PolicyStatusProvider::NotifyStatusChange() {
@@ -85,7 +85,7 @@ void PolicyStatusProvider::NotifyStatusChange() {
 }
 
 // static
-base::Value::Dict PolicyStatusProvider::GetStatusFromCore(
+base::DictValue PolicyStatusProvider::GetStatusFromCore(
     const CloudPolicyCore* core) {
   const CloudPolicyStore* store = core->store();
   const CloudPolicyClient* client = core->client();
@@ -95,28 +95,14 @@ base::Value::Dict PolicyStatusProvider::GetStatusFromCore(
   const std::u16string status = GetPolicyStatusFromStore(store, client);
 
   const em::PolicyData* policy = store->policy();
-  base::Value::Dict dict = GetStatusFromPolicyData(policy);
+  base::DictValue dict = GetStatusFromPolicyData(policy);
 
-  base::TimeDelta refresh_interval = base::Milliseconds(
-      refresh_scheduler ? refresh_scheduler->GetActualRefreshDelay()
-                        : CloudPolicyRefreshScheduler::kDefaultRefreshDelayMs);
-
-  const bool is_push_available =
-      refresh_scheduler && refresh_scheduler->invalidations_available();
+  SetPolicyPushAndRefreshStatus(dict, refresh_scheduler);
 
   bool no_error = store->status() == CloudPolicyStore::STATUS_OK && client &&
                   client->last_dm_status() == DM_STATUS_SUCCESS;
   dict.Set("error", !no_error);
-  dict.Set("policiesPushAvailable", is_push_available);
   dict.Set("status", status);
-  // If push is on, policy update will be done via push. Hide policy fetch
-  // interval label to prevent users from misunderstanding.
-  if (!is_push_available) {
-    dict.Set(
-        "refreshInterval",
-        ui::TimeFormat::Simple(ui::TimeFormat::FORMAT_DURATION,
-                               ui::TimeFormat::LENGTH_SHORT, refresh_interval));
-  }
   base::Time last_refresh_time =
       policy && policy->has_timestamp()
           ? base::Time::FromMillisecondsSinceUnixEpoch(policy->timestamp())
@@ -124,8 +110,10 @@ base::Value::Dict PolicyStatusProvider::GetStatusFromCore(
   dict.Set("timeSinceLastRefresh",
            GetTimeSinceLastActionString(last_refresh_time));
 
-  // In case state_keys aren't available, we have no scheduler. See also
-  // DeviceCloudPolicyInitializer::TryToCreateClient and b/181140445.
+  // In case of ChromeOS device policies, if state keys are supported but not
+  // available, there is no scheduler, see
+  // `DeviceCloudPolicyInitializer::TryToStartConnection` and
+  // `DeviceCloudPolicyManagerAsh::StartConnection`.
   base::Time last_fetch_attempted_time =
       refresh_scheduler ? refresh_scheduler->last_refresh() : base::Time();
   dict.Set("timeSinceLastFetchAttempt",
@@ -134,9 +122,9 @@ base::Value::Dict PolicyStatusProvider::GetStatusFromCore(
 }
 
 // static
-base::Value::Dict PolicyStatusProvider::GetStatusFromPolicyData(
+base::DictValue PolicyStatusProvider::GetStatusFromPolicyData(
     const em::PolicyData* policy) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   if (!policy) {
     dict.Set(kClientIdKey, std::string());
     dict.Set(kUsernameKey, std::string());
@@ -163,8 +151,30 @@ base::Value::Dict PolicyStatusProvider::GetStatusFromPolicyData(
 }
 
 // static
+void PolicyStatusProvider::SetPolicyPushAndRefreshStatus(
+    base::DictValue& status,
+    const CloudPolicyRefreshScheduler* refresh_scheduler) {
+  const base::TimeDelta refresh_interval = base::Milliseconds(
+      refresh_scheduler ? refresh_scheduler->GetActualRefreshDelay()
+                        : CloudPolicyRefreshScheduler::kDefaultRefreshDelayMs);
+
+  const bool is_push_available =
+      refresh_scheduler && refresh_scheduler->invalidations_available();
+
+  status.Set("policiesPushAvailable", is_push_available);
+  // If push is on, policy update will be done via push. Hide policy fetch
+  // interval label to prevent users from misunderstanding.
+  if (!is_push_available) {
+    status.Set(
+        "refreshInterval",
+        ui::TimeFormat::Simple(ui::TimeFormat::FORMAT_DURATION,
+                               ui::TimeFormat::LENGTH_SHORT, refresh_interval));
+  }
+}
+
+// static
 void PolicyStatusProvider::UpdateLastReportTimestamp(
-    base::Value::Dict& status,
+    base::DictValue& status,
     PrefService* prefs,
     const std::string& report_timestamp_pref_path) {
   if (prefs->HasPrefPath(report_timestamp_pref_path)) {

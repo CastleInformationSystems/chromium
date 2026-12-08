@@ -4,12 +4,16 @@
 
 #include "third_party/blink/renderer/core/layout/ink_overflow.h"
 
+#include "third_party/blink/renderer/core/editing/editing_utilities.h"
 #include "third_party/blink/renderer/core/editing/markers/custom_highlight_marker.h"
 #include "third_party/blink/renderer/core/editing/markers/document_marker.h"
 #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
+#include "third_party/blink/renderer/core/editing/visible_selection.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/highlight/highlight_style_utils.h"
 #include "third_party/blink/renderer/core/layout/geometry/logical_rect.h"
 #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
+#include "third_party/blink/renderer/core/layout/inline/caret_rect.h"
 #include "third_party/blink/renderer/core/layout/inline/fragment_item.h"
 #include "third_party/blink/renderer/core/layout/text_decoration_offset.h"
 #include "third_party/blink/renderer/core/paint/highlight_painter.h"
@@ -74,12 +78,7 @@ InkOverflow::InkOverflow(Type source_type, const InkOverflow& source) {
       static_assert(sizeof(outsets_) == sizeof(single_),
                     "outsets should be the size of a pointer");
       single_ = source.single_;
-#if DCHECK_IS_ON()
-      for (wtf_size_t i = 0; i < std::size(outsets_); ++i) {
-        // TODO(crbug.com/351564777): Resolve a buffer safety issue.
-        UNSAFE_TODO(DCHECK_EQ(outsets_[i], source.outsets_[i]));
-      }
-#endif
+      DCHECK(base::span(outsets_) == base::span(source.outsets_));
       break;
     case Type::kSelf:
     case Type::kContents:
@@ -105,12 +104,7 @@ InkOverflow::InkOverflow(Type source_type, InkOverflow&& source) {
       static_assert(sizeof(outsets_) == sizeof(single_),
                     "outsets should be the size of a pointer");
       single_ = source.single_;
-#if DCHECK_IS_ON()
-      for (wtf_size_t i = 0; i < std::size(outsets_); ++i) {
-        // TODO(crbug.com/351564777): Resolve a buffer safety issue.
-        UNSAFE_TODO(DCHECK_EQ(outsets_[i], source.outsets_[i]));
-      }
-#endif
+      DCHECK(base::span(outsets_) == base::span(source.outsets_));
       break;
     case Type::kSelf:
     case Type::kContents:
@@ -148,16 +142,11 @@ InkOverflow::Type InkOverflow::Reset(Type type, Type new_type) {
 }
 
 PhysicalRect InkOverflow::FromOutsets(const PhysicalSize& size) const {
-  // TODO(crbug.com/351564777): Resolve a buffer safety issue.
-  const LayoutUnit left_outset(
-      LayoutUnit::FromRawValue(UNSAFE_TODO(outsets_[0])));
-  const LayoutUnit top_outset(
-      LayoutUnit::FromRawValue(UNSAFE_TODO(outsets_[1])));
+  const LayoutUnit left_outset(LayoutUnit::FromRawValue(outsets_[0]));
+  const LayoutUnit top_outset(LayoutUnit::FromRawValue(outsets_[1]));
   return {-left_outset, -top_outset,
-          left_outset + size.width +
-              LayoutUnit::FromRawValue(UNSAFE_TODO(outsets_[2])),
-          top_outset + size.height +
-              LayoutUnit::FromRawValue(UNSAFE_TODO(outsets_[3]))};
+          left_outset + size.width + LayoutUnit::FromRawValue(outsets_[2]),
+          top_outset + size.height + LayoutUnit::FromRawValue(outsets_[3])};
 }
 
 PhysicalRect InkOverflow::Self(Type type, const PhysicalSize& size) const {
@@ -255,10 +244,9 @@ bool InkOverflow::TrySetOutsets(Type type,
     return false;
   Reset(type);
   outsets_[0] = left_outset.RawValue();
-  // TODO(crbug.com/351564777): Resolve a buffer safety issue.
-  UNSAFE_TODO(outsets_[1]) = top_outset.RawValue();
-  UNSAFE_TODO(outsets_[2]) = right_outset.RawValue();
-  UNSAFE_TODO(outsets_[3]) = bottom_outset.RawValue();
+  outsets_[1] = top_outset.RawValue();
+  outsets_[2] = right_outset.RawValue();
+  outsets_[3] = bottom_outset.RawValue();
   return true;
 }
 
@@ -488,6 +476,10 @@ std::optional<PhysicalRect> InkOverflow::ComputeTextInkOverflow(
     ExpandForShadowOverflow(ink_overflow, *text_shadow, writing_mode);
   }
 
+  if (RuntimeEnabledFeatures::CSSCaretShapeEnabled()) {
+    ink_overflow = ComputeCaretOverflow(cursor, style, ink_overflow);
+  }
+
   PhysicalRect local_ink_overflow =
       WritingModeConverter({writing_mode, TextDirection::kLtr},
                            rect_in_container.size)
@@ -500,6 +492,32 @@ std::optional<PhysicalRect> InkOverflow::ComputeTextInkOverflow(
 
   local_ink_overflow.Unite({{}, rect_in_container.size});
   return local_ink_overflow;
+}
+
+// static
+LogicalRect InkOverflow::ComputeCaretOverflow(
+    const InlineCursor& cursor,
+    const ComputedStyle& style,
+    const LogicalRect& ink_overflow_in) {
+  LogicalRect ink_overflow = ink_overflow_in;
+  CaretShape caret_shape = GetCaretShapeFromComputedStyle(style);
+
+  // Care-shape applies to text or elements that accept text input.
+  const LayoutObject* layout_object = cursor.Current().GetLayoutObject();
+  const Node* node = layout_object->GetNode();
+  const PhysicalBoxFragment* box_fragment = cursor.Current().BoxFragment();
+  const LocalFrame* frame = layout_object->GetFrame();
+  // Keep the behaviour of bar shape as it is.
+  if (caret_shape != CaretShape::kBar && node && IsEditable(*node) && frame &&
+      box_fragment && frame->Selection().ShouldPaintCaret(*box_fragment))
+      [[unlikely]] {
+    unsigned offset = cursor.Current().TextEndOffset();
+    LogicalRect caret_rect =
+        GetCaretRectAtTextOffset(cursor, offset, caret_shape);
+    ink_overflow.Unite(caret_rect);
+  }
+
+  return ink_overflow;
 }
 
 // static
@@ -584,7 +602,7 @@ LogicalRect InkOverflow::ComputeDecorationOverflow(
       fragment_item->IsGeneratedText()) {
     return accumulated_bound;
   }
-  const LayoutObject* layout_object = cursor.CurrentMutableLayoutObject();
+  const LayoutObject* layout_object = cursor.Current().GetLayoutObject();
   DCHECK(layout_object);
   Text* text_node = DynamicTo<Text>(layout_object->GetNode());
   // ::first-letter passes the IsGeneratedText check but has no text node.
@@ -606,8 +624,8 @@ LogicalRect InkOverflow::ComputeDecorationOverflow(
   if (!target_markers.empty()) {
     LogicalRect target_bound = ComputeMarkerOverflow(
         target_markers, DocumentMarker::kTextFragment, fragment_item,
-        fragment_dom_offsets, text_node, style, scaled_font, container_offset,
-        ink_overflow, inline_context, writing_mode);
+        fragment_dom_offsets, text_node, *layout_object, style, scaled_font,
+        container_offset, ink_overflow, inline_context, writing_mode);
     accumulated_bound.Unite(target_bound);
   }
 
@@ -616,8 +634,9 @@ LogicalRect InkOverflow::ComputeDecorationOverflow(
       fragment_dom_offsets.end);
   if (!custom_markers.empty()) {
     LogicalRect custom_bound = ComputeCustomHighlightOverflow(
-        custom_markers, fragment_item, fragment_dom_offsets, text_node, style,
-        scaled_font, container_offset, ink_overflow, inline_context);
+        custom_markers, fragment_item, fragment_dom_offsets, text_node,
+        *layout_object, style, scaled_font, container_offset, ink_overflow,
+        inline_context);
     accumulated_bound.Unite(custom_bound);
   }
 
@@ -627,8 +646,8 @@ LogicalRect InkOverflow::ComputeDecorationOverflow(
   if (!spelling_markers.empty()) {
     LogicalRect spelling_bound = ComputeMarkerOverflow(
         spelling_markers, DocumentMarker::kSpelling, fragment_item,
-        fragment_dom_offsets, text_node, style, scaled_font, container_offset,
-        ink_overflow, inline_context, writing_mode);
+        fragment_dom_offsets, text_node, *layout_object, style, scaled_font,
+        container_offset, ink_overflow, inline_context, writing_mode);
     accumulated_bound.Unite(spelling_bound);
   }
 
@@ -638,8 +657,8 @@ LogicalRect InkOverflow::ComputeDecorationOverflow(
   if (!grammar_markers.empty()) {
     LogicalRect grammar_bound = ComputeMarkerOverflow(
         grammar_markers, DocumentMarker::kGrammar, fragment_item,
-        fragment_dom_offsets, text_node, style, scaled_font, container_offset,
-        ink_overflow, inline_context, writing_mode);
+        fragment_dom_offsets, text_node, *layout_object, style, scaled_font,
+        container_offset, ink_overflow, inline_context, writing_mode);
     accumulated_bound.Unite(grammar_bound);
   }
   return accumulated_bound;
@@ -665,22 +684,26 @@ LogicalRect InkOverflow::ComputeAppliedDecorationOverflow(
   gfx::RectF accumulated_bound;
   for (wtf_size_t i = 0; i < decoration_info.AppliedDecorationCount(); i++) {
     decoration_info.SetDecorationIndex(i);
+    if (!decoration_info.FontData()) {
+      continue;
+    }
     if (decoration_info.HasUnderline()) {
-      decoration_info.SetUnderlineLineData(decoration_offset);
-      accumulated_bound.Union(decoration_info.Bounds());
+      accumulated_bound.Union(DecorationLinePainter::Bounds(
+          decoration_info.ComputeUnderlineLineData(decoration_offset)));
     }
     if (decoration_info.HasOverline()) {
-      decoration_info.SetOverlineLineData(decoration_offset);
-      accumulated_bound.Union(decoration_info.Bounds());
+      accumulated_bound.Union(DecorationLinePainter::Bounds(
+          decoration_info.ComputeOverlineLineData(decoration_offset)));
     }
     if (decoration_info.HasLineThrough()) {
-      decoration_info.SetLineThroughLineData();
-      accumulated_bound.Union(decoration_info.Bounds());
+      accumulated_bound.Union(DecorationLinePainter::Bounds(
+          decoration_info.ComputeLineThroughLineData()));
     }
     if (decoration_info.HasSpellingError() ||
         decoration_info.HasGrammarError()) {
-      decoration_info.SetSpellingOrGrammarErrorLineData(decoration_offset);
-      accumulated_bound.Union(decoration_info.Bounds());
+      accumulated_bound.Union(DecorationLinePainter::Bounds(
+          decoration_info.ComputeSpellingOrGrammarErrorLineData(
+              decoration_offset)));
     }
   }
   // Adjust the container coordinate system to the local coordinate system.
@@ -694,6 +717,7 @@ LogicalRect InkOverflow::ComputeMarkerOverflow(
     const FragmentItem* fragment_item,
     const TextOffsetRange& fragment_dom_offsets,
     Text* text_node,
+    const LayoutObject& layout_object,
     const ComputedStyle& style,
     const Font& scaled_font,
     const PhysicalOffset& offset_in_container,
@@ -703,7 +727,7 @@ LogicalRect InkOverflow::ComputeMarkerOverflow(
   DCHECK(!fragment_item->IsSvgText());
   LogicalRect accumulated_bound = ink_overflow;
   auto* pseudo_style = HighlightStyleUtils::HighlightPseudoStyle(
-      text_node, style, HighlightPainter::PseudoFor(type));
+      style, HighlightPainter::PseudoFor(type));
   const ShadowList* text_shadow =
       pseudo_style ? pseudo_style->TextShadow() : nullptr;
   bool has_pseudo_decorations =
@@ -711,8 +735,9 @@ LogicalRect InkOverflow::ComputeMarkerOverflow(
   bool is_spelling_or_grammar =
       type == DocumentMarker::kSpelling || type == DocumentMarker::kGrammar;
   if (has_pseudo_decorations || is_spelling_or_grammar || text_shadow) {
-    MarkerRangeMappingContext mapping_context(*text_node, fragment_dom_offsets);
-    for (auto marker : markers) {
+    MarkerRangeMappingContext mapping_context(*text_node, layout_object,
+                                              fragment_dom_offsets);
+    for (const auto& marker : markers) {
       std::optional<TextOffsetRange> marker_offsets =
           mapping_context.GetTextContentOffsets(*marker);
       if (!marker_offsets) {
@@ -748,6 +773,7 @@ LogicalRect InkOverflow::ComputeCustomHighlightOverflow(
     const FragmentItem* fragment_item,
     const TextOffsetRange& fragment_dom_offsets,
     Text* text_node,
+    const LayoutObject& layout_object,
     const ComputedStyle& style,
     const Font& scaled_font,
     const PhysicalOffset& offset_in_container,
@@ -756,8 +782,9 @@ LogicalRect InkOverflow::ComputeCustomHighlightOverflow(
   DCHECK(!fragment_item->IsSvgText());
   LogicalRect accumulated_bound;
 
-  MarkerRangeMappingContext mapping_context(*text_node, fragment_dom_offsets);
-  for (auto marker : markers) {
+  MarkerRangeMappingContext mapping_context(*text_node, layout_object,
+                                            fragment_dom_offsets);
+  for (const auto& marker : markers) {
     std::optional<TextOffsetRange> marker_offsets =
         mapping_context.GetTextContentOffsets(*marker);
     if (!marker_offsets) {
@@ -767,8 +794,7 @@ LogicalRect InkOverflow::ComputeCustomHighlightOverflow(
     const CustomHighlightMarker& highlight_marker =
         To<CustomHighlightMarker>(*marker);
     const auto* pseudo_style = HighlightStyleUtils::HighlightPseudoStyle(
-        text_node, style, kPseudoIdHighlight,
-        highlight_marker.GetHighlightName());
+        style, kPseudoIdHighlight, highlight_marker.GetHighlightName());
 
     LogicalRect decoration_bound;
     if (pseudo_style && pseudo_style->HasAppliedTextDecorations()) {

@@ -5,11 +5,12 @@
 #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_service.h"
 
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_set.h"
+#include "base/files/file_util.h"
 #include "base/i18n/time_formatting.h"
 #include "base/json/values_util.h"
 #include "base/logging.h"
@@ -23,14 +24,17 @@
 #include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/types/optional_ref.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/extension_service.h"
+#include "chrome/browser/extensions/managed_installation_mode.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/cookies_get_all_signal_processor.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/cookies_get_signal_processor.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/declarative_net_request_action_signal_processor.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/declarative_net_request_signal_processor.h"
+#include "chrome/browser/safe_browsing/extension_telemetry/dom_access_signal_processor.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/extension_js_callstacks.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/extension_signal.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_config_manager.h"
@@ -40,11 +44,15 @@
 #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_uploader.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/potential_password_theft_signal_processor.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/remote_host_contacted_signal_processor.h"
+#include "chrome/browser/safe_browsing/extension_telemetry/script_injection_signal_processor.h"
+#include "chrome/browser/safe_browsing/extension_telemetry/search_hijacking_detector.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/tabs_api_signal_processor.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/tabs_execute_script_signal_processor.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/common/pref_names.h"
 #include "components/enterprise/buildflags/buildflags.h"
+#include "components/omnibox/browser/autocomplete_match.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/safe_browsing/core/browser/sync/safe_browsing_primary_account_token_fetcher.h"
@@ -52,6 +60,7 @@
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+#include "components/search_engines/template_url_service.h"
 #include "content/public/browser/browser_thread.h"
 #include "extensions/browser/blocklist_extension_prefs.h"
 #include "extensions/browser/blocklist_state.h"
@@ -76,12 +85,15 @@ namespace safe_browsing {
 namespace {
 
 using ::extensions::ExtensionManagement;
+using ::extensions::ManagedInstallationMode;
 using ::extensions::mojom::ManifestLocation;
 using ::google::protobuf::RepeatedPtrField;
 using ExtensionInfo =
     ::safe_browsing::ExtensionTelemetryReportRequest_ExtensionInfo;
 using OffstoreExtensionVerdict =
     ::safe_browsing::ExtensionTelemetryReportResponse_OffstoreExtensionVerdict;
+using SearchHijackingSignal =
+    ::safe_browsing::ExtensionTelemetryReportRequest_SearchHijackingSignal;
 
 // The ExtensionTelemetryService saves offstore extensions file data such as
 // filenames and hashes in Prefs. This information is stored in the following
@@ -141,6 +153,12 @@ base::TimeDelta kOffstoreFileDataCollectionStartupDelaySeconds =
 // Limit the off-store file data collection duration.
 base::TimeDelta kOffstoreFileDataCollectionDurationLimitSeconds =
     base::Seconds(60);
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+// Interval for generating and send extension telemetry for enterprise
+base::TimeDelta kExtensionTelemetryEnterpriseReportingIntervalSeconds =
+    base::Seconds(300);
+#endif
 
 void RecordWhenFileWasPersisted(bool persisted_at_write_interval) {
   base::UmaHistogramBoolean(
@@ -302,17 +320,17 @@ ExtensionTelemetryReportRequest::ManagementAuthority GetManagementAuthority(
 
 ExtensionInfo::InstallationPolicy
 ExtensionManagementInstallationModeToExtensionInfoInstallationPolicy(
-    const ExtensionManagement::InstallationMode& installation_mode) {
+    const ManagedInstallationMode& installation_mode) {
   switch (installation_mode) {
-    case ExtensionManagement::InstallationMode::INSTALLATION_ALLOWED:
+    case ManagedInstallationMode::kAllowed:
       return ExtensionInfo::INSTALLATION_ALLOWED;
-    case ExtensionManagement::InstallationMode::INSTALLATION_BLOCKED:
+    case ManagedInstallationMode::kBlocked:
       return ExtensionInfo::INSTALLATION_BLOCKED;
-    case ExtensionManagement::InstallationMode::INSTALLATION_FORCED:
+    case ManagedInstallationMode::kForced:
       return ExtensionInfo::INSTALLATION_FORCED;
-    case ExtensionManagement::InstallationMode::INSTALLATION_RECOMMENDED:
+    case ManagedInstallationMode::kRecommended:
       return ExtensionInfo::INSTALLATION_RECOMMENDED;
-    case ExtensionManagement::InstallationMode::INSTALLATION_REMOVED:
+    case ManagedInstallationMode::kRemoved:
       return ExtensionInfo::INSTALLATION_REMOVED;
     default:
       return ExtensionInfo::NO_POLICY;
@@ -394,7 +412,7 @@ extensions::ExtensionSet CollectCommandLineExtensionInfo() {
     auto tmp_path = extensions::path_util::ResolveHomeDirectory(
         base::FilePath(t.token_piece()));
     auto extension_path = base::MakeAbsoluteFilePath(tmp_path);
-    std::string error;
+    std::u16string error;
     // Use default creation flags. Since we are not installing the extension,
     // it doesn't really mattter.
     int flags = extensions::Extension::FOLLOW_SYMLINKS_ANYWHERE |
@@ -418,14 +436,6 @@ GetExtensionTelemetryEventRouter(Profile* profile) {
   return enterprise_connectors::ExtensionTelemetryEventRouter::Get(profile);
 }
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-
-// Returns true if the signal type should be collected for enterprise telemetry.
-bool CollectForEnterprise(ExtensionSignalType type) {
-  return type == ExtensionSignalType::kCookiesGet ||
-         type == ExtensionSignalType::kCookiesGetAll ||
-         type == ExtensionSignalType::kRemoteHostContacted ||
-         type == ExtensionSignalType::kTabsApi;
-}
 
 }  // namespace
 
@@ -466,7 +476,6 @@ ExtensionTelemetryService::ExtensionTelemetryService(
   SetEnabledForESB(IsEnhancedProtectionEnabled(*pref_service_));
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-  if (base::FeatureList::IsEnabled(kExtensionTelemetryForEnterprise)) {
     // Register for enterprise policy changes.
     auto* connector_service =
         enterprise_connectors::ConnectorsServiceFactory::GetForBrowserContext(
@@ -478,7 +487,6 @@ ExtensionTelemetryService::ExtensionTelemetryService(
     // Set initial enable/disable state for enterprise.
     SetEnabledForEnterprise(
         GetExtensionTelemetryEventRouter(profile_)->IsPolicyEnabled());
-  }
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 }
 
@@ -513,6 +521,7 @@ void ExtensionTelemetryService::OnEnterprisePolicyChanged() {
 
 // Telemetry features for ESB include:
 // - ESB signals
+// - Search hijacking signal
 // - Off-store data collection
 // - Command line extensions file data
 // - Telemetry Configuration
@@ -528,16 +537,26 @@ void ExtensionTelemetryService::SetEnabledForESB(bool enable) {
     SetUpSignalProcessorsAndSubscribersForESB();
     SetUpOffstoreFileDataCollection();
 
-    // File data for Command Line extensions.
     if (base::FeatureList::IsEnabled(
-            kExtensionTelemetryFileDataForCommandLineExtensions)) {
-      base::ThreadPool::PostTaskAndReplyWithResult(
-          FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
-          base::BindOnce(CollectCommandLineExtensionInfo),
-          base::BindOnce(
-              &ExtensionTelemetryService::OnCommandLineExtensionsInfoCollected,
-              weak_factory_.GetWeakPtr()));
+            kExtensionTelemetrySearchHijackingSignal)) {
+      auto* template_url_service =
+          TemplateURLServiceFactory::GetForProfile(profile_);
+      search_hijacking_detector_ = std::make_unique<SearchHijackingDetector>(
+          pref_service_, template_url_service);
+      search_hijacking_detector_->SetHeuristicCheckInterval(base::Seconds(
+          kExtensionTelemetrySearchHijackingSignalHeuristicCheckIntervalSeconds
+              .Get()));
+      search_hijacking_detector_->SetHeuristicThreshold(
+          kExtensionTelemetrySearchHijackingSignalHeuristicThreshold.Get());
     }
+
+    // File data for Command Line extensions.
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+        base::BindOnce(CollectCommandLineExtensionInfo),
+        base::BindOnce(
+            &ExtensionTelemetryService::OnCommandLineExtensionsInfoCollected,
+            weak_factory_.GetWeakPtr()));
 
     // Telemetry Configuration
     if (base::FeatureList::IsEnabled(kExtensionTelemetryConfiguration)) {
@@ -584,6 +603,12 @@ void ExtensionTelemetryService::SetEnabledForESB(bool enable) {
     signal_subscribers_.clear();
     // Destruct signal processors.
     signal_processors_.clear();
+    // Destruct search hijacking detector.
+    if (search_hijacking_detector_) {
+      // Clear all persisted data.
+      search_hijacking_detector_->ClearAllDataFromPrefs();
+      search_hijacking_detector_.reset();
+    }
     // Delete persisted files.
     if (!persister_.is_null()) {
       persister_.AsyncCall(&ExtensionTelemetryPersister::ClearPersistedFiles);
@@ -606,11 +631,11 @@ void ExtensionTelemetryService::SetEnabledForEnterprise(bool enable) {
     SetUpSignalProcessorsAndSubscribersForEnterprise();
     SetUpOffstoreFileDataCollection();
 
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
     enterprise_timer_.Start(
-        FROM_HERE,
-        base::Seconds(
-            kExtensionTelemetryEnterpriseReportingIntervalSeconds.Get()),
-        this, &ExtensionTelemetryService::CreateAndSendEnterpriseReport);
+        FROM_HERE, kExtensionTelemetryEnterpriseReportingIntervalSeconds, this,
+        &ExtensionTelemetryService::CreateAndSendEnterpriseReport);
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   } else {
     // Stop enterprise timer for periodic telemetry reports.
     enterprise_timer_.Stop();
@@ -661,15 +686,23 @@ void ExtensionTelemetryService::AddSignal(
     std::unique_ptr<ExtensionSignal> signal) {
   ExtensionSignalType signal_type = signal->GetType();
 
-  if (esb_enabled_) {
+  if (esb_enabled_ && signal_subscribers_.contains(signal_type)) {
     RecordSignalType(signal_type);
     AddSignalHelper(*signal, extension_store_, signal_subscribers_);
   }
 
-  if (enterprise_enabled_ && CollectForEnterprise(signal_type)) {
+  if (enterprise_enabled_ &&
+      enterprise_signal_subscribers_.contains(signal_type)) {
     RecordSignalTypeForEnterprise(signal_type);
     AddSignalHelper(*signal, enterprise_extension_store_,
                     enterprise_signal_subscribers_);
+  }
+}
+
+void ExtensionTelemetryService::OnOmniboxSearch(
+    const AutocompleteMatch& match) {
+  if (search_hijacking_detector_) {
+    search_hijacking_detector_->OnOmniboxSearch(match);
   }
 }
 
@@ -678,7 +711,7 @@ void ExtensionTelemetryService::AddSignalHelper(
     ExtensionStore& store,
     SignalSubscribers& subscribers) {
   ExtensionSignalType signal_type = signal.GetType();
-  DCHECK(base::Contains(subscribers, signal_type));
+  DCHECK(subscribers.contains(signal_type));
 
   if (!store.contains(signal.extension_id())) {
     // This is the first signal triggered by this extension since the last
@@ -714,6 +747,15 @@ ExtensionTelemetryService::CreateReportWithCommonFieldsPopulated() {
       profile_->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode));
   telemetry_report_pb->set_creation_timestamp_msec(
       base::Time::Now().InMillisecondsSinceUnixEpoch());
+
+  if (search_hijacking_detector_) {
+    std::unique_ptr<SearchHijackingSignal> signal =
+        search_hijacking_detector_->GetSignalForReport();
+    if (signal) {
+      telemetry_report_pb->set_allocated_search_hijacking_signal(
+          signal.release());
+    }
+  }
 
   // Only collect if `is_shutdown_` is false, since BrowserContextHelper can be
   // destroyed already and cause a crash on ChromeOS.
@@ -776,14 +818,14 @@ void ExtensionTelemetryService::CreateAndSendEnterpriseReport() {
 
 void ExtensionTelemetryService::OnUploadComplete(
     bool success,
-    const std::string& response_data) {
+    base::optional_ref<std::string> response_data) {
   // TODO(crbug.com/40253384): Add `config_manager_` implementation
   // to check server response and update config.
   if (success) {
     SetLastUploadTimeForExtensionTelemetry(*pref_service_, base::Time::Now());
 
     ExtensionTelemetryReportResponse response;
-    if (response.ParseFromString(response_data)) {
+    if (response.ParseFromString(*response_data)) {
       ProcessOffstoreExtensionVerdicts(response);
     }
   }
@@ -856,6 +898,9 @@ void ExtensionTelemetryService::StartUploadCheck() {
 }
 
 void ExtensionTelemetryService::PersistOrUploadData() {
+  if (search_hijacking_detector_) {
+    search_hijacking_detector_->MaybeCheckForHeuristicMatch();
+  }
   if (GetLastUploadTimeForExtensionTelemetry(*pref_service_) +
           current_reporting_interval_ <=
       base::Time::Now()) {
@@ -1299,19 +1344,19 @@ std::optional<ExtensionTelemetryService::OffstoreExtensionFileData>
 ExtensionTelemetryService::RetrieveOffstoreFileDataForReport(
     const extensions::ExtensionId& extension_id) {
   const auto& pref_dict = GetExtensionTelemetryFileData(*pref_service_);
-  const base::Value::Dict* extension_dict = pref_dict.FindDict(extension_id);
+  const base::DictValue* extension_dict = pref_dict.FindDict(extension_id);
   if (!extension_dict) {
     return std::nullopt;
   }
 
-  const base::Value::Dict* file_data_dict =
+  const base::DictValue* file_data_dict =
       extension_dict->FindDict(kFileDataDictPref);
   if (!file_data_dict || file_data_dict->empty()) {
     return std::nullopt;
   }
 
   OffstoreExtensionFileData offstore_extension_file_data;
-  base::Value::Dict dict = file_data_dict->Clone();
+  base::DictValue dict = file_data_dict->Clone();
   std::optional<base::Value> manifest_value = dict.Extract(kManifestFile);
   if (manifest_value.has_value()) {
     offstore_extension_file_data.manifest =
@@ -1501,6 +1546,12 @@ void ExtensionTelemetryService::
   enterprise_signal_processors_.emplace(
       ExtensionSignalType::kTabsApi,
       std::make_unique<TabsApiSignalProcessor>());
+  enterprise_signal_processors_.emplace(
+      ExtensionSignalType::kDOMAccess,
+      std::make_unique<DOMAccessSignalProcessor>());
+  enterprise_signal_processors_.emplace(
+      ExtensionSignalType::kScriptInjection,
+      std::make_unique<ScriptInjectionSignalProcessor>());
 
   // Create subscriber lists for each telemetry signal type.
   // Map the signal processors to the signals that they consume.
@@ -1520,6 +1571,13 @@ void ExtensionTelemetryService::
   std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
       enterprise_subscribers_for_tabs_api = {
           enterprise_signal_processors_[ExtensionSignalType::kTabsApi].get()};
+  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+      enterprise_subscribers_for_dom_access = {
+          enterprise_signal_processors_[ExtensionSignalType::kDOMAccess].get()};
+  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+      enterprise_subscribers_for_script_injection = {
+          enterprise_signal_processors_[ExtensionSignalType::kScriptInjection]
+              .get()};
 
   enterprise_signal_subscribers_.emplace(
       ExtensionSignalType::kCookiesGet,
@@ -1533,6 +1591,12 @@ void ExtensionTelemetryService::
   enterprise_signal_subscribers_.emplace(
       ExtensionSignalType::kTabsApi,
       std::move(enterprise_subscribers_for_tabs_api));
+  enterprise_signal_subscribers_.emplace(
+      ExtensionSignalType::kDOMAccess,
+      std::move(enterprise_subscribers_for_dom_access));
+  enterprise_signal_subscribers_.emplace(
+      ExtensionSignalType::kScriptInjection,
+      std::move(enterprise_subscribers_for_script_injection));
 }
 
 ExtensionTelemetryService::OffstoreExtensionFileDataContext::
@@ -1587,7 +1651,7 @@ void ExtensionTelemetryService::StartOffstoreFileDataCollection() {
   // Gather context to process offstore extensions.
   const auto& pref_dict = GetExtensionTelemetryFileData(*pref_service_);
   for (const auto& [extension_id, root_dir] : offstore_extension_dirs_) {
-    const base::Value::Dict* extension_dict = pref_dict.FindDict(extension_id);
+    const base::DictValue* extension_dict = pref_dict.FindDict(extension_id);
     if (!extension_dict) {
       offstore_extension_file_data_contexts_.emplace(extension_id, root_dir);
       continue;
@@ -1645,7 +1709,7 @@ void ExtensionTelemetryService::GetOffstoreExtensionDirs() {
 void ExtensionTelemetryService::RemoveStaleExtensionsFileDataFromPref() {
   ScopedDictPrefUpdate pref_update(pref_service_,
                                    prefs::kExtensionTelemetryFileData);
-  base::Value::Dict& pref_dict = pref_update.Get();
+  base::DictValue& pref_dict = pref_update.Get();
 
   std::vector<extensions::ExtensionId> stale_extensions;
   for (auto&& offstore : pref_dict) {
@@ -1695,9 +1759,9 @@ void ExtensionTelemetryService::CollectOffstoreFileData() {
 
 void ExtensionTelemetryService::OnOffstoreFileDataCollected(
     base::flat_set<OffstoreExtensionFileDataContext>::iterator context,
-    base::Value::Dict file_data) {
+    base::DictValue file_data) {
   // Save to Prefs
-  base::Value::Dict extension_dict;
+  base::DictValue extension_dict;
   extension_dict.Set(kFileDataProcessTimestampPref,
                      base::TimeToValue(base::Time::Now()));
   extension_dict.Set(kFileDataDictPref, std::move(file_data));
@@ -1768,6 +1832,12 @@ ExtensionTelemetryService::GetOffstoreFileDataCollectionStartupDelaySeconds() {
 base::TimeDelta
 ExtensionTelemetryService::GetOffstoreFileDataCollectionIntervalSeconds() {
   return kOffstoreFileDataCollectionIntervalSeconds;
+}
+
+void ExtensionTelemetryService::OnDseSerpLoaded() {
+  if (search_hijacking_detector_) {
+    search_hijacking_detector_->OnDseSerpLoaded();
+  }
 }
 
 }  // namespace safe_browsing

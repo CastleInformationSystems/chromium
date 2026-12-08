@@ -6,13 +6,13 @@
 
 #include "base/apple/foundation_util.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/mac/mac_util.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/run_loop.h"
 #include "base/strings/escape.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/threading/hang_watcher.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/platform_util.h"
@@ -20,9 +20,9 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #import "chrome/browser/ui/cocoa/accelerators_cocoa.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/omnibox/browser/location_bar_model.h"
 #include "net/base/apple/url_conversions.h"
@@ -31,6 +31,7 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/mac/coordinate_conversion.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/snapshot/snapshot.h"
 #include "ui/views/view.h"
 
@@ -49,7 +50,9 @@ NSString* const kRemindersSharingServiceName =
 bool CanShare() {
   Browser* last_active_browser = chrome::FindLastActive();
   return last_active_browser &&
-         last_active_browser->location_bar_model()->ShouldDisplayURL() &&
+         last_active_browser->GetFeatures()
+             .location_bar_model()
+             ->ShouldDisplayURL() &&
          last_active_browser->tab_strip_model()->GetActiveWebContents() &&
          last_active_browser->tab_strip_model()
              ->GetActiveWebContents()
@@ -80,7 +83,17 @@ bool CanShare() {
                       action:(SEL*)action {
   // Load the menu if it hasn't loaded already.
   if (!menu.numberOfItems) {
-    [self menuNeedsUpdate:menu];
+    // Only populate the "Email Link" item, as it is the only item with a key
+    // equivalent. We defer the expensive population of sharing services until
+    // the menu is actually opened (see menuNeedsUpdate:).
+    // This prevents hangs on key presses when the menu is not open.
+    // See https://crbug.com/1309422.
+    NSMenuItem* email = [[NSMenuItem alloc]
+        initWithTitle:l10n_util::GetNSString(IDS_EMAIL_LINK_MAC)
+               action:@selector(emailLink:)
+        keyEquivalent:[self keyEquivalentForMail]];
+    email.target = self;
+    [menu addItem:email];
   }
   // Per tapted@'s comment in BookmarkMenuCocoaController, it's fine
   // to return NO here if an item will handle this. This is why it's
@@ -91,24 +104,28 @@ bool CanShare() {
 - (void)menuNeedsUpdate:(NSMenu*)menu {
   [menu removeAllItems];
 
+  // Fetching sharing services can take unbounded time since ShareKit enumerates
+  // sharing service plugins from the filesystem. This can hang due to TCC
+  // (Transparency, Consent, and Control) permissions or slow disk I/O. Never
+  // consider the current WatchHangsInScope as hung. HangWatching will resume
+  // when the next task is pumped. See https://crbug.com/1309422.
+  base::HangWatcher::InvalidateActiveExpectations();
+
   // Using a real URL instead of empty string to avoid system log about relative
   // URLs in the pasteboard. This URL will not actually be shared to, just used
   // to fetch sharing services that can handle the NSURL type.
   NSArray* services = [NSSharingService
       sharingServicesForItems:@[ [NSURL URLWithString:@"https://google.com"] ]];
-  bool directMail =
-      base::FeatureList::IsEnabled(features::kMacDirectEmailShare);
-  if (directMail) {
-    NSMenuItem* email = [[NSMenuItem alloc]
-        initWithTitle:l10n_util::GetNSString(IDS_EMAIL_LINK_MAC)
-               action:@selector(emailLink:)
-        keyEquivalent:[self keyEquivalentForMail]];
-    email.target = self;
-    [menu addItem:email];
-  }
+  NSMenuItem* email = [[NSMenuItem alloc]
+      initWithTitle:l10n_util::GetNSString(IDS_EMAIL_LINK_MAC)
+             action:@selector(emailLink:)
+      keyEquivalent:[self keyEquivalentForMail]];
+  email.target = self;
+  [menu addItem:email];
   for (NSSharingService* service in services) {
-    if (directMail &&
-        [service.name isEqualToString:NSSharingServiceNameComposeEmail]) {
+    // Email share service causes mysterious crashes, so share directly.
+    // See https://crbug.com/356643975
+    if ([service.name isEqualToString:NSSharingServiceNameComposeEmail]) {
       continue;
     }
     // Don't include "Add to Reading List".
@@ -195,7 +212,7 @@ bool CanShare() {
 
   gfx::Rect rectInWidget =
       browserView->ConvertRectToWidget(contentsView->bounds());
-  ui::GrabWindowSnapshot(_windowForShare, rectInWidget,
+  ui::GrabWindowSnapshot(gfx::NativeWindow(_windowForShare), rectInWidget,
                          base::BindOnce(
                              [](ShareMenuController* controller,
                                 base::OnceClosure closure, gfx::Image image) {
@@ -289,13 +306,9 @@ bool CanShare() {
 
 // Creates a menu item that calls |service| when invoked.
 - (NSMenuItem*)menuItemForService:(NSSharingService*)service {
-  BOOL isMail = [service.name isEqual:NSSharingServiceNameComposeEmail];
-  NSString* keyEquivalent = isMail ? [self keyEquivalentForMail] : @"";
-  NSString* title = isMail ? l10n_util::GetNSString(IDS_EMAIL_LINK_MAC)
-                           : service.menuItemTitle;
-  NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title
+  NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:service.menuItemTitle
                                                 action:@selector(performShare:)
-                                         keyEquivalent:keyEquivalent];
+                                         keyEquivalent:@""];
   item.target = self;
   item.image = service.image;
   item.representedObject = service;

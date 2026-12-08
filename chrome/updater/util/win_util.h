@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -30,13 +31,16 @@
 #include "base/logging.h"
 #include "base/process/process_iterator.h"
 #include "base/scoped_generic.h"
+#include "base/strings/cstring_view.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "base/version.h"
 #include "base/win/atl.h"
 #include "base/win/scoped_handle.h"
 #include "base/win/win_util.h"
 #include "base/win/windows_types.h"
 #include "chrome/updater/updater_scope.h"
+#include "chrome/updater/updater_version.h"
 #include "chrome/updater/win/scoped_handle.h"
 
 namespace base {
@@ -214,6 +218,15 @@ std::optional<CSecurityDesc> GetCurrentUserDefaultSecurityDescriptor();
 // to admins and system.
 CSecurityDesc GetAdminDaclSecurityDescriptor(ACCESS_MASK accessmask);
 
+// Returns an SDDL string derived from `sddl`, with the addition of an allowed
+// ACE entry for the current user with the `required_permissions` and
+// `required_ace_flags`. If the addition already exists, `sddl` is returned
+// unchanged.
+std::optional<std::wstring> AddCurrentUserAllowedAce(
+    const std::wstring& sddl,
+    ACCESS_MASK required_permissions,
+    UINT8 required_ace_flags);
+
 // Returns the registry path `Software\{CompanyName}\Update\Clients\{app_id}`.
 std::wstring GetAppClientsKey(const std::string& app_id);
 std::wstring GetAppClientsKey(const std::wstring& app_id);
@@ -288,7 +301,9 @@ std::string GetUACState();
 // Returns the versioned service name in the following format:
 // "{ProductName}{InternalService/Service}{UpdaterVersion}".
 // For instance: "ChromiumUpdaterInternalService92.0.0.1".
-std::wstring GetServiceName(bool is_internal_service);
+std::wstring GetServiceName(
+    bool is_internal_service,
+    const base::Version& version = base::Version(kUpdaterVersion));
 
 // Returns `KEY_WOW64_32KEY | access`. All registry access under the Updater key
 // should use `Wow6432(access)` as the `REGSAM`.
@@ -441,6 +456,9 @@ std::optional<std::wstring> GetRegKeyContents(const std::wstring& reg_key);
 // or it defaults to US English.
 std::wstring GetTextForSystemError(int error);
 
+// Returns the first instance found of explorer.exe.
+std::optional<DWORD> GetExplorerPid();
+
 // Retrieves the logged on user token for the active explorer process if one
 // exists.
 HResultOr<ScopedKernelHANDLE> GetLoggedOnUserToken();
@@ -462,10 +480,17 @@ bool IsOemInstalling();
 // Stores the runtime enrollment token to the persistent storage.
 bool StoreRunTimeEnrollmentToken(const std::string& enrollment_token);
 
-// Returns a unique temp file path of the form
-// `%TMP%\{name}{guid}.{fileextension}`, where `name` and `extension` are the
-// name and extension of `file`.
-std::optional<base::FilePath> GetUniqueTempFilePath(base::FilePath file);
+// Returns `true` if the service exists and has not been marked for deletion.
+[[nodiscard]] bool IsServicePresent(const std::wstring& service_name);
+
+// Returns `true` if the service exists and is not deleted or disabled.
+[[nodiscard]] bool IsServiceEnabled(const std::wstring& service_name);
+
+// Get the command line of a process, given the process id.
+HResultOr<std::wstring> GetCommandLineForPid(DWORD process_id);
+
+// Logs the COM client PID when called from a COM server.
+void LogComCaller(base::cstring_view caller_func);
 
 }  // namespace updater
 

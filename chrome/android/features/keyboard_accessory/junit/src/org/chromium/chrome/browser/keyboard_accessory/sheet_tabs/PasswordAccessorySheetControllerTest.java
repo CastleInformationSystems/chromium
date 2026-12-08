@@ -11,21 +11,19 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
-import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingMetricsRecorder.UMA_KEYBOARD_ACCESSORY_ACTION_IMPRESSION;
-import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingMetricsRecorder.UMA_KEYBOARD_ACCESSORY_TOGGLE_CLICKED;
-import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingMetricsRecorder.UMA_KEYBOARD_ACCESSORY_TOGGLE_IMPRESSION;
+import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece.Type.DIVIDER;
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece.Type.FOOTER_COMMAND;
+import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece.Type.PASSWORD_INFO;
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece.Type.TITLE;
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece.getType;
-
-import android.graphics.drawable.Drawable;
+import static org.chromium.chrome.browser.keyboard_accessory.utils.ManualFillingMetricsRecorder.UMA_KEYBOARD_ACCESSORY_ACTION_IMPRESSION;
+import static org.chromium.chrome.browser.keyboard_accessory.utils.ManualFillingMetricsRecorder.UMA_KEYBOARD_ACCESSORY_TOGGLE_CLICKED;
+import static org.chromium.chrome.browser.keyboard_accessory.utils.ManualFillingMetricsRecorder.UMA_KEYBOARD_ACCESSORY_TOGGLE_IMPRESSION;
 
 import org.junit.After;
 import org.junit.Before;
@@ -38,9 +36,11 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.base.task.test.CustomShadowAsyncTask;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryAction;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryTabType;
@@ -49,8 +49,7 @@ import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.AccessorySheetData;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.FooterCommand;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.OptionToggle;
-import org.chromium.chrome.browser.keyboard_accessory.data.PropertyProvider;
-import org.chromium.chrome.browser.keyboard_accessory.data.Provider;
+import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.UserInfo;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
 import org.chromium.ui.modelutil.ListObservable;
@@ -59,15 +58,14 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Controller tests for the password accessory sheet. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {CustomShadowAsyncTask.class})
+@Config(manifest = Config.NONE)
 public class PasswordAccessorySheetControllerTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private AccessorySheetTabView mMockView;
     @Mock private ListObservable.ListObserver<Void> mMockItemListObserver;
     @Mock private Profile mProfile;
+    @Mock private Callback<Integer> mMockObserver;
 
     private PasswordAccessorySheetCoordinator mCoordinator;
     private AccessorySheetTabItemsModel mSheetDataPieces;
@@ -75,7 +73,6 @@ public class PasswordAccessorySheetControllerTest {
     @Before
     public void setUp() {
         when(mMockView.getContext()).thenReturn(ContextUtils.getApplicationContext());
-        AccessorySheetTabCoordinator.IconProvider.setIconForTesting(mock(Drawable.class));
         mCoordinator =
                 new PasswordAccessorySheetCoordinator(
                         RuntimeEnvironment.application, mProfile, null);
@@ -92,7 +89,6 @@ public class PasswordAccessorySheetControllerTest {
     public void testCreatesValidTab() {
         KeyboardAccessoryData.Tab tab = mCoordinator.getTab();
         assertNotNull(tab);
-        assertNotNull(tab.getIcon());
         assertNotNull(tab.getListener());
     }
 
@@ -120,13 +116,14 @@ public class PasswordAccessorySheetControllerTest {
 
     @Test
     public void testModelNotifiesAboutTabDataChangedByProvider() {
-        final PropertyProvider<AccessorySheetData> testProvider = new PropertyProvider<>();
+        final SettableNullableObservableSupplier<AccessorySheetData> testProvider =
+                ObservableSuppliers.createNullable();
 
         mSheetDataPieces.addObserver(mMockItemListObserver);
         mCoordinator.registerDataProvider(testProvider);
 
         // If the coordinator receives a set of initial items, the model should report an insertion.
-        testProvider.notifyObservers(
+        testProvider.set(
                 new AccessorySheetData(
                         AccessoryTabType.PASSWORDS,
                         /* userInfoTitle= */ "Passwords",
@@ -136,7 +133,7 @@ public class PasswordAccessorySheetControllerTest {
         assertThat(mSheetDataPieces.size(), is(1));
 
         // If the coordinator receives a new set of items, the model should report a change.
-        testProvider.notifyObservers(
+        testProvider.set(
                 new AccessorySheetData(
                         AccessoryTabType.PASSWORDS,
                         /* userInfoTitle= */ "Other Passwords",
@@ -146,18 +143,41 @@ public class PasswordAccessorySheetControllerTest {
         assertThat(mSheetDataPieces.size(), is(1));
 
         // If the coordinator receives an empty set of items, the model should report a deletion.
-        testProvider.notifyObservers(null);
+        testProvider.set(null);
         verify(mMockItemListObserver).onItemRangeRemoved(mSheetDataPieces, 0, 1);
         assertThat(mSheetDataPieces.size(), is(0));
 
         // There should be no notification if no item are reported repeatedly.
-        testProvider.notifyObservers(null);
+        testProvider.set(null);
         verifyNoMoreInteractions(mMockItemListObserver);
     }
 
     @Test
+    public void testNoDividerWithUserInfo() {
+        final SettableNullableObservableSupplier<AccessorySheetData> testProvider =
+                ObservableSuppliers.createNullable();
+        final AccessorySheetData testData =
+                new AccessorySheetData(
+                        AccessoryTabType.PASSWORDS,
+                        /* userInfoTitle= */ "", // Backend sends no title if a password exists.
+                        /* plusAddressTitle= */ "",
+                        /* warning= */ "");
+        mCoordinator.registerDataProvider(testProvider);
+
+        // Providing a User Info doesn't add a separator, even with footers present:
+        testData.getUserInfoList().add(new UserInfo("example.com", true));
+        testData.getFooterCommands().add(new FooterCommand("Manage passwords", result -> {}));
+        testProvider.set(testData);
+
+        assertThat(mSheetDataPieces.size(), is(2));
+        assertThat(getType(mSheetDataPieces.get(0)), is(PASSWORD_INFO));
+        assertThat(getType(mSheetDataPieces.get(1)), is(FOOTER_COMMAND));
+    }
+
+    @Test
     public void testUsesTabTitleOnlyForEmptyLists() {
-        final PropertyProvider<AccessorySheetData> testProvider = new PropertyProvider<>();
+        final SettableNullableObservableSupplier<AccessorySheetData> testProvider =
+                ObservableSuppliers.createNullable();
         final AccessorySheetData testData =
                 new AccessorySheetData(
                         AccessoryTabType.PASSWORDS,
@@ -168,9 +188,9 @@ public class PasswordAccessorySheetControllerTest {
 
         // Providing only FooterCommands and no User Info shows the title as empty state:
         testData.getFooterCommands().add(new FooterCommand("Manage passwords", result -> {}));
-        testProvider.notifyObservers(testData);
+        testProvider.set(testData);
 
-        assertThat(mSheetDataPieces.size(), is(3));
+        assertThat(mSheetDataPieces.size(), is(4));
         assertThat(getType(mSheetDataPieces.get(0)), is(TITLE));
         assertThat(
                 mSheetDataPieces.get(0).getDataPiece(),
@@ -179,12 +199,14 @@ public class PasswordAccessorySheetControllerTest {
         assertThat(
                 mSheetDataPieces.get(1).getDataPiece(),
                 is(equalTo("No plus addresses for this domain")));
-        assertThat(getType(mSheetDataPieces.get(2)), is(FOOTER_COMMAND));
+        assertThat(getType(mSheetDataPieces.get(2)), is(DIVIDER));
+        assertThat(getType(mSheetDataPieces.get(3)), is(FOOTER_COMMAND));
     }
 
     @Test
     public void testOptionToggleCompoundCallback() {
-        final PropertyProvider<AccessorySheetData> testProvider = new PropertyProvider<>();
+        final SettableNullableObservableSupplier<AccessorySheetData> testProvider =
+                ObservableSuppliers.createNullable();
         final AccessorySheetData testData =
                 new AccessorySheetData(
                         AccessoryTabType.PASSWORDS,
@@ -200,7 +222,7 @@ public class PasswordAccessorySheetControllerTest {
                         toggleEnabled::set));
         mCoordinator.registerDataProvider(testProvider);
 
-        testProvider.notifyObservers(testData);
+        testProvider.set(testData);
 
         // Invoke the callback on the option toggle that was stored in the model. This is not the
         // same as the OptionToggle passed above, because the mediator repackages it to include an
@@ -218,17 +240,15 @@ public class PasswordAccessorySheetControllerTest {
 
     @Test
     public void testToggleChangeDelegateIsCalledWhenToggleIsAdded() {
-        Provider.Observer<Drawable> mMockObserver = mock(Provider.Observer.class);
         mCoordinator.getTab().addIconObserver(mMockObserver);
 
         addToggleToSheet(false);
-        verify(mMockObserver).onItemAvailable(eq(Provider.Observer.DEFAULT_TYPE), any());
+        verify(mMockObserver).onResult(any());
     }
 
     @Test
     public void testToggleChangeDelegateIsCalledWhenToggleIsChanged() {
-        Provider.Observer<Drawable> mMockIconObserver = mock(Provider.Observer.class);
-        mCoordinator.getTab().addIconObserver(mMockIconObserver);
+        mCoordinator.getTab().addIconObserver(mMockObserver);
 
         addToggleToSheet(false);
 
@@ -241,8 +261,7 @@ public class PasswordAccessorySheetControllerTest {
         repackagedToggle.getCallback().onResult(true);
 
         // Note that the icon observer is called once for initialization and once for the change.
-        verify(mMockIconObserver, times(2))
-                .onItemAvailable(eq(Provider.Observer.DEFAULT_TYPE), any());
+        verify(mMockObserver, times(2)).onResult(any());
     }
 
     @Test
@@ -314,7 +333,8 @@ public class PasswordAccessorySheetControllerTest {
     }
 
     private void addToggleToSheet(boolean toggleEnabled) {
-        final PropertyProvider<AccessorySheetData> testProvider = new PropertyProvider<>();
+        final SettableNullableObservableSupplier<AccessorySheetData> testProvider =
+                ObservableSuppliers.createNullable();
         final AccessorySheetData testData =
                 new AccessorySheetData(
                         AccessoryTabType.PASSWORDS,
@@ -328,7 +348,7 @@ public class PasswordAccessorySheetControllerTest {
                         AccessoryAction.TOGGLE_SAVE_PASSWORDS,
                         (Boolean enabled) -> {}));
         mCoordinator.registerDataProvider(testProvider);
-        testProvider.notifyObservers(testData);
+        testProvider.set(testData);
     }
 
     private int getActionImpressions(@AccessoryAction int bucket) {

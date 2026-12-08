@@ -97,6 +97,14 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
 
   ~FrameTreeNode() override;
 
+  // Remove the corresponding FrameNavigationEntry and its descendants
+  // from the last committed entry if this frame was created by a script.
+  // This should be called when this frame is about to be deleted.
+  // The caller is responsible to call this
+  // method at a time where the last committed entry still has those
+  // FrameNavigationEntries.
+  void MaybeRemoveFromLastCommittedEntry();
+
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
 
@@ -223,6 +231,21 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   // current one for this frame (such as when it's pending deletion).
   const url::Origin& current_origin() const {
     return render_manager_.current_replication_state().origin;
+  }
+
+  // Returns the origin of the last *successfully* committed page in this
+  // frame. This may be different from current_origin() if the current page is
+  // an error page.
+  // IMPORTANT: Use current_origin() instead, as all security-relevant decisions
+  // should be made using the current origin of the frame. The last successful
+  // origin is only relevant for specific abuse mitigations that require
+  // tracking the previous state of a frame before an error page navigation.
+  const url::Origin& last_successful_origin() const {
+    return last_successful_origin_;
+  }
+
+  void set_last_successful_origin(const url::Origin& origin) {
+    last_successful_origin_ = origin;
   }
 
   // Returns the latest frame policy (sandbox flags and container policy) for
@@ -719,7 +742,8 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
       const GURL& original_url,
       std::unique_ptr<CrossOriginEmbedderPolicyReporter> coep_reporter,
       std::unique_ptr<DocumentIsolationPolicyReporter> dip_reporter,
-      int http_response_code) override;
+      int http_response_code,
+      base::TimeTicks actual_navigation_start) override;
   void CancelNavigation(NavigationDiscardReason reason) override;
   void ResetNavigationsForDiscard() override;
   bool Credentialless() const override;
@@ -947,6 +971,14 @@ class CONTENT_EXPORT FrameTreeNode : public RenderFrameHostOwner {
   // used to cancel the task.
   // See `CancelRestartingBackForwardCacheNavigation()`.
   base::CancelableTaskTracker restart_back_forward_cached_navigation_tracker_;
+
+  // The last successfully committed origin in this frame. Set in two scenarios:
+  // 1. By RenderFrameHostImpl::DidNavigate() when a navigation in this frame
+  //    succeeds.
+  // 2. By RenderFrameHostImpl::SetOriginDependentStateOfNewFrame() when a new
+  //    frame is first created, which will reflect the origin of the initial
+  //    about::blank document before any navigation has committed.
+  url::Origin last_successful_origin_;
 
   // Manages creation and swapping of RenderFrameHosts for this frame.
   //

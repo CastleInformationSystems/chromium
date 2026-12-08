@@ -5,27 +5,143 @@
 // clang-format off
 import 'chrome://settings/settings.js';
 
-import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import type {CrInputElement, CrTextareaElement} from 'chrome://settings/lazy_load.js';
-import {AutofillManagerImpl, CountryDetailManagerImpl} from 'chrome://settings/lazy_load.js';
+import {AutofillAddressOptInChange, AutofillManagerImpl, CountryDetailManagerProxyImpl} from 'chrome://settings/lazy_load.js';
 import {assertEquals, assertFalse, assertGT, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
 import {fakeMetricsPrivate} from 'chrome://webui-test/metrics_test_support.js';
 import type {CrLinkRowElement} from 'chrome://settings/settings.js';
-import {OpenWindowProxyImpl} from 'chrome://settings/settings.js';
+import {loadTimeData, OpenWindowProxyImpl} from 'chrome://settings/settings.js';
 import {eventToPromise, whenAttributeIs, isVisible} from 'chrome://webui-test/test_util.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
 
 import {AutofillManagerExpectations, createAddressEntry, createEmptyAddressEntry, STUB_USER_ACCOUNT_INFO, TestAutofillManager} from './autofill_fake_data.js';
-import {createAutofillSection, initiateRemoving, initiateEditing, CountryDetailManagerTestImpl, createAddressDialog, createRemoveAddressDialog, expectEvent, openAddressDialog, getAddressFieldValue} from './autofill_section_test_utils.js';
+import {createAutofillSection, initiateRemoving, initiateEditing, createAddressDialog, createRemoveAddressDialog, expectEvent, openAddressDialog, getAddressFieldValue} from './autofill_section_test_utils.js';
+import {TestCountryDetailManagerProxy} from './test_country_detail_manager_proxy.js';
 // clang-format on
 
 const FieldType = chrome.autofillPrivate.FieldType;
 
+const ADDRESS_COMPONENTS_US = {
+  components: [
+    {
+      row: [
+        {
+          field: FieldType.NAME_FULL,
+          fieldName: 'Name',
+          isLongField: true,
+          isRequired: false,
+        },
+      ],
+    },
+    {
+      row: [
+        {
+          field: FieldType.ADDRESS_HOME_CITY,
+          fieldName: 'City',
+          isLongField: false,
+          isRequired: true,
+        },
+        {
+          field: FieldType.ADDRESS_HOME_STATE,
+          fieldName: 'State',
+          isLongField: false,
+          isRequired: true,
+        },
+        {
+          field: FieldType.ADDRESS_HOME_ZIP,
+          fieldName: 'ZIP code',
+          isLongField: false,
+          isRequired: true,
+        },
+      ],
+    },
+  ],
+  languageCode: 'en',
+};
+
+const ADDRESS_COMPONENTS_GB = {
+  components: [
+    {
+      row: [
+        {
+          field: FieldType.NAME_FULL,
+          fieldName: 'Name',
+          isLongField: true,
+          isRequired: false,
+        },
+      ],
+    },
+    {
+      row: [
+        {
+          field: FieldType.ADDRESS_HOME_CITY,
+          fieldName: 'Post town',
+          isLongField: false,
+          isRequired: true,
+        },
+      ],
+    },
+    {
+      row: [
+        {
+          field: FieldType.ADDRESS_HOME_ZIP,
+          fieldName: 'Postal code',
+          isLongField: false,
+          isRequired: true,
+        },
+      ],
+    },
+    {
+      row: [
+        {
+          field: FieldType.ADDRESS_HOME_STATE,
+          fieldName: 'County',
+          isLongField: false,
+          isRequired: true,
+        },
+      ],
+    },
+  ],
+  languageCode: 'en',
+};
+
+const ADDRESS_COMPONENTS_IL = {
+  components: [
+    {
+      row: [
+        {
+          field: FieldType.NAME_FULL,
+          fieldName: 'Name',
+          isLongField: true,
+          isRequired: false,
+        },
+      ],
+    },
+    {
+      row: [
+        {
+          field: FieldType.ADDRESS_HOME_CITY,
+          fieldName: 'City',
+          isLongField: false,
+          isRequired: true,
+        },
+        {
+          field: FieldType.ADDRESS_HOME_ZIP,
+          fieldName: 'Postal code',
+          isLongField: false,
+          isRequired: true,
+        },
+      ],
+    },
+  ],
+  languageCode: 'iw',
+};
+
 suite('AutofillSectionUiTest', function() {
-  test('testAutofillExtensionIndicator', function() {
+  test('AutofillExtensionIndicator', function() {
     // Initializing with fake prefs
     const section = document.createElement('settings-autofill-section');
     section.prefs = {autofill: {profile_enabled: {}}};
@@ -64,15 +180,11 @@ suite('AutofillSectionUiTest', function() {
 
     {
       const dialog = await initiateRemoving(section, 0);
-      assertTrue(
-          !isVisible(dialog.$.accountAddressDescription),
-          'account notice should be invisible for non-account address');
-      assertTrue(
-          !isVisible(dialog.$.localAddressDescription),
-          'sync is enabled, an appropriate message should be visible');
-      assertTrue(
-          isVisible(dialog.$.syncAddressDescription),
-          'sync is enabled, an appropriate message should be visible');
+      const expectedMessage =
+          loadTimeData.getString('removeSyncAddressConfirmationDescription');
+      assertEquals(
+          dialog.$.description.textContent.trim(), expectedMessage,
+          'Sync-on message should be visible');
       dialog.$.dialog.close();
       // Make sure closing clean-ups are finished.
       await eventToPromise('close', dialog.$.dialog);
@@ -93,15 +205,11 @@ suite('AutofillSectionUiTest', function() {
 
     {
       const dialog = await initiateRemoving(section, 0);
-      assertTrue(
-          !isVisible(dialog.$.accountAddressDescription),
-          'account notice should be invisible for non-account address');
-      assertTrue(
-          isVisible(dialog.$.localAddressDescription),
-          'sync is disabled, an appropriate message should be visible');
-      assertTrue(
-          !isVisible(dialog.$.syncAddressDescription),
-          'sync is disabled, an appropriate message should be visible');
+      const expectedMessage =
+          loadTimeData.getString('removeLocalAddressConfirmationDescription');
+      assertEquals(
+          dialog.$.description.textContent.trim(), expectedMessage,
+          'Sync-off message should be visible');
       dialog.$.dialog.close();
       // Make sure closing clean-ups are finished.
       await eventToPromise('close', dialog.$.dialog);
@@ -114,15 +222,11 @@ suite('AutofillSectionUiTest', function() {
 
     {
       const dialog = await initiateRemoving(section, 0);
-      assertTrue(
-          !isVisible(dialog.$.accountAddressDescription),
-          'account notice should be invisible for non-account address');
-      assertTrue(
-          isVisible(dialog.$.localAddressDescription),
-          'sync is disabled, an appropriate message should be visible');
-      assertTrue(
-          !isVisible(dialog.$.syncAddressDescription),
-          'sync is disabled, an appropriate message should be visible');
+      const expectedMessage =
+          loadTimeData.getString('removeLocalAddressConfirmationDescription');
+      assertEquals(
+          dialog.$.description.textContent.trim(), expectedMessage,
+          'Sync-off message should be visible when account info is missing');
       dialog.$.dialog.close();
       // Make sure closing clean-ups are finished.
       await eventToPromise('close', dialog.$.dialog);
@@ -137,15 +241,133 @@ suite('AutofillSectionUiTest', function() {
 
     {
       const dialog = await initiateRemoving(section, 1);
-      assertTrue(
-          isVisible(dialog.$.accountAddressDescription),
-          'account notice should be visible for non-account address');
-      assertTrue(
-          !isVisible(dialog.$.localAddressDescription),
-          'non-account messages should not be visible');
-      assertTrue(
-          !isVisible(dialog.$.syncAddressDescription),
-          'non-account messages should not be visible');
+      const expectedMessage = loadTimeData.getStringF(
+          'deleteAccountAddressRecordTypeNotice', STUB_USER_ACCOUNT_INFO.email);
+      assertEquals(
+          dialog.$.description.textContent.trim(), expectedMessage,
+          'Account address message should be visible');
+      dialog.$.dialog.close();
+      // Make sure closing clean-ups are finished.
+      await eventToPromise('close', dialog.$.dialog);
+    }
+
+    document.body.removeChild(section);
+  });
+
+  test('verifyAddressDeleteHomeAddressNotice', async () => {
+    const homeAddress = createAddressEntry();
+    homeAddress.metadata!.recordType =
+        chrome.autofillPrivate.AddressRecordType.ACCOUNT_HOME;
+
+    const autofillManager = new TestAutofillManager();
+    autofillManager.data.addresses = [homeAddress];
+    autofillManager.data.accountInfo = {
+      ...STUB_USER_ACCOUNT_INFO,
+      isSyncEnabledForAutofillProfiles: true,
+    };
+    AutofillManagerImpl.setInstance(autofillManager);
+
+    const section = document.createElement('settings-autofill-section');
+    document.body.appendChild(section);
+    await autofillManager.whenCalled('getAddressList');
+    await flushTasks();
+
+    {
+      const dialog = await initiateRemoving(section, 0);
+      const homeUrl = loadTimeData.getString('googleAccountHomeAddressUrl')
+                          .replace(/&/g, '&amp;');
+      const expectedMessage = loadTimeData.getStringF(
+          'deleteHomeAddressNotice', homeUrl, STUB_USER_ACCOUNT_INFO.email);
+      assertEquals(
+          dialog.$.description.innerHTML, expectedMessage,
+          `Home address delete confirmation view description is incorrect.`);
+      dialog.$.dialog.close();
+      // Make sure closing clean-ups are finished.
+      await eventToPromise('close', dialog.$.dialog);
+    }
+
+    document.body.removeChild(section);
+  });
+
+  test('verifyAddressDeleteWorkAddressNotice', async () => {
+    const workAddress = createAddressEntry();
+    workAddress.metadata!.recordType =
+        chrome.autofillPrivate.AddressRecordType.ACCOUNT_WORK;
+
+    const autofillManager = new TestAutofillManager();
+    autofillManager.data.addresses = [workAddress];
+    autofillManager.data.accountInfo = {
+      ...STUB_USER_ACCOUNT_INFO,
+      isSyncEnabledForAutofillProfiles: true,
+    };
+    AutofillManagerImpl.setInstance(autofillManager);
+
+    const section = document.createElement('settings-autofill-section');
+    document.body.appendChild(section);
+    await autofillManager.whenCalled('getAddressList');
+    await flushTasks();
+
+    {
+      const dialog = await initiateRemoving(section, 0);
+      const workUrl = loadTimeData.getString('googleAccountWorkAddressUrl')
+                          .replace(/&/g, '&amp;');
+      const expectedMessage = loadTimeData.getStringF(
+          'deleteWorkAddressNotice', workUrl, STUB_USER_ACCOUNT_INFO.email);
+      assertEquals(
+          dialog.$.description.innerHTML, expectedMessage,
+          `Work address delete confirmation view description is incorrect.`);
+      dialog.$.dialog.close();
+      // Make sure closing clean-ups are finished.
+      await eventToPromise('close', dialog.$.dialog);
+    }
+
+    document.body.removeChild(section);
+  });
+
+  test('verifyAddressDeleteNameEmailAddressNotice', async () => {
+    const nameEmailAddress = createAddressEntry();
+    nameEmailAddress.metadata!.recordType =
+        chrome.autofillPrivate.AddressRecordType.ACCOUNT_NAME_EMAIL;
+
+    const autofillManager = new TestAutofillManager();
+    autofillManager.data.addresses = [nameEmailAddress];
+    autofillManager.data.accountInfo = {
+      ...STUB_USER_ACCOUNT_INFO,
+      isSyncEnabledForAutofillProfiles: true,
+    };
+    AutofillManagerImpl.setInstance(autofillManager);
+
+    const section = document.createElement('settings-autofill-section');
+    document.body.appendChild(section);
+    await autofillManager.whenCalled('getAddressList');
+    await flushTasks();
+
+    {
+      const dialog = await initiateRemoving(section, 0);
+      const nameEmailUrl =
+          loadTimeData.getString('googleAccountNameEmailAddressEditUrl')
+              .replace(/&/g, '&amp;');
+      const expectedDescription = loadTimeData.getStringF(
+          'deleteNameEmailAddressNotice', nameEmailUrl,
+          STUB_USER_ACCOUNT_INFO.email);
+      assertEquals(
+          dialog.$.description.innerHTML, expectedDescription,
+          `Name email delete confirmation view description is incorrect.`);
+
+      const title = dialog.shadowRoot!.querySelector<HTMLElement>('#title');
+      assertTrue(!!title);
+      assertEquals(
+          title.innerHTML,
+          loadTimeData.getString('removeNameEmailAddressConfirmationTitle'),
+          `Name email delete confirmation view title is incorrect.`);
+
+      const removeButton =
+          dialog.shadowRoot!.querySelector<HTMLElement>('#remove');
+      assertTrue(!!removeButton);
+      assertEquals(
+          removeButton.innerText,
+          loadTimeData.getString('removeAddressFromChrome'),
+          `Name email delete confirmation remove button label is incorrect.`);
       dialog.$.dialog.close();
       // Make sure closing clean-ups are finished.
       await eventToPromise('close', dialog.$.dialog);
@@ -157,14 +379,13 @@ suite('AutofillSectionUiTest', function() {
   test('verifyAddressEditRecordTypeNotice', async () => {
     const email = 'stub-user@example.com';
     const address = createAddressEntry();
-    const accouontAddress = createAddressEntry();
-    accouontAddress.metadata!.recordType =
+    const accountAddress = createAddressEntry();
+    accountAddress.metadata!.recordType =
         chrome.autofillPrivate.AddressRecordType.ACCOUNT;
-    const section =
-        await createAutofillSection([address, accouontAddress], {}, {
-          ...STUB_USER_ACCOUNT_INFO,
-          email,
-        });
+    const section = await createAutofillSection([address, accountAddress], {}, {
+      ...STUB_USER_ACCOUNT_INFO,
+      email,
+    });
 
     {
       const dialog = await initiateEditing(section, 0);
@@ -198,15 +419,51 @@ suite('AutofillSectionUiTest', function() {
 });
 
 suite('AutofillSectionAddressTests', function() {
+  let countryDetailManager: TestCountryDetailManagerProxy;
   let metricsTracker: MetricsTracker;
-
-  suiteSetup(function() {
-    CountryDetailManagerImpl.setInstance(new CountryDetailManagerTestImpl());
-  });
 
   setup(function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     metricsTracker = fakeMetricsPrivate();
+
+    countryDetailManager = new TestCountryDetailManagerProxy();
+    CountryDetailManagerProxyImpl.setInstance(countryDetailManager);
+
+    countryDetailManager.setGetCountryListRepsonse([
+      {name: 'United States', countryCode: 'US'},  // Default country.
+      {name: 'Israel', countryCode: 'IL'},
+      {name: 'United Kingdom', countryCode: 'GB'},
+    ]);
+    countryDetailManager.setGetAddressFormatRepsonse(ADDRESS_COMPONENTS_US);
+  });
+
+  test('verifyAutofillAddressToggleMetric', async function() {
+    const section =
+        await createAutofillSection([], {profile_enabled: {value: true}});
+    const button = section.$.autofillProfileToggle;
+    assertTrue(!!button);
+
+    // The address profile toggle is on by default.
+    assertTrue(button.checked);
+    assertEquals(metricsTracker.count('Autofill.Address.IsEnabled.Change'), 0);
+
+    // Test that toggling the button off records the correct metric.
+    button.click();
+    assertEquals(metricsTracker.count('Autofill.Address.IsEnabled.Change'), 1);
+    assertEquals(
+        metricsTracker.count(
+            'Autofill.Address.IsEnabled.Change',
+            AutofillAddressOptInChange.OPT_OUT),
+        1);
+
+    // Test that toggling the button on records the correct metric.
+    button.click();
+    assertEquals(metricsTracker.count('Autofill.Address.IsEnabled.Change'), 2);
+    assertEquals(
+        metricsTracker.count(
+            'Autofill.Address.IsEnabled.Change',
+            AutofillAddressOptInChange.OPT_IN),
+        1);
   });
 
   test('verifyNoAddresses', async function() {
@@ -268,7 +525,7 @@ suite('AutofillSectionAddressTests', function() {
     // Eliminate white space between nodes!
     const addressPieces = row.querySelector('#addressSummary')!.children;
     for (const addressPiece of addressPieces) {
-      actualSummary += addressPiece.textContent!.trim();
+      actualSummary += addressPiece.textContent.trim();
     }
 
     assertEquals(addressSummary, actualSummary);
@@ -286,31 +543,58 @@ suite('AutofillSectionAddressTests', function() {
     const section = document.createElement('settings-autofill-section');
     document.body.appendChild(section);
     await autofillManager.whenCalled('getAddressList');
-
     await flushTasks();
 
     const addressList = section.$.addressList;
+    const getIcon = () => addressList.children[0]!.querySelector<HTMLElement>(
+        '#address-row-icon');
 
+    const iconName1 = getIcon()!.getAttribute('icon');
     assertFalse(
-        isVisible(addressList.children[0]!.querySelector('[icon*=cloud-off]')),
+        !!iconName1 && iconName1.includes('cloud-off'),
         'Sync for addresses is enabled, the local indicator should be off.');
 
     const changeListener =
         autofillManager.lastCallback.setPersonalDataManagerListener!;
-
     changeListener(autofillManager.data.addresses, [], [], [], undefined);
+    const iconName2 = getIcon()!.getAttribute('icon');
     assertFalse(
-        isVisible(section.$.addressList.children[0]!.querySelector(
-            '[icon*=cloud-off]')),
+        !!iconName2 && iconName2.includes('cloud-off'),
         'The local indicator should not be shown to logged-out users');
 
     changeListener(
         autofillManager.data.addresses, [], [], [], STUB_USER_ACCOUNT_INFO);
     assertTrue(
-        isVisible(addressList.children[0]!.querySelector('[icon*=cloud-off]')),
+        isVisible(getIcon()),
         'Sync is disabled but the feature is on, the icon should be visible.');
 
+    document.body.removeChild(section);
+  });
 
+  test('verifyNoAddressLocalIndicationForAccountNameEmail', async () => {
+    const nameEmailAddress = createAddressEntry();
+    nameEmailAddress.metadata!.recordType =
+        chrome.autofillPrivate.AddressRecordType.ACCOUNT_NAME_EMAIL;
+
+    const autofillManager = new TestAutofillManager();
+    autofillManager.data.addresses = [nameEmailAddress];
+    autofillManager.data.accountInfo = {
+      ...STUB_USER_ACCOUNT_INFO,
+    };
+    AutofillManagerImpl.setInstance(autofillManager);
+
+    const section = document.createElement('settings-autofill-section');
+    document.body.appendChild(section);
+    await autofillManager.whenCalled('getAddressList');
+    await flushTasks();
+
+    const addressList = section.$.addressList;
+    const getIcon = () => addressList.children[0]!.querySelector<HTMLElement>(
+        '#address-row-icon');
+    const iconName = getIcon()!.getAttribute('icon');
+    assertFalse(
+        !!iconName && iconName.includes('cloud-off'),
+        'Local indicator should not be shown on account name email profile');
     document.body.removeChild(section);
   });
 
@@ -326,6 +610,82 @@ suite('AutofillSectionAddressTests', function() {
     flush();
 
     assertTrue(!!section.shadowRoot!.querySelector('#menuEditAddress'));
+  });
+
+  test('verifyAccountHomeAddressEdit', async function() {
+    const openWindowProxy = new TestOpenWindowProxy();
+    OpenWindowProxyImpl.setInstance(openWindowProxy);
+    const homeAddress = createAddressEntry();
+    homeAddress.metadata!.recordType =
+        chrome.autofillPrivate.AddressRecordType.ACCOUNT_HOME;
+    const section = await createAutofillSection([homeAddress], {});
+
+    const addressList = section.$.addressList;
+    const row = addressList.children[0];
+    assertTrue(!!row);
+    const menuButton = row.querySelector<HTMLElement>('.address-menu');
+    assertTrue(!!menuButton);
+    menuButton.click();
+    flush();
+
+    const editButton =
+        section.shadowRoot!.querySelector<HTMLElement>('#menuEditAddress');
+    assertTrue(!!editButton);
+    editButton.click();
+
+    const url = await openWindowProxy.whenCalled('openUrl');
+    assertEquals(url, loadTimeData.getString('googleAccountHomeAddressUrl'));
+  });
+
+  test('verifyAccountWorkAddressEdit', async function() {
+    const openWindowProxy = new TestOpenWindowProxy();
+    OpenWindowProxyImpl.setInstance(openWindowProxy);
+    const workAddress = createAddressEntry();
+    workAddress.metadata!.recordType =
+        chrome.autofillPrivate.AddressRecordType.ACCOUNT_WORK;
+    const section = await createAutofillSection([workAddress], {});
+
+    const addressList = section.$.addressList;
+    const row = addressList.children[0];
+    assertTrue(!!row);
+    const menuButton = row.querySelector<HTMLElement>('.address-menu');
+    assertTrue(!!menuButton);
+    menuButton.click();
+    flush();
+
+    const editButton =
+        section.shadowRoot!.querySelector<HTMLElement>('#menuEditAddress');
+    assertTrue(!!editButton);
+    editButton.click();
+
+    const url = await openWindowProxy.whenCalled('openUrl');
+    assertEquals(url, loadTimeData.getString('googleAccountWorkAddressUrl'));
+  });
+
+  test('verifyAccountNameEmailAddressEdit', async function() {
+    const openWindowProxy = new TestOpenWindowProxy();
+    OpenWindowProxyImpl.setInstance(openWindowProxy);
+    const nameEmailAddress = createAddressEntry();
+    nameEmailAddress.metadata!.recordType =
+        chrome.autofillPrivate.AddressRecordType.ACCOUNT_NAME_EMAIL;
+    const section = await createAutofillSection([nameEmailAddress], {});
+
+    const addressList = section.$.addressList;
+    const row = addressList.children[0];
+    assertTrue(!!row);
+    const menuButton = row.querySelector<HTMLElement>('.address-menu');
+    assertTrue(!!menuButton);
+    menuButton.click();
+    flush();
+
+    const editButton =
+        section.shadowRoot!.querySelector<HTMLElement>('#menuEditAddress');
+    assertTrue(!!editButton);
+    editButton.click();
+
+    const url = await openWindowProxy.whenCalled('openUrl');
+    assertEquals(
+        url, loadTimeData.getString('googleAccountNameEmailAddressEditUrl'));
   });
 
   test('verifyAddAddressDialog', function() {
@@ -376,11 +736,26 @@ suite('AutofillSectionAddressTests', function() {
 
     assertTrue(removeAddressDialog.wasConfirmed());
     assertEquals(
-        1, metricsTracker.count('Autofill.ProfileDeleted.Settings', true));
+        1,
+        metricsTracker.count('Autofill.ProfileDeleted.Settings.Account', true));
     assertEquals(
-        0, metricsTracker.count('Autofill.ProfileDeleted.Settings', false));
-    assertEquals(1, metricsTracker.count('Autofill.ProfileDeleted.Any', true));
-    assertEquals(0, metricsTracker.count('Autofill.ProfileDeleted.Any', false));
+        0,
+        metricsTracker.count(
+            'Autofill.ProfileDeleted.Settings.Account', false));
+    assertEquals(
+        1,
+        metricsTracker.count('Autofill.ProfileDeleted.Settings.Total', true));
+    assertEquals(
+        0,
+        metricsTracker.count('Autofill.ProfileDeleted.Settings.Total', false));
+    assertEquals(
+        1, metricsTracker.count('Autofill.ProfileDeleted.Any.Account', true));
+    assertEquals(
+        0, metricsTracker.count('Autofill.ProfileDeleted.Any.Account', false));
+    assertEquals(
+        1, metricsTracker.count('Autofill.ProfileDeleted.Any.Total', true));
+    assertEquals(
+        0, metricsTracker.count('Autofill.ProfileDeleted.Any.Total', false));
 
     const expected = new AutofillManagerExpectations();
     expected.requestedAddresses = 1;
@@ -403,11 +778,26 @@ suite('AutofillSectionAddressTests', function() {
     await eventToPromise('close', removeAddressDialog);
     assertFalse(removeAddressDialog.wasConfirmed());
     assertEquals(
-        0, metricsTracker.count('Autofill.ProfileDeleted.Settings', true));
+        0,
+        metricsTracker.count('Autofill.ProfileDeleted.Settings.Account', true));
     assertEquals(
-        1, metricsTracker.count('Autofill.ProfileDeleted.Settings', false));
-    assertEquals(0, metricsTracker.count('Autofill.ProfileDeleted.Any', true));
-    assertEquals(1, metricsTracker.count('Autofill.ProfileDeleted.Any', false));
+        1,
+        metricsTracker.count(
+            'Autofill.ProfileDeleted.Settings.Account', false));
+    assertEquals(
+        0,
+        metricsTracker.count('Autofill.ProfileDeleted.Settings.Total', true));
+    assertEquals(
+        1,
+        metricsTracker.count('Autofill.ProfileDeleted.Settings.Total', false));
+    assertEquals(
+        0, metricsTracker.count('Autofill.ProfileDeleted.Any.Account', true));
+    assertEquals(
+        1, metricsTracker.count('Autofill.ProfileDeleted.Any.Account', false));
+    assertEquals(
+        0, metricsTracker.count('Autofill.ProfileDeleted.Any.Total', true));
+    assertEquals(
+        1, metricsTracker.count('Autofill.ProfileDeleted.Any.Total', false));
 
     const expected = new AutofillManagerExpectations();
     expected.requestedAddresses = 1;
@@ -432,6 +822,9 @@ suite('AutofillSectionAddressTests', function() {
 
   test('verifyLanguageCodeIsSaved', function() {
     const address = createEmptyAddressEntry();
+    // TODO(crbug.com/403312087): Don't nest promise callbacks (here and
+    // everywhere else in this file). Use async/await instead. Check this
+    // comment for more info: crrev.com/c/6348920/comment/25b26a8a_d69cf940/
     return createAddressDialog(address).then(function(dialog) {
       const countrySelect = dialog.$.country;
       assertTrue(!!countrySelect);
@@ -439,6 +832,7 @@ suite('AutofillSectionAddressTests', function() {
       assertEquals('US', countrySelect.value);
       assertEquals('en', address.languageCode);
       countrySelect.value = 'IL';
+      countryDetailManager.setGetAddressFormatRepsonse(ADDRESS_COMPONENTS_IL);
       countrySelect.dispatchEvent(new CustomEvent('change'));
       flush();
       return eventToPromise('on-update-address-wrapper', dialog)
@@ -560,11 +954,11 @@ suite('AutofillSectionAddressTests', function() {
       countrySelect.value = '';
       countrySelect.dispatchEvent(new CustomEvent('change'));
     });
-
-    // Default country is 'US' expecting: Name, Organization,
-    // Street address, City, State, ZIP code, Phone, and Email.
-    // Unless Company name is disabled.
-    assertEquals(8, testElements.length);
+    assertEquals(
+        6, testElements.length,
+        'There should be 6 elements: The 4 fields from ' +
+            '`ADDRESS_COMPONENTS_US` + phone + email that are added ' +
+            'separately.');
 
     assertTrue(saveButton.disabled);
     for (const element of testElements) {
@@ -830,12 +1224,20 @@ suite('AutofillSectionAddressTests', function() {
 });
 
 suite('AutofillSectionAddressLocaleTests', function() {
-  suiteSetup(function() {
-    CountryDetailManagerImpl.setInstance(new CountryDetailManagerTestImpl());
-  });
+  let countryDetailManager: TestCountryDetailManagerProxy;
 
   setup(function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
+
+    countryDetailManager = new TestCountryDetailManagerProxy();
+    CountryDetailManagerProxyImpl.setInstance(countryDetailManager);
+
+    countryDetailManager.setGetCountryListRepsonse([
+      {name: 'United States', countryCode: 'US'},  // Default country.
+      {name: 'Israel', countryCode: 'IL'},
+      {name: 'United Kingdom', countryCode: 'GB'},
+    ]);
+    countryDetailManager.setGetAddressFormatRepsonse(ADDRESS_COMPONENTS_US);
   });
 
   // US address has 3 fields on the same line.
@@ -843,24 +1245,21 @@ suite('AutofillSectionAddressLocaleTests', function() {
     const address = createEmptyAddressEntry();
 
     address.fields = [
-      {type: FieldType.NAME_FULL, value: 'Name'},
-      {type: FieldType.COMPANY_NAME, value: 'Organization'},
-      {
-        type: FieldType.ADDRESS_HOME_STREET_ADDRESS,
-        value: 'Street address',
-      },
-      {type: FieldType.ADDRESS_HOME_STATE, value: 'State'},
-      {type: FieldType.ADDRESS_HOME_CITY, value: 'City'},
-      {type: FieldType.ADDRESS_HOME_ZIP, value: 'ZIP code'},
       {type: FieldType.ADDRESS_HOME_COUNTRY, value: 'US'},
+      {type: FieldType.NAME_FULL, value: 'Name'},
+      {type: FieldType.ADDRESS_HOME_CITY, value: 'City'},
+      {type: FieldType.ADDRESS_HOME_STATE, value: 'State'},
+      {type: FieldType.ADDRESS_HOME_ZIP, value: 'ZIP code'},
       {type: FieldType.PHONE_HOME_WHOLE_NUMBER, value: 'Phone'},
       {type: FieldType.EMAIL_ADDRESS, value: 'Email'},
     ];
 
-
     return createAddressDialog(address).then(function(dialog) {
       const rows = dialog.$.dialog.querySelectorAll('.address-row');
-      assertEquals(6, rows.length);
+      assertEquals(
+          4, rows.length,
+          'There should be 4 rows: Country, Name, City + State + Zip, ' +
+              'Phone + Email');
 
       let index = 0;
       // Country
@@ -869,7 +1268,7 @@ suite('AutofillSectionAddressLocaleTests', function() {
       assertTrue(!!countrySelect);
       assertEquals(
           'United States',
-          countrySelect.selectedOptions[0]!.textContent!.trim());
+          countrySelect.selectedOptions[0]!.textContent.trim());
       index++;
       // Name
       row = rows[index]!;
@@ -878,24 +1277,6 @@ suite('AutofillSectionAddressLocaleTests', function() {
       assertEquals(1, cols.length);
       assertEquals(
           getAddressFieldValue(address, FieldType.NAME_FULL), cols[0]!.value);
-      index++;
-      // Organization
-      row = rows[index]!;
-      cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
-          '.address-column');
-      assertEquals(1, cols.length);
-      assertEquals(
-          getAddressFieldValue(address, FieldType.COMPANY_NAME),
-          cols[0]!.value);
-      index++;
-      // Street address
-      row = rows[index]!;
-      cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
-          '.address-column');
-      assertEquals(1, cols.length);
-      assertEquals(
-          getAddressFieldValue(address, FieldType.ADDRESS_HOME_STREET_ADDRESS),
-          cols[0]!.value);
       index++;
       // City, State, ZIP code
       row = rows[index]!;
@@ -931,23 +1312,22 @@ suite('AutofillSectionAddressLocaleTests', function() {
     const address = createEmptyAddressEntry();
 
     address.fields = [
+      {type: FieldType.ADDRESS_HOME_COUNTRY, value: 'GB'},
       {type: FieldType.NAME_FULL, value: 'Name'},
-      {type: FieldType.COMPANY_NAME, value: 'Organization'},
-      {
-        type: FieldType.ADDRESS_HOME_STREET_ADDRESS,
-        value: 'Street address',
-      },
-      {type: FieldType.ADDRESS_HOME_STATE, value: 'County'},
       {type: FieldType.ADDRESS_HOME_CITY, value: 'Post town'},
       {type: FieldType.ADDRESS_HOME_ZIP, value: 'Postal code'},
-      {type: FieldType.ADDRESS_HOME_COUNTRY, value: 'GB'},
+      {type: FieldType.ADDRESS_HOME_STATE, value: 'County'},
       {type: FieldType.PHONE_HOME_WHOLE_NUMBER, value: 'Phone'},
       {type: FieldType.EMAIL_ADDRESS, value: 'Email'},
     ];
 
+    countryDetailManager.setGetAddressFormatRepsonse(ADDRESS_COMPONENTS_GB);
     return createAddressDialog(address).then(function(dialog) {
       const rows = dialog.$.dialog.querySelectorAll('.address-row');
-      assertEquals(8, rows.length);
+      assertEquals(
+          6, rows.length,
+          'There should be 6 rows: Country, Name, City, Zip, State, ' +
+              'Phone + Email');
 
       let index = 0;
       // Country
@@ -956,7 +1336,7 @@ suite('AutofillSectionAddressLocaleTests', function() {
       assertTrue(!!countrySelect);
       assertEquals(
           'United Kingdom',
-          countrySelect.selectedOptions[0]!.textContent!.trim());
+          countrySelect.selectedOptions[0]!.textContent.trim());
       index++;
       // Name
       row = rows[index]!;
@@ -965,24 +1345,6 @@ suite('AutofillSectionAddressLocaleTests', function() {
       assertEquals(1, cols.length);
       assertEquals(
           getAddressFieldValue(address, FieldType.NAME_FULL), cols[0]!.value);
-      index++;
-      // Organization
-      row = rows[index]!;
-      cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
-          '.address-column');
-      assertEquals(1, cols.length);
-      assertEquals(
-          getAddressFieldValue(address, FieldType.COMPANY_NAME),
-          cols[0]!.value);
-      index++;
-      // Street address
-      row = rows[index]!;
-      cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
-          '.address-column');
-      assertEquals(1, cols.length);
-      assertEquals(
-          getAddressFieldValue(address, FieldType.ADDRESS_HOME_STREET_ADDRESS),
-          cols[0]!.value);
       index++;
       // Post Town
       row = rows[index]!;
@@ -1030,23 +1392,20 @@ suite('AutofillSectionAddressLocaleTests', function() {
   test('verifyEditingILAddress', function() {
     const address = createEmptyAddressEntry();
     address.fields = [
+      {type: FieldType.ADDRESS_HOME_COUNTRY, value: 'IL'},
       {type: FieldType.NAME_FULL, value: 'Name'},
-      {type: FieldType.COMPANY_NAME, value: 'Organization'},
-      {
-        type: FieldType.ADDRESS_HOME_STREET_ADDRESS,
-        value: 'Street address',
-      },
-      {type: FieldType.ADDRESS_HOME_STATE, value: 'State'},
       {type: FieldType.ADDRESS_HOME_CITY, value: 'City'},
       {type: FieldType.ADDRESS_HOME_ZIP, value: 'Postal code'},
-      {type: FieldType.ADDRESS_HOME_COUNTRY, value: 'IL'},
       {type: FieldType.PHONE_HOME_WHOLE_NUMBER, value: 'Phone'},
       {type: FieldType.EMAIL_ADDRESS, value: 'Email'},
     ];
 
+    countryDetailManager.setGetAddressFormatRepsonse(ADDRESS_COMPONENTS_IL);
     return createAddressDialog(address).then(function(dialog) {
       const rows = dialog.$.dialog.querySelectorAll('.address-row');
-      assertEquals(6, rows.length);
+      assertEquals(
+          4, rows.length,
+          'There should be 4 rows: Country, Name, City + Zip, Phone + Email');
 
       let index = 0;
       // Country
@@ -1054,7 +1413,7 @@ suite('AutofillSectionAddressLocaleTests', function() {
       const countrySelect = row.querySelector('select');
       assertTrue(!!countrySelect);
       assertEquals(
-          'Israel', countrySelect.selectedOptions[0]!.textContent!.trim());
+          'Israel', countrySelect.selectedOptions[0]!.textContent.trim());
       index++;
       // Name
       row = rows[index]!;
@@ -1063,24 +1422,6 @@ suite('AutofillSectionAddressLocaleTests', function() {
       assertEquals(1, cols.length);
       assertEquals(
           getAddressFieldValue(address, FieldType.NAME_FULL)!, cols[0]!.value);
-      index++;
-      // Organization
-      row = rows[index]!;
-      cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
-          '.address-column');
-      assertEquals(1, cols.length);
-      assertEquals(
-          getAddressFieldValue(address, FieldType.COMPANY_NAME),
-          cols[0]!.value);
-      index++;
-      // Street address
-      row = rows[index]!;
-      cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
-          '.address-column');
-      assertEquals(1, cols.length);
-      assertEquals(
-          getAddressFieldValue(address, FieldType.ADDRESS_HOME_STREET_ADDRESS),
-          cols[0]!.value);
       index++;
       // City, Postal code
       row = rows[index]!;
@@ -1108,11 +1449,83 @@ suite('AutofillSectionAddressLocaleTests', function() {
     });
   });
 
+  // Testing address edit dialog in an RTL layout by setting the document
+  // direction to 'rtl'. The phone number input should have direction=ltr and
+  // text-align=end.
+  test('verifyEditingILAddressWithRtlLayout', function() {
+    document.documentElement.dir = 'rtl';
+    const address = createEmptyAddressEntry();
+    address.fields = [
+      {type: FieldType.ADDRESS_HOME_COUNTRY, value: 'IL'},
+      {type: FieldType.NAME_FULL, value: 'Name'},
+      {type: FieldType.ADDRESS_HOME_CITY, value: 'City'},
+      {type: FieldType.ADDRESS_HOME_ZIP, value: 'Postal code'},
+      {type: FieldType.PHONE_HOME_WHOLE_NUMBER, value: 'Phone'},
+      {type: FieldType.EMAIL_ADDRESS, value: 'Email'},
+    ];
+
+    countryDetailManager.setGetAddressFormatRepsonse(ADDRESS_COMPONENTS_IL);
+    return createAddressDialog(address).then(function(dialog) {
+      const rows = dialog.$.dialog.querySelectorAll('.address-row');
+      // There should be 4 rows: Country, Name, City + Zip, Phone + Email
+      assertEquals(4, rows.length);
+
+      let index = 0;
+      // Country
+      let row = rows[index]!;
+      const countrySelect = row.querySelector('select');
+      assertTrue(!!countrySelect);
+      assertEquals(
+          'Israel', countrySelect.selectedOptions[0]!.textContent.trim());
+      index++;
+      // Name
+      row = rows[index]!;
+      let cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
+          '.address-column');
+      assertEquals(1, cols.length);
+      assertEquals(
+          getAddressFieldValue(address, FieldType.NAME_FULL)!, cols[0]!.value);
+      index++;
+      // City, Postal code
+      row = rows[index]!;
+      cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
+          '.address-column');
+      assertEquals(2, cols.length);
+      assertEquals(
+          getAddressFieldValue(address, FieldType.ADDRESS_HOME_CITY),
+          cols[0]!.value);
+      assertEquals(
+          getAddressFieldValue(address, FieldType.ADDRESS_HOME_ZIP),
+          cols[1]!.value);
+      index++;
+      // Phone, Email
+      row = rows[index]!;
+      cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
+          '.address-column');
+      assertEquals(2, cols.length);
+      assertEquals(
+          getAddressFieldValue(address, FieldType.PHONE_HOME_WHOLE_NUMBER),
+          cols[0]!.value);
+      assertTrue(cols[0]!.classList.contains('phone-number-input'));
+      const phoneInput = (cols[0]! as CrInputElement).inputElement;
+      assertEquals(
+          'ltr',
+          (phoneInput.computedStyleMap().get('direction') as CSSUnitValue)
+              .value);
+      assertEquals(
+          'end',
+          (phoneInput.computedStyleMap().get('text-align') as CSSUnitValue)
+              .value);
+      assertEquals(
+          getAddressFieldValue(address, FieldType.EMAIL_ADDRESS),
+          cols[1]!.value);
+    });
+  });
+
   // US has an extra field 'State'. Validate that this field is
   // persisted when switching to IL then back to US.
   test('verifyAddressPersistanceWhenSwitchingCountries', function() {
     const address = createEmptyAddressEntry();
-    const experimental_fields_count = 1;
     address.fields.push({type: FieldType.ADDRESS_HOME_COUNTRY, value: 'US'});
 
     return createAddressDialog(address).then(function(dialog) {
@@ -1128,10 +1541,13 @@ suite('AutofillSectionAddressLocaleTests', function() {
                    // US:
                    const rows =
                        dialog.$.dialog.querySelectorAll('.address-row');
-                   assertEquals(5 + experimental_fields_count, rows.length);
+                   assertEquals(
+                       4, rows.length,
+                       'There should be 4 rows: Country, Name, City + State ' +
+                           '+ Zip, Phone + Email');
 
                    // City, State, ZIP code
-                   const row = rows[3 + experimental_fields_count]!;
+                   const row = rows[2]!;
                    const cols =
                        row.querySelectorAll<CrTextareaElement|CrInputElement>(
                            '.address-column');
@@ -1140,6 +1556,8 @@ suite('AutofillSectionAddressLocaleTests', function() {
                    cols[1]!.value = state;
                    cols[2]!.value = zip;
 
+                   countryDetailManager.setGetAddressFormatRepsonse(
+                       ADDRESS_COMPONENTS_IL);
                    countrySelect.value = 'IL';
                    countrySelect.dispatchEvent(new CustomEvent('change'));
                  })
@@ -1147,10 +1565,13 @@ suite('AutofillSectionAddressLocaleTests', function() {
             return expectEvent(dialog, 'on-update-address-wrapper', function() {
               // IL:
               const rows = dialog.$.dialog.querySelectorAll('.address-row');
-              assertEquals(5 + experimental_fields_count, rows.length);
+              assertEquals(
+                  4, rows.length,
+                  'There should be 4 rows: Country, Name, City + Zip, ' +
+                      'Phone + Email');
 
               // City, Postal code
-              const row = rows[3 + experimental_fields_count]!;
+              const row = rows[2]!;
               const cols =
                   row.querySelectorAll<CrTextareaElement|CrInputElement>(
                       '.address-column');
@@ -1158,6 +1579,8 @@ suite('AutofillSectionAddressLocaleTests', function() {
               assertEquals(city, cols[0]!.value);
               assertEquals(zip, cols[1]!.value);
 
+              countryDetailManager.setGetAddressFormatRepsonse(
+                  ADDRESS_COMPONENTS_US);
               countrySelect.value = 'US';
               countrySelect.dispatchEvent(new CustomEvent('change'));
             });
@@ -1165,10 +1588,13 @@ suite('AutofillSectionAddressLocaleTests', function() {
           .then(function() {
             // US:
             const rows = dialog.$.dialog.querySelectorAll('.address-row');
-            assertEquals(5 + experimental_fields_count, rows.length);
+            assertEquals(
+                4, rows.length,
+                'There should be 4 rows: Country, Name, City + State + Zip, ' +
+                    'Phone + Email');
 
             // City, State, ZIP code
-            const row = rows[3 + experimental_fields_count]!;
+            const row = rows[2]!;
             const cols = row.querySelectorAll<CrTextareaElement|CrInputElement>(
                 '.address-column');
             assertEquals(3, cols.length);

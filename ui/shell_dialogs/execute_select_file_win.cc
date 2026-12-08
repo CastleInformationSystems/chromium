@@ -31,9 +31,7 @@ namespace ui {
 namespace {
 
 // Stop switch for the AutoCloseDialogEventHandler.
-BASE_FEATURE(kAutoCloseFileDialogs,
-             "AutoCloseFileDialogs",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kAutoCloseFileDialogs, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // RAII wrapper around AutoCloseDialogEventHandler.
 class ScopedAutoCloseDialogEventHandler {
@@ -307,8 +305,7 @@ bool RunOpenFileDialog(HWND owner,
       return false;
 
     base::win::ScopedCoMem<wchar_t> display_name;
-    if (FAILED(shell_item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING,
-                                          &display_name))) {
+    if (FAILED(shell_item->GetDisplayName(SIGDN_FILESYSPATH, &display_name))) {
       return false;
     }
 

@@ -111,6 +111,9 @@ class MockLiveTabContext : public sessions::LiveTabContext {
   MOCK_CONST_METHOD1(
       GetSavedTabGroupIdForGroup,
       const std::optional<base::Uuid>(const tab_groups::TabGroupId& group));
+  MOCK_CONST_METHOD1(
+      GetGroupIdForSavedGroup,
+      const std::optional<tab_groups::TabGroupId>(const base::Uuid& saved));
   MOCK_CONST_METHOD1(IsTabPinned, bool(int index));
   MOCK_METHOD2(SetVisualDataForGroup,
                void(const tab_groups::TabGroupId& group,
@@ -122,6 +125,7 @@ class MockLiveTabContext : public sessions::LiveTabContext {
               AddRestoredTab,
               ((const sessions::tab_restore::Tab&),
                int,
+               bool,
                bool,
                sessions::tab_restore::Type),
               (override));
@@ -271,7 +275,7 @@ class TabRestoreServiceImplTest : public ChromeRenderViewHostTestHarness {
       std::optional<tab_groups::TabGroupId> group = std::nullopt,
       std::optional<tab_groups::TabGroupVisualData> group_visual_data =
           std::nullopt,
-      absl ::optional<ExtraData> extra_data = std::nullopt) {
+      std::optional<ExtraData> extra_data = std::nullopt) {
     // Create new window / tab IDs so that these remain distinct.
     window_id_ = SessionID::NewUnique();
     tab_id_ = SessionID::NewUnique();
@@ -1248,7 +1252,7 @@ TEST_F(TabRestoreServiceImplTest, PruneEntries) {
                 .virtual_url());
 }
 
-// Regression test for crbug.com/106082
+// Regression test for crbug.com/40122191
 TEST_F(TabRestoreServiceImplTest, PruneIsCalled) {
   CreateSessionServiceWithOneWindow(false);
 

@@ -3,37 +3,41 @@
 # found in the LICENSE file.
 """Definitions of builders in the chromium.win builder group."""
 
-load("//lib/args.star", "args")
-load("//lib/branches.star", "branches")
-load("//lib/builder_config.star", "builder_config")
-load("//lib/builder_health_indicators.star", "health_spec")
-load("//lib/builders.star", "gardener_rotations", "os", "siso")
-load("//lib/ci.star", "ci")
-load("//lib/consoles.star", "consoles")
-load("//lib/gn_args.star", "gn_args")
-load("//lib/html.star", "linkify_builder")
-load("//lib/targets.star", "targets")
+load("@chromium-luci//args.star", "args")
+load("@chromium-luci//branches.star", "branches")
+load("@chromium-luci//builder_config.star", "builder_config")
+load("@chromium-luci//builder_health_indicators.star", "health_spec")
+load("@chromium-luci//builders.star", "os")
+load("@chromium-luci//ci.star", "ci")
+load("@chromium-luci//consoles.star", "consoles")
+load("@chromium-luci//gn_args.star", "gn_args")
+load("@chromium-luci//html.star", "linkify_builder")
+load("@chromium-luci//targets.star", "targets")
+load("//lib/ci_constants.star", "ci_constants")
+load("//lib/gardener_rotations.star", "gardener_rotations")
+load("//lib/siso.star", "siso")
 
 ci.defaults.set(
-    executable = ci.DEFAULT_EXECUTABLE,
+    executable = ci_constants.DEFAULT_EXECUTABLE,
     builder_group = "chromium.win",
     builder_config_settings = builder_config.ci_settings(
         retry_failed_shards = True,
     ),
-    pool = ci.DEFAULT_POOL,
+    pool = ci_constants.DEFAULT_POOL,
     cores = 8,
     os = os.WINDOWS_DEFAULT,
     gardener_rotations = gardener_rotations.CHROMIUM,
     tree_closing = True,
-    tree_closing_notifiers = ci.DEFAULT_TREE_CLOSING_NOTIFIERS,
+    tree_closing_notifiers = ci_constants.DEFAULT_TREE_CLOSING_NOTIFIERS,
     main_console_view = "main",
     contact_team_email = "chrome-desktop-engprod@google.com",
-    execution_timeout = ci.DEFAULT_EXECUTION_TIMEOUT,
-    health_spec = health_spec.DEFAULT,
-    reclient_enabled = False,
-    service_account = ci.DEFAULT_SERVICE_ACCOUNT,
-    shadow_service_account = ci.DEFAULT_SHADOW_SERVICE_ACCOUNT,
-    siso_enabled = True,
+    execution_timeout = ci_constants.DEFAULT_EXECUTION_TIMEOUT,
+    experiments = {
+        "chromium_tests.resultdb_module": 100,
+    },
+    health_spec = health_spec.default(),
+    service_account = ci_constants.DEFAULT_SERVICE_ACCOUNT,
+    shadow_service_account = ci_constants.DEFAULT_SHADOW_SERVICE_ACCOUNT,
     siso_project = siso.project.DEFAULT_TRUSTED,
     siso_remote_jobs = siso.remote_jobs.DEFAULT,
 )
@@ -59,7 +63,7 @@ consoles.console_view(
 
 ci.builder(
     name = "WebKit Win10",
-    triggered_by = ["Win Builder"],
+    parent = "Win Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
         gclient_config = builder_config.gclient_config(
@@ -74,7 +78,6 @@ ci.builder(
             target_bits = 32,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     targets = targets.bundle(
         targets = [
@@ -107,7 +110,6 @@ ci.builder(
             target_bits = 32,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -152,12 +154,15 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     gn_args = gn_args.config(
         configs = [
             "gpu_tests",
             "debug_builder",
+            # TODO(https://crbug.com/449751912): Prformance overhead of
+            # symbolizing crash stacks in debug builds were causing renderer
+            # crash related tests to timeout.
+            "no_symbols",
             "remoteexec",
             "win",
             "x64",
@@ -179,7 +184,7 @@ ci.builder(
 
 ci.builder(
     name = "Win10 Tests x64 (dbg)",
-    triggered_by = ["Win x64 Builder (dbg)"],
+    parent = "Win x64 Builder (dbg)",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
         gclient_config = builder_config.gclient_config(
@@ -194,7 +199,6 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     targets = targets.bundle(
         targets = [
@@ -263,10 +267,13 @@ ci.builder(
                 # crbug.com/870673
                 experiment_percentage = 100,
             ),
+            "content_browsertests": targets.mixin(
+                swarming = targets.swarming(
+                    shards = 12,
+                ),
+            ),
         },
     ),
-    # Too flaky. See crbug.com/876224 for more details.
-    gardener_rotations = args.ignore_default(None),
     tree_closing = False,
     console_view_entry = consoles.console_view_entry(
         category = "debug|tester",
@@ -290,7 +297,6 @@ ci.builder(
             target_bits = 32,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -316,10 +322,6 @@ ci.builder(
         short_name = "32",
     ),
     cq_mirrors_console_view = "mirrors",
-    # TODO(crbug.com/40926931): Remove once the bug is closed.
-    reclient_bootstrap_env = {
-        "RBE_experimental_exit_on_stuck_actions": "true",
-    },
 )
 
 ci.builder(
@@ -344,7 +346,6 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -382,7 +383,7 @@ ci.builder(
 ci.builder(
     name = "Win10 Tests x64",
     branch_selector = branches.selector.WINDOWS_BRANCHES,
-    triggered_by = ["ci/Win x64 Builder"],
+    parent = "ci/Win x64 Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
         gclient_config = builder_config.gclient_config(
@@ -400,17 +401,18 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     targets = targets.bundle(
         targets = [
             "chromium_win10_gtests",
             "chromium_win_rel_isolated_scripts_once",
+            "gtests_once",
         ],
         mixins = [
             "x86-64",
             "win10",
             "isolate_profile_data",
+            "retry_only_failed_tests",
         ],
         per_test_modifications = {
             "blink_web_tests": targets.mixin(
@@ -431,7 +433,6 @@ ci.builder(
                 # Only retry the individual failed tests instead of rerunning
                 # entire shards.
                 # crbug.com/1473501
-                retry_only_failed_tests = True,
                 swarming = targets.swarming(
                     # This is for slow test execution that often becomes a
                     # critical path of swarming jobs. crbug.com/868114
@@ -441,12 +442,6 @@ ci.builder(
             "chromedriver_py_tests": targets.mixin(
                 # TODO(crbug.com/40868908): Fix & re-enable.
                 isolate_profile_data = False,
-            ),
-            "content_browsertests": targets.mixin(
-                # Only retry the individual failed tests instead of rerunning
-                # entire shards.
-                # crbug.com/1475852
-                retry_only_failed_tests = True,
             ),
             "interactive_ui_tests": targets.mixin(
                 swarming = targets.swarming(
@@ -480,8 +475,50 @@ ci.builder(
 )
 
 ci.thin_tester(
-    name = "Win11 Tests x64",
-    triggered_by = ["ci/Win x64 Builder"],
+    name = "Win10 Tests x86",
+    description_html = "Windows x86 release build running on x64 testing bots.",
+    parent = "ci/Win Builder",
+    builder_spec = builder_config.builder_spec(
+        execution_mode = builder_config.execution_mode.TEST,
+        gclient_config = builder_config.gclient_config(
+            config = "chromium",
+            apply_configs = [
+                "use_clang_coverage",
+            ],
+        ),
+        chromium_config = builder_config.chromium_config(
+            config = "chromium",
+            apply_configs = [
+                "mb",
+            ],
+            build_config = builder_config.build_config.RELEASE,
+            target_bits = 32,
+            target_platform = builder_config.target_platform.WIN,
+        ),
+    ),
+    targets = targets.bundle(
+        targets = [
+            "win_x86_specific_smoke_tests",
+        ],
+        mixins = [
+            "x86-64",
+            "win10",
+            "isolate_profile_data",
+        ],
+    ),
+    builderless = True,
+    gardener_rotations = args.ignore_default(None),
+    tree_closing = False,
+    console_view_entry = consoles.console_view_entry(
+        category = "misc",
+        short_name = "x86",
+    ),
+)
+
+ci.thin_tester(
+    name = "win-webium-product-rel",
+    description_html = "Webium Product Windows tests.",
+    parent = "ci/Win x64 Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
         gclient_config = builder_config.gclient_config(
@@ -499,7 +536,70 @@ ci.thin_tester(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
+    ),
+    targets = targets.bundle(
+        # TODO(crbug.com/479924070): add chromedriver_py_tests. It currently
+        # does not accept a command line flag to run the chrome binary.
+        targets = [
+            "browser_tests",
+            "interactive_ui_tests",
+            "unit_tests",
+        ],
+        mixins = [
+            "isolate_profile_data",
+            "retry_only_failed_tests",
+            "win11-any",
+            "x86-64",
+            targets.mixin(
+                args = [
+                    "--enable-features=InitialWebUI,WebUIReloadButton,WebUISplitTabsButton,SkipIPCChannelPausingForNonGuests,WebUIInProcessResourceLoadingV2,InitialWebUISyncNavStartToCommit",
+                ],
+            ),
+        ],
+        per_test_modifications = {
+            "browser_tests": targets.mixin(
+                # Win10 Tests x64 uses 55 shards. 55 / 4 = 13.75 ~ 14.
+                swarming = targets.swarming(
+                    shards = 14,
+                ),
+            ),
+            "interactive_ui_tests": targets.mixin(
+                # Win10 Tests x64 uses 9 shards. 9 / 4 = 2.25 ~ 3
+                swarming = targets.swarming(
+                    shards = 3,
+                ),
+            ),
+        },
+    ),
+    gardener_rotations = args.ignore_default(None),
+    tree_closing = False,
+    console_view_entry = consoles.console_view_entry(
+        category = "release",
+        short_name = "webium-product",
+    ),
+    contact_team_email = "chrome-webium-product-eng@google.com",
+)
+
+ci.thin_tester(
+    name = "Win11 Tests x64",
+    parent = "ci/Win x64 Builder",
+    builder_spec = builder_config.builder_spec(
+        execution_mode = builder_config.execution_mode.TEST,
+        gclient_config = builder_config.gclient_config(
+            config = "chromium",
+            apply_configs = [
+                "use_clang_coverage",
+            ],
+        ),
+        chromium_config = builder_config.chromium_config(
+            config = "chromium",
+            apply_configs = [
+                "mb",
+            ],
+            build_config = builder_config.build_config.RELEASE,
+            target_bits = 64,
+            target_platform = builder_config.target_platform.WIN,
+        ),
     ),
     targets = targets.bundle(
         targets = [
@@ -508,11 +608,14 @@ ci.thin_tester(
         ],
         mixins = [
             "x86-64",
-            "win11",
+            "win11-any",
             "isolate_profile_data",
+            "retry_only_failed_tests",
         ],
         per_test_modifications = {
             "blink_web_tests": targets.mixin(
+                # TODO(https://crbug.com/433551587): Fix test failures due to win11-24h2
+                experiment_percentage = 100,
                 swarming = targets.swarming(
                     shards = 12,
                 ),
@@ -521,7 +624,7 @@ ci.thin_tester(
                 swarming = targets.swarming(
                     # This is for slow test execution that often becomes a
                     # critical path of swarming jobs. crbug.com/868114
-                    shards = 15,
+                    shards = 20,
                 ),
             ),
             "browser_tests_no_field_trial": targets.remove(
@@ -529,6 +632,11 @@ ci.thin_tester(
             ),
             "components_browsertests_no_field_trial": targets.remove(
                 reason = "crbug/40630866",
+            ),
+            "interactive_ui_tests": targets.mixin(
+                swarming = targets.swarming(
+                    shards = 9,
+                ),
             ),
             "interactive_ui_tests_no_field_trial": targets.remove(
                 reason = "crbug/40630866",
@@ -595,7 +703,6 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -623,20 +730,16 @@ ci.builder(
     ),
     cq_mirrors_console_view = "mirrors",
     contact_team_email = "chrome-desktop-engprod@google.com",
-    # Can flakily hit the default 3 hour timeout due to inconsistent compile
-    # times.
-    execution_timeout = 4 * time.hour,
-    # Increase timeout for connecting to dependency scanner
-    reclient_bootstrap_env = {
-        "RBE_depsscan_connect_timeout": "120s",
-    },
+    # 20min (bot update) + 3hr (compile time without cache) +
+    # 40min (isolate tests) with 1hr buffer
+    execution_timeout = 5 * time.hour,
 )
 
 ci.thin_tester(
     name = "win11-arm64-rel-tests",
     branch_selector = branches.selector.WINDOWS_BRANCHES,
     description_html = "Windows11 ARM64 Release Tester.",
-    triggered_by = ["ci/win-arm64-rel"],
+    parent = "ci/win-arm64-rel",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
         gclient_config = builder_config.gclient_config(
@@ -655,7 +758,10 @@ ci.thin_tester(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
+    ),
+    builder_config_settings = builder_config.ci_settings(
+        retry_failed_shards = True,
+        retry_invalid_shards = True,
     ),
     targets = targets.bundle(
         targets = [
@@ -664,20 +770,19 @@ ci.thin_tester(
         ],
         mixins = [
             "win-arm64",
+            "retry_only_failed_tests",
         ],
         per_test_modifications = {
-            "browser_tests": targets.mixin(
-                swarming = targets.swarming(
-                    # This is for slow test execution that often becomes a
-                    # critical path of swarming jobs. crbug.com/868114
-                    shards = 15,
-                ),
-            ),
             "browser_tests_no_field_trial": targets.remove(
                 reason = "Disabled on similar Windows testers due to crbug/40630866.",
             ),
             "components_browsertests_no_field_trial": targets.remove(
                 reason = "Disabled on similar Windows testers due to crbug/40630866.",
+            ),
+            "interactive_ui_tests": targets.mixin(
+                swarming = targets.swarming(
+                    shards = 6,
+                ),
             ),
             "interactive_ui_tests_no_field_trial": targets.remove(
                 reason = "Disabled on similar Windows testers due to crbug/40630866.",
@@ -742,7 +847,6 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -773,7 +877,7 @@ ci.builder(
 ci.thin_tester(
     name = "win11-arm64-dbg-tests",
     description_html = "Windows11 ARM64 Debug Tester.",
-    triggered_by = ["ci/win-arm64-dbg"],
+    parent = "ci/win-arm64-dbg",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
         gclient_config = builder_config.gclient_config(
@@ -789,7 +893,6 @@ ci.thin_tester(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     targets = targets.bundle(
         targets = [
@@ -822,7 +925,7 @@ ci.thin_tester(
             ),
             "interactive_ui_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 9,
+                    shards = 18,
                 ),
             ),
             "leveldb_unittests": targets.mixin(
@@ -868,11 +971,6 @@ ci.builder(
         short_name = "det",
     ),
     execution_timeout = 12 * time.hour,
-    reclient_bootstrap_env = {
-        "RBE_ip_timeout": "10m",
-    },
-    # TODO: crbug.com/379584977 - Remove this after fixing the recipe. https://crrev.com/c/6242260
-    reclient_enabled = True,
 )
 
 ci.builder(
@@ -895,7 +993,6 @@ ci.builder(
             target_platform = builder_config.target_platform.WIN,
             host_platform = builder_config.host_platform.LINUX,
         ),
-        build_gs_bucket = "chromium-win-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -920,9 +1017,6 @@ ci.builder(
         ],
         per_test_modifications = {
             "blink_web_tests": targets.remove(
-                reason = "TODO: crbug.com/346921029 - fix broken tests.",
-            ),
-            "blink_wpt_tests": targets.remove(
                 reason = "TODO: crbug.com/346921029 - fix broken tests.",
             ),
             "grit_python_unittests": targets.remove(
@@ -976,4 +1070,5 @@ ci.builder(
         short_name = "lxw",
     ),
     contact_team_email = "chrome-build-team@google.com",
+    execution_timeout = 4 * time.hour,
 )

@@ -14,21 +14,25 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/path_service.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
-#include "build/branding_buildflags.h"
-#include "chrome/browser/enterprise/connectors/analysis/content_analysis_features.h"
+#include "build/build_config.h"
+#include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
 #include "chrome/browser/safe_browsing/advanced_protection_status_manager_factory.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/binary_fcm_service.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/binary_upload_service.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/file_analysis_request.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/multipart_uploader.h"
+#include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_request.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/multipart_uploader.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/resumable_uploader.h"
+#include "components/enterprise/connectors/core/features.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "content/public/test/browser_task_environment.h"
@@ -44,6 +48,8 @@ namespace safe_browsing {
 
 namespace {
 
+using ::enterprise_connectors::BinaryUploadRequest;
+
 enterprise_connectors::CloudAnalysisSettings CloudAnalysisSettingsWithUrl(
     const std::string& url) {
   enterprise_connectors::CloudAnalysisSettings settings;
@@ -53,20 +59,23 @@ enterprise_connectors::CloudAnalysisSettings CloudAnalysisSettingsWithUrl(
 
 }  // namespace
 
+using ::enterprise_connectors::BinaryUploadRequest;
+using ::enterprise_connectors::ConnectorUploadRequest;
+using ::enterprise_connectors::ConnectorUploadRequestFactory;
+using ::enterprise_connectors::GetBrowserPolicyConnector;
 using ::testing::_;
-using ::testing::Invoke;
 using ::testing::NiceMock;
 using ::testing::Return;
 using ::testing::SaveArg;
 
-class MockRequest : public BinaryUploadService::Request {
+class MockRequest : public BinaryUploadRequest {
  public:
-  MockRequest(BinaryUploadService::ContentAnalysisCallback callback,
+  MockRequest(BinaryUploadRequest::ContentAnalysisCallback callback,
               enterprise_connectors::CloudAnalysisSettings settings)
-      : BinaryUploadService::Request(
-            std::move(callback),
-            enterprise_connectors::CloudOrLocalAnalysisSettings(
-                std::move(settings))) {}
+      : BinaryUploadRequest(std::move(callback),
+                            enterprise_connectors::CloudOrLocalAnalysisSettings(
+                                std::move(settings)),
+                            base::BindRepeating(&GetBrowserPolicyConnector)) {}
   MOCK_METHOD1(GetRequestData, void(DataCallback));
 };
 
@@ -77,13 +86,16 @@ class FakeConnectorUploadRequest : public ConnectorUploadRequest {
       std::optional<enterprise_connectors::ContentAnalysisResponse> response,
       int http_status,
       Callback callback)
-      : ConnectorUploadRequest(nullptr,
-                               GURL(),
-                               /*metadata=*/"",
-                               /*data=*/"",
-                               /*histogram_suffix=*/"",
-                               TRAFFIC_ANNOTATION_FOR_TESTS,
-                               base::DoNothing()),
+      : ConnectorUploadRequest(
+            nullptr,
+            GURL(),
+            /*metadata=*/"",
+            /*data=*/"",
+            ConnectorUploadRequest::STRING,
+            /*histogram_suffix=*/"",
+            TRAFFIC_ANNOTATION_FOR_TESTS,
+            base::DoNothing(),
+            base::SingleThreadTaskRunner::GetCurrentDefault()),
         should_succeed_(should_succeed),
         response_(response),
         http_status_(http_status),
@@ -113,6 +125,8 @@ class FakeConnectorUploadRequest : public ConnectorUploadRequest {
 
 class FakeConnectorUploadRequestFactory : public ConnectorUploadRequestFactory {
  public:
+  FakeConnectorUploadRequestFactory() = default;
+
   FakeConnectorUploadRequestFactory(
       bool should_succeed,
       std::optional<enterprise_connectors::ContentAnalysisResponse> response,
@@ -126,9 +140,11 @@ class FakeConnectorUploadRequestFactory : public ConnectorUploadRequestFactory {
       const GURL& base_url,
       const std::string& metadata,
       const std::string& data,
+      ConnectorUploadRequest::DataSource data_source,
       const std::string& histogram_suffix,
       const net::NetworkTrafficAnnotationTag& traffic_annotation,
       ConnectorUploadRequest::Callback callback) override {
+    called_ = true;
     return std::make_unique<FakeConnectorUploadRequest>(
         should_succeed_, response_, http_status_, std::move(callback));
   }
@@ -137,13 +153,14 @@ class FakeConnectorUploadRequestFactory : public ConnectorUploadRequestFactory {
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
       const GURL& base_url,
       const std::string& metadata,
-      BinaryUploadService::Result get_data_result,
+      enterprise_connectors::ScanRequestUploadResult get_data_result,
       const base::FilePath& path,
       uint64_t file_size,
       bool is_obfuscated,
       const std::string& histogram_suffix,
       const net::NetworkTrafficAnnotationTag& traffic_annotation,
       ConnectorUploadRequest::Callback callback) override {
+    called_ = true;
     return std::make_unique<FakeConnectorUploadRequest>(
         should_succeed_, response_, http_status_, std::move(callback));
   }
@@ -152,65 +169,42 @@ class FakeConnectorUploadRequestFactory : public ConnectorUploadRequestFactory {
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
       const GURL& base_url,
       const std::string& metadata,
-      BinaryUploadService::Result get_data_result,
+      enterprise_connectors::ScanRequestUploadResult get_data_result,
       base::ReadOnlySharedMemoryRegion page_region,
       const std::string& histogram_suffix,
       const net::NetworkTrafficAnnotationTag& traffic_annotation,
       ConnectorUploadRequest::Callback callback) override {
+    called_ = true;
     return std::make_unique<FakeConnectorUploadRequest>(
         should_succeed_, response_, http_status_, std::move(callback));
   }
 
+  bool called() const { return called_; }
+
  private:
-  bool should_succeed_;
-  int http_status_;
-  std::optional<enterprise_connectors::ContentAnalysisResponse> response_;
+  bool should_succeed_ = true;
+  int http_status_ = net::HTTP_OK;
+  std::optional<enterprise_connectors::ContentAnalysisResponse> response_ =
+      enterprise_connectors::ContentAnalysisResponse();
+  bool called_ = false;
 };
 
-class MockBinaryFCMService : public BinaryFCMService {
- public:
-  MockBinaryFCMService() = default;
-  ~MockBinaryFCMService() override = default;
-
-  MOCK_METHOD1(GetInstanceID,
-               void(BinaryFCMService::GetInstanceIDCallback callback));
-  MOCK_METHOD2(UnregisterInstanceID,
-               void(const std::string& token,
-                    BinaryFCMService::UnregisterInstanceIDCallback callback));
-  MOCK_METHOD0(Connected, bool());
-};
-
-class CloudBinaryUploadServiceTest : public ::testing::TestWithParam<bool> {
+class CloudBinaryUploadServiceTest : public ::testing::Test {
  public:
   CloudBinaryUploadServiceTest()
-      : task_environment_(base::test::TaskEnvironment::TimeSource::MOCK_TIME),
-        fake_factory_(true,
-                      enterprise_connectors::ContentAnalysisResponse(),
-                      net::HTTP_OK) {
-    is_stop_register_fcm_enabled()
-        ? scoped_feature_list_.InitAndEnableFeature(
-              enterprise_connectors::kStopRegisterFcmEnabled)
-        : scoped_feature_list_.InitAndDisableFeature(
-              enterprise_connectors::kStopRegisterFcmEnabled);
-
-    MultipartUploadRequest::RegisterFactoryForTests(&fake_factory_);
-    auto fcm_service = std::make_unique<NiceMock<MockBinaryFCMService>>();
-    fcm_service_ = fcm_service.get();
+      : task_environment_(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
+    ConnectorUploadRequest::RegisterFactoryForTests(&fake_factory_);
 
     // Since we have mocked the MultipartUploadRequest, we don't need a
     // URLLoaderFactory, so pass nullptr here.
-    service_ = std::make_unique<CloudBinaryUploadService>(
-        nullptr, &profile_, std::move(fcm_service));
-
-    if (!is_stop_register_fcm_enabled()) {
-      EXPECT_CALL(*fcm_service_, Connected()).WillRepeatedly(Return(true));
-    }
-  }
-  ~CloudBinaryUploadServiceTest() override {
-    MultipartUploadRequest::RegisterFactoryForTests(nullptr);
+    service_ = std::make_unique<CloudBinaryUploadService>(nullptr, &profile_);
+    scoped_feature_list_.InitWithFeatures(
+        {enterprise_connectors::kDlpScanPastedImages}, {});
   }
 
-  bool is_stop_register_fcm_enabled() { return GetParam(); }
+  void TearDown() override {
+    ConnectorUploadRequest::RegisterFactoryForTests(nullptr);
+  }
 
   void ExpectNetworkResponse(
       bool should_succeed,
@@ -223,53 +217,21 @@ class CloudBinaryUploadServiceTest : public ::testing::TestWithParam<bool> {
                                                       http_status);
   }
 
-  void ExpectInstanceID(std::string id, int times = 1) {
-    EXPECT_CALL(*fcm_service_, GetInstanceID(_))
-        .Times(times)
-        .WillRepeatedly(
-            Invoke([id](BinaryFCMService::GetInstanceIDCallback callback) {
-              std::move(callback).Run(id);
-            }));
-
-    if (id == BinaryFCMService::kInvalidId) {
-      EXPECT_CALL(*fcm_service_, UnregisterInstanceID(id, _)).Times(0);
-    } else {
-      EXPECT_CALL(*fcm_service_, UnregisterInstanceID(id, _))
-          .Times(times)
-          .WillRepeatedly(Invoke(
-              [](const std::string& token,
-                 BinaryFCMService::UnregisterInstanceIDCallback callback) {
-                std::move(callback).Run(true);
-              }));
-    }
-  }
-
-  void ExpectFCMConnectionFailures(int times) {
-    fcm_connection_failures_ = times;
-    EXPECT_CALL(*fcm_service_, Connected()).WillRepeatedly(Invoke([this]() {
-      if (fcm_connection_failures_) {
-        --fcm_connection_failures_;
-        return false;
-      }
-      return true;
-    }));
-  }
-
   void UploadForDeepScanning(
-      std::unique_ptr<BinaryUploadService::Request> request,
-      BinaryUploadService::Result auth_check_for_enterprise =
-          BinaryUploadService::Result::SUCCESS) {
+      std::unique_ptr<BinaryUploadRequest> request,
+      enterprise_connectors::ScanRequestUploadResult auth_check_for_enterprise =
+          enterprise_connectors::ScanRequestUploadResult::kSuccess) {
     service_->SetAuthForTesting("fake_device_token", auth_check_for_enterprise);
     service_->MaybeUploadForDeepScanning(std::move(request));
   }
 
   void ReceiveMessageForRequest(
-      BinaryUploadService::Request::Id request_id,
+      BinaryUploadRequest::Id request_id,
       const enterprise_connectors::ContentAnalysisResponse& response) {
     service_->OnGetResponse(request_id, response);
   }
 
-  void ReceiveResponseFromUpload(BinaryUploadService::Request::Id request_id,
+  void ReceiveResponseFromUpload(BinaryUploadRequest::Id request_id,
                                  bool success,
                                  const std::string& response) {
     service_->OnUploadComplete(request_id, success,
@@ -277,25 +239,16 @@ class CloudBinaryUploadServiceTest : public ::testing::TestWithParam<bool> {
                                response);
   }
 
-  void ServiceWithNoFCMConnection() {
-    service_ = std::make_unique<CloudBinaryUploadService>(
-        nullptr, &profile_, std::unique_ptr<BinaryFCMService>(nullptr));
-  }
-
-  void ServiceWithDisconnectedFCM() {
-    EXPECT_CALL(*fcm_service_, Connected()).WillRepeatedly(Return(false));
-  }
-
   std::unique_ptr<MockRequest> MakeRequest(
-      BinaryUploadService::Result* scanning_result,
+      enterprise_connectors::ScanRequestUploadResult* scanning_result,
       enterprise_connectors::ContentAnalysisResponse* scanning_response,
       bool is_advanced_protection) {
     auto request = std::make_unique<NiceMock<MockRequest>>(
         base::BindOnce(
             [](base::RepeatingClosure request_done_closure,
-               BinaryUploadService::Result* target_result,
+               enterprise_connectors::ScanRequestUploadResult* target_result,
                enterprise_connectors::ContentAnalysisResponse* target_response,
-               BinaryUploadService::Result result,
+               enterprise_connectors::ScanRequestUploadResult result,
                enterprise_connectors::ContentAnalysisResponse response) {
               *target_result = result;
               *target_response = response;
@@ -309,14 +262,14 @@ class CloudBinaryUploadServiceTest : public ::testing::TestWithParam<bool> {
       request->set_device_token("fake_device_token");
     }
     ON_CALL(*request, GetRequestData(_))
-        .WillByDefault(
-            Invoke([](BinaryUploadService::Request::DataCallback callback) {
-              BinaryUploadService::Request::Data data;
-              data.contents = "contents";
-              data.size = data.contents.size();
-              std::move(callback).Run(BinaryUploadService::Result::SUCCESS,
-                                      std::move(data));
-            }));
+        .WillByDefault([](BinaryUploadRequest::DataCallback callback) {
+          BinaryUploadRequest::Data data;
+          data.contents = "contents";
+          data.size = data.contents.size();
+          std::move(callback).Run(
+              enterprise_connectors::ScanRequestUploadResult::kSuccess,
+              std::move(data));
+        });
 
     return request;
   }
@@ -339,15 +292,48 @@ class CloudBinaryUploadServiceTest : public ::testing::TestWithParam<bool> {
   content::BrowserTaskEnvironment task_environment_;
   TestingProfile profile_;
   std::unique_ptr<CloudBinaryUploadService> service_;
-  raw_ptr<MockBinaryFCMService, DanglingUntriaged> fcm_service_;
   FakeConnectorUploadRequestFactory fake_factory_;
   base::RepeatingClosure request_done_closure_;
-  int fcm_connection_failures_ = 0;
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-TEST_P(CloudBinaryUploadServiceTest, FailsForLargeFile) {
-  BinaryUploadService::Result scanning_result;
+TEST_F(CloudBinaryUploadServiceTest, PassesForLargeFile) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  base::FilePath file_path = temp_dir.GetPath().AppendASCII("normal.doc");
+  ASSERT_TRUE(base::WriteFile(file_path, "test"));
+
+  ExpectNetworkResponse(/*should_succeed=*/true,
+                        enterprise_connectors::ContentAnalysisResponse());
+
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+  request->set_analysis_connector(
+      enterprise_connectors::AnalysisConnector::FILE_ATTACHED);
+  ON_CALL(*request, GetRequestData(_))
+      .WillByDefault(
+          [file_path](BinaryUploadRequest::DataCallback callback) {
+            BinaryUploadRequest::Data data;
+            data.path = file_path;
+            data.size = 4;  // Must not be zero.
+            std::move(callback).Run(
+                enterprise_connectors::ScanRequestUploadResult::kFileTooLarge,
+                std::move(data));
+          });
+  UploadForDeepScanning(std::move(request));
+
+  content::RunAllTasksUntilIdle();
+
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kFileTooLarge);
+}
+
+TEST_F(CloudBinaryUploadServiceTest, FailsForLargeFile) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
 
   base::ScopedTempDir temp_dir;
@@ -358,66 +344,143 @@ TEST_P(CloudBinaryUploadServiceTest, FailsForLargeFile) {
 
   ExpectNetworkResponse(/*should_succeed=*/false,
                         enterprise_connectors::ContentAnalysisResponse());
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
 
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
   request->set_analysis_connector(
       enterprise_connectors::AnalysisConnector::FILE_ATTACHED);
   ON_CALL(*request, GetRequestData(_))
-      .WillByDefault(Invoke(
-          [file_path](BinaryUploadService::Request::DataCallback callback) {
-            BinaryUploadService::Request::Data data;
+      .WillByDefault(
+          [file_path](BinaryUploadRequest::DataCallback callback) {
+            BinaryUploadRequest::Data data;
             data.path = file_path;
             data.size = 4;  // Must not be zero.
-            std::move(callback).Run(BinaryUploadService::Result::FILE_TOO_LARGE,
-                                    std::move(data));
-          }));
+            std::move(callback).Run(
+                enterprise_connectors::ScanRequestUploadResult::kFileTooLarge,
+                std::move(data));
+          });
   UploadForDeepScanning(std::move(request));
 
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UPLOAD_FAILURE);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUploadFailure);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, SucceedsWhenMissingInstanceID) {
-  BinaryUploadService::Result scanning_result;
+TEST_F(CloudBinaryUploadServiceTest, FailsForEncryptedFile) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      enterprise_connectors::kEnableEncryptedFileUpload);
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  base::FilePath file_path;
+  EXPECT_TRUE(base::PathService::Get(chrome::DIR_TEST_DATA, &file_path));
+  file_path = file_path.AppendASCII("safe_browsing")
+                  .AppendASCII("download_protection")
+                  .AppendASCII("encrypted.zip");
+
+  ExpectNetworkResponse(/*should_succeed=*/false,
+                        enterprise_connectors::ContentAnalysisResponse());
+
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+  request->set_analysis_connector(
+      enterprise_connectors::AnalysisConnector::FILE_ATTACHED);
+  ON_CALL(*request, GetRequestData(_))
+      .WillByDefault(
+          [file_path](BinaryUploadRequest::DataCallback callback) {
+            BinaryUploadRequest::Data data;
+            data.path = file_path;
+            data.size = 4;  // Must not be zero.
+            std::move(callback).Run(
+                enterprise_connectors::ScanRequestUploadResult::kFileEncrypted,
+                std::move(data));
+          });
+  UploadForDeepScanning(std::move(request));
+
+  content::RunAllTasksUntilIdle();
+
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUploadFailure);
+}
+
+TEST_F(CloudBinaryUploadServiceTest, PassesForEncryptedFileIfEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      enterprise_connectors::kEnableEncryptedFileUpload);
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  base::FilePath file_path;
+  EXPECT_TRUE(base::PathService::Get(chrome::DIR_TEST_DATA, &file_path));
+  file_path = file_path.AppendASCII("safe_browsing")
+                  .AppendASCII("download_protection")
+                  .AppendASCII("encrypted.zip");
+  ExpectNetworkResponse(/*should_succeed=*/true,
+                        enterprise_connectors::ContentAnalysisResponse());
+
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+  request->set_analysis_connector(
+      enterprise_connectors::AnalysisConnector::FILE_ATTACHED);
+  ON_CALL(*request, GetRequestData(_))
+      .WillByDefault(
+          [file_path](BinaryUploadRequest::DataCallback callback) {
+            BinaryUploadRequest::Data data;
+            data.path = file_path;
+            data.size = 4;  // Must not be zero.
+            std::move(callback).Run(
+                enterprise_connectors::ScanRequestUploadResult::kFileEncrypted,
+                std::move(data));
+          });
+  UploadForDeepScanning(std::move(request));
+
+  // TODO(crbug.com/418020892): Use BrowserTaskEnvironment::RunUntilIdle()
+  // instead.
+  content::RunAllTasksUntilIdle();
+
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kFileEncrypted);
+}
+
+TEST_F(CloudBinaryUploadServiceTest, Succeeds) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
 
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
 
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID(BinaryFCMService::kInvalidId);
-  }
-
   UploadForDeepScanning(std::move(request));
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest,
-       SucceedsWhenMissingInstanceID_Authentication) {
-  BinaryUploadService::Result scanning_result;
+TEST_F(CloudBinaryUploadServiceTest, SucceedsForAuthentication) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
 
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
 
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID(BinaryFCMService::kInvalidId);
-  }
   // The auth request never requests an instance ID, so it should get a normal
   // response.
   base::RunLoop run_loop;
   service_->IsAuthorized(
       GURL(), /*per_profile_request*/ false,
       base::BindLambdaForTesting(
-          [&run_loop](BinaryUploadService::Result auth_check_result) {
-            EXPECT_EQ(auth_check_result, BinaryUploadService::Result::SUCCESS);
+          [&run_loop](enterprise_connectors::ScanRequestUploadResult
+                          auth_check_result) {
+            EXPECT_EQ(auth_check_result,
+                      enterprise_connectors::ScanRequestUploadResult::kSuccess);
             run_loop.Quit();
           }),
       "fake_device_token",
@@ -427,11 +490,12 @@ TEST_P(CloudBinaryUploadServiceTest,
   service_->MaybeUploadForDeepScanning(std::move(request));
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, PasteSucceedsWhenMissingInstanceID) {
-  BinaryUploadService::Result scanning_result;
+TEST_F(CloudBinaryUploadServiceTest, PasteSucceeds) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
 
   std::unique_ptr<MockRequest> request = MakeRequest(
@@ -439,27 +503,91 @@ TEST_P(CloudBinaryUploadServiceTest, PasteSucceedsWhenMissingInstanceID) {
   request->set_analysis_connector(
       enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY);
 
-  // Paste requests never requests an instance ID, so they should get normal
-  // responses despite the FCM service being mocked to return an invalid one.
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID(BinaryFCMService::kInvalidId, 0);
-  }
+  UploadForDeepScanning(std::move(request));
+  content::RunAllTasksUntilIdle();
+
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
+}
+
+TEST_F(CloudBinaryUploadServiceTest, PasteImageResumableSucceeds) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+
+  auto settings = enterprise_connectors::CloudAnalysisSettings();
+  auto request = std::make_unique<NiceMock<MockRequest>>(
+      base::BindLambdaForTesting(
+          [&](enterprise_connectors::ScanRequestUploadResult result,
+              enterprise_connectors::ContentAnalysisResponse response) {
+            scanning_result = result;
+            scanning_response = response;
+          }),
+      std::move(settings));
+  request->set_device_token("fake_device_token");
+  request->set_analysis_connector(
+      enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY);
+  ON_CALL(*request, GetRequestData(_))
+      .WillByDefault([](BinaryUploadRequest::DataCallback callback) {
+        BinaryUploadRequest::Data data;
+        data.contents = "contents";
+        data.size = data.contents.size();
+        std::move(callback).Run(
+            enterprise_connectors::ScanRequestUploadResult::kSuccess,
+            std::move(data));
+      });
 
   UploadForDeepScanning(std::move(request));
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
+  EXPECT_TRUE(fake_factory_.called());
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, FailsWhenUploadFails) {
-  BinaryUploadService::Result scanning_result;
+TEST_F(CloudBinaryUploadServiceTest, PasteImageResumableFails) {
+  FakeConnectorUploadRequestFactory fake_factory{
+      /*should_succeed=*/false,
+      enterprise_connectors::ContentAnalysisResponse(), net::HTTP_OK};
+  ConnectorUploadRequest::RegisterFactoryForTests(&fake_factory);
+
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+
+  auto settings = enterprise_connectors::CloudAnalysisSettings();
+  auto request = std::make_unique<NiceMock<MockRequest>>(
+      base::BindLambdaForTesting(
+          [&](enterprise_connectors::ScanRequestUploadResult result,
+              enterprise_connectors::ContentAnalysisResponse response) {
+            scanning_result = result;
+            scanning_response = response;
+          }),
+      std::move(settings));
+  request->set_device_token("fake_device_token");
+  request->set_analysis_connector(
+      enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY);
+  ON_CALL(*request, GetRequestData(_))
+      .WillByDefault([](BinaryUploadRequest::DataCallback callback) {
+        BinaryUploadRequest::Data data;
+        data.contents = "contents";
+        data.size = data.contents.size();
+        std::move(callback).Run(
+            enterprise_connectors::ScanRequestUploadResult::kSuccess,
+            std::move(data));
+      });
+
+  UploadForDeepScanning(std::move(request));
+  content::RunAllTasksUntilIdle();
+
+  EXPECT_TRUE(fake_factory.called());
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUploadFailure);
+}
+
+TEST_F(CloudBinaryUploadServiceTest, FailsWhenUploadFails) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
-
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
 
   ExpectNetworkResponse(false,
                         enterprise_connectors::ContentAnalysisResponse());
@@ -467,11 +595,12 @@ TEST_P(CloudBinaryUploadServiceTest, FailsWhenUploadFails) {
   UploadForDeepScanning(std::move(request));
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UPLOAD_FAILURE);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUploadFailure);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, FailsWhenUploadFails_Authentication) {
-  BinaryUploadService::Result scanning_result;
+TEST_F(CloudBinaryUploadServiceTest, FailsWhenUploadFails_Authentication) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
@@ -484,26 +613,25 @@ TEST_P(CloudBinaryUploadServiceTest, FailsWhenUploadFails_Authentication) {
 
   // The auth request failing to upload means that the result for the real
   // request is UNAUTHORIZED.
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNAUTHORIZED);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnauthorized);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, HoldsScanResponsesUntilAllReady) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+TEST_F(CloudBinaryUploadServiceTest,
+       ReturnsIncompleteResponseWhenTheFirstResponseIsIncomplete) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
   request->add_tag("dlp");
   request->add_tag("malware");
 
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
   ExpectNetworkResponse(true, enterprise_connectors::ContentAnalysisResponse());
 
   MockRequest* raw_request = request.get();
   UploadForDeepScanning(std::move(request));
-  BinaryUploadService::Request::Id request_id = raw_request->id();
+  BinaryUploadRequest::Id request_id = raw_request->id();
   content::RunAllTasksUntilIdle();
 
   // Simulate receiving the DLP response
@@ -515,14 +643,10 @@ TEST_P(CloudBinaryUploadServiceTest, HoldsScanResponsesUntilAllReady) {
   ReceiveMessageForRequest(request_id, response);
   content::RunAllTasksUntilIdle();
 
-  // Only wait for full response when FCM service is present, otherwise the
-  // result is marked as incomplete.
-  if (is_stop_register_fcm_enabled()) {
-    EXPECT_EQ(scanning_result,
-              BinaryUploadService::Result::INCOMPLETE_RESPONSE);
-  } else {
-    EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNKNOWN);
-  }
+  // All the scans should be synchronous, so the result is marked as incomplete.
+  EXPECT_EQ(
+      scanning_result,
+      enterprise_connectors::ScanRequestUploadResult::kIncompleteResponse);
 
   // Simulate receiving the malware response
   response.clear_results();
@@ -533,28 +657,20 @@ TEST_P(CloudBinaryUploadServiceTest, HoldsScanResponsesUntilAllReady) {
   ReceiveMessageForRequest(request_id, response);
   content::RunAllTasksUntilIdle();
 
-  if (is_stop_register_fcm_enabled()) {
-    EXPECT_EQ(scanning_result,
-              BinaryUploadService::Result::INCOMPLETE_RESPONSE);
-  } else {
-    EXPECT_EQ(scanning_response.results().at(0).tag(), "dlp");
-    EXPECT_EQ(scanning_response.results().at(1).tag(), "malware");
-    EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
-  }
+  EXPECT_EQ(
+      scanning_result,
+      enterprise_connectors::ScanRequestUploadResult::kIncompleteResponse);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, TimesOut) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+TEST_F(CloudBinaryUploadServiceTest, TimesOut) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
   request->add_tag("dlp");
   request->add_tag("malware");
 
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
   // No response is returned from the server.
   ExpectNetworkResponse(true, std::nullopt);
 
@@ -562,152 +678,67 @@ TEST_P(CloudBinaryUploadServiceTest, TimesOut) {
   content::RunAllTasksUntilIdle();
   task_environment_.FastForwardBy(base::Seconds(300));
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::TIMEOUT);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kTimeout);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, OnInstanceIDAfterTimeout) {
-  // This test is only applicable when FCM service is present.
-  if (is_stop_register_fcm_enabled()) {
-    return;
-  }
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+TEST_F(CloudBinaryUploadServiceTest, OnUploadCompleteAfterTimeout) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
   request->add_tag("dlp");
   request->add_tag("malware");
 
-  BinaryFCMService::GetInstanceIDCallback instance_id_callback;
-  ON_CALL(*fcm_service_, GetInstanceID(_))
-      .WillByDefault(
-          Invoke([&instance_id_callback](
-                     BinaryFCMService::GetInstanceIDCallback callback) {
-            instance_id_callback = std::move(callback);
-          }));
-
-  ExpectNetworkResponse(true, enterprise_connectors::ContentAnalysisResponse());
-  UploadForDeepScanning(std::move(request));
-  content::RunAllTasksUntilIdle();
-  task_environment_.FastForwardBy(base::Seconds(300));
-
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::TIMEOUT);
-
-  // Expect nothing to change if the InstanceID returns after the timeout.
-  std::move(instance_id_callback).Run("valid id");
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::TIMEOUT);
-}
-
-TEST_P(CloudBinaryUploadServiceTest, OnUploadCompleteAfterTimeout) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
-  enterprise_connectors::ContentAnalysisResponse scanning_response;
-  std::unique_ptr<MockRequest> request = MakeRequest(
-      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
-  request->add_tag("dlp");
-  request->add_tag("malware");
-
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
   // No response is returned from the server.
   ExpectNetworkResponse(true, std::nullopt);
 
   MockRequest* raw_request = request.get();
   UploadForDeepScanning(std::move(request));
-  BinaryUploadService::Request::Id request_id = raw_request->id();
+  BinaryUploadRequest::Id request_id = raw_request->id();
   content::RunAllTasksUntilIdle();
   task_environment_.FastForwardBy(base::Seconds(300));
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::TIMEOUT);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kTimeout);
 
   // Expect nothing to change if the upload finishes after the timeout.
   ReceiveResponseFromUpload(request_id, false, "");
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::TIMEOUT);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kTimeout);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, OnGetResponseAfterTimeout) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+TEST_F(CloudBinaryUploadServiceTest, OnGetResponseAfterTimeout) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
   request->add_tag("dlp");
   request->add_tag("malware");
 
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
   // No response is returned from the server.
   ExpectNetworkResponse(true, std::nullopt);
 
   MockRequest* raw_request = request.get();
   UploadForDeepScanning(std::move(request));
-  BinaryUploadService::Request::Id request_id = raw_request->id();
+  BinaryUploadRequest::Id request_id = raw_request->id();
   content::RunAllTasksUntilIdle();
   task_environment_.FastForwardBy(base::Seconds(300));
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::TIMEOUT);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kTimeout);
 
   // Expect nothing to change if we get a message after the timeout.
   ReceiveMessageForRequest(request_id,
                            enterprise_connectors::ContentAnalysisResponse());
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::TIMEOUT);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kTimeout);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, OnGetResponseBeforeTimeout) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
-  enterprise_connectors::ContentAnalysisResponse scanning_response;
-  std::unique_ptr<MockRequest> request = MakeRequest(
-      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
-  request->add_tag("dlp");
-  request->add_tag("malware");
-
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
-  enterprise_connectors::ContentAnalysisResponse dlp_response;
-  auto* dlp_result = dlp_response.add_results();
-  dlp_result->set_status(
-      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
-  dlp_result->set_tag("dlp");
-  ExpectNetworkResponse(true, dlp_response);
-
-  MockRequest* raw_request = request.get();
-  UploadForDeepScanning(std::move(request));
-  BinaryUploadService::Request::Id request_id = raw_request->id();
-  content::RunAllTasksUntilIdle();
-  task_environment_.FastForwardBy(base::Seconds(60));
-
-  // Only wait for full response when FCM service is present, otherwise the
-  // result is marked as incomplete.
-  if (is_stop_register_fcm_enabled()) {
-    EXPECT_EQ(scanning_result,
-              BinaryUploadService::Result::INCOMPLETE_RESPONSE);
-  } else {
-    EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNKNOWN);
-  }
-
-  enterprise_connectors::ContentAnalysisResponse malware_response;
-  auto* malware_result = malware_response.add_results();
-  malware_result->set_status(
-      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
-  malware_result->set_tag("malware");
-  ReceiveMessageForRequest(request_id, malware_response);
-
-  // Only wait for full response when FCM service is present, otherwise the
-  // result is marked as incomplete.
-  if (is_stop_register_fcm_enabled()) {
-    EXPECT_EQ(scanning_result,
-              BinaryUploadService::Result::INCOMPLETE_RESPONSE);
-  } else {
-    EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
-  }
-}
-
-TEST_P(CloudBinaryUploadServiceTest,
+TEST_F(CloudBinaryUploadServiceTest,
        OnUnauthorized_RetrySucceeds_ShouldReturnSuccess) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
@@ -724,25 +755,24 @@ TEST_P(CloudBinaryUploadServiceTest,
       enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
   malware_result->set_tag("malware");
 
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
   // Let the new auth request go through.
   ExpectNetworkResponse(true, simulated_response);
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNKNOWN);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnknown);
   // Set the previous auth check to be unauthorized.
-  UploadForDeepScanning(
-      std::move(request),
-      /*auth_check_for_enterprise=*/BinaryUploadService::Result::UNAUTHORIZED);
+  UploadForDeepScanning(std::move(request),
+                        /*auth_check_for_enterprise=*/enterprise_connectors::
+                            ScanRequestUploadResult::kUnauthorized);
   content::RunAllTasksUntilIdle();
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest,
+TEST_F(CloudBinaryUploadServiceTest,
        OnUnauthorized_RetryFails_ShouldReturnUnAuthorized) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
@@ -752,18 +782,19 @@ TEST_P(CloudBinaryUploadServiceTest,
   // Fail the new auth request.
   ExpectNetworkResponse(false, enterprise_connectors::ContentAnalysisResponse(),
                         net::HTTP_UNAUTHORIZED);
-  UploadForDeepScanning(
-      std::move(request),
-      /*auth_check_for_enterprise=*/BinaryUploadService::Result::UNAUTHORIZED);
+  UploadForDeepScanning(std::move(request),
+                        /*auth_check_for_enterprise=*/enterprise_connectors::
+                            ScanRequestUploadResult::kUnauthorized);
 
   content::RunAllTasksUntilIdle();
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNAUTHORIZED);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnauthorized);
 }
 
-TEST_P(CloudBinaryUploadServiceTest,
+TEST_F(CloudBinaryUploadServiceTest,
        TwoUploads_AuthCheckFailsThenSucceeds_ShouldReturnSuccess) {
-  BinaryUploadService::Result scanning_result_1 =
-      BinaryUploadService::Result::UNKNOWN;
+  enterprise_connectors::ScanRequestUploadResult scanning_result_1 =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response_1;
   std::unique_ptr<MockRequest> request_1 =
       MakeRequest(&scanning_result_1, &scanning_response_1,
@@ -775,11 +806,12 @@ TEST_P(CloudBinaryUploadServiceTest,
   service_->MaybeUploadForDeepScanning(std::move(request_1));
 
   content::RunAllTasksUntilIdle();
-  EXPECT_EQ(scanning_result_1, BinaryUploadService::Result::UNAUTHORIZED);
+  EXPECT_EQ(scanning_result_1,
+            enterprise_connectors::ScanRequestUploadResult::kUnauthorized);
 
   // Prepare the second scanning request.
-  BinaryUploadService::Result scanning_result_2 =
-      BinaryUploadService::Result::UNKNOWN;
+  enterprise_connectors::ScanRequestUploadResult scanning_result_2 =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response_2;
   std::unique_ptr<MockRequest> request_2 =
       MakeRequest(&scanning_result_2, &scanning_response_2,
@@ -797,55 +829,19 @@ TEST_P(CloudBinaryUploadServiceTest,
       enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
   malware_result->set_tag("malware");
 
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
   // Let the second auth request go through.
   ExpectNetworkResponse(true, simulated_response);
   service_->MaybeUploadForDeepScanning(std::move(request_2));
 
   content::RunAllTasksUntilIdle();
-  EXPECT_EQ(scanning_result_2, BinaryUploadService::Result::SUCCESS);
+  EXPECT_EQ(scanning_result_2,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, OnGetSynchronousResponse) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+TEST_F(CloudBinaryUploadServiceTest, OnGetSynchronousResponse) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
-  std::unique_ptr<MockRequest> request = MakeRequest(
-      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
-  request->add_tag("dlp");
-  request->add_tag("malware");
-
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
-
-  enterprise_connectors::ContentAnalysisResponse simulated_response;
-  auto* dlp_result = simulated_response.add_results();
-  dlp_result->set_status(
-      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
-  dlp_result->set_tag("dlp");
-  auto* malware_result = simulated_response.add_results();
-  malware_result->set_status(
-      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
-  malware_result->set_tag("malware");
-  ExpectNetworkResponse(true, simulated_response);
-
-  UploadForDeepScanning(std::move(request));
-  content::RunAllTasksUntilIdle();
-
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
-}
-
-TEST_P(CloudBinaryUploadServiceTest, ReturnsSynchronouslyWithNoFCM) {
-  ServiceWithNoFCMConnection();
-
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
-  enterprise_connectors::ContentAnalysisResponse scanning_response;
-  base::RunLoop run_loop;
-  SetRequestDoneClosure(run_loop.QuitClosure());
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
   request->add_tag("dlp");
@@ -863,59 +859,15 @@ TEST_P(CloudBinaryUploadServiceTest, ReturnsSynchronouslyWithNoFCM) {
   ExpectNetworkResponse(true, simulated_response);
 
   UploadForDeepScanning(std::move(request));
-
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNKNOWN);
-
   content::RunAllTasksUntilIdle();
-  run_loop.Run();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, ReturnsSynchronouslyWithDisconnectedFCM) {
-  // This test case is only applicable when FCM service is present. Otherwise it
-  // is the same testcase as `ReturnsSynchronouslyWithNoFCM`
-  if (is_stop_register_fcm_enabled()) {
-    return;
-  }
-
-  ServiceWithDisconnectedFCM();
-
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
-  enterprise_connectors::ContentAnalysisResponse scanning_response;
-  base::RunLoop run_loop;
-  SetRequestDoneClosure(run_loop.QuitClosure());
-  std::unique_ptr<MockRequest> request = MakeRequest(
-      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
-  request->add_tag("dlp");
-  request->add_tag("malware");
-
-  enterprise_connectors::ContentAnalysisResponse simulated_response;
-  auto* dlp_result = simulated_response.add_results();
-  dlp_result->set_status(
-      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
-  dlp_result->set_tag("dlp");
-  auto* malware_result = simulated_response.add_results();
-  malware_result->set_status(
-      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
-  malware_result->set_tag("malware");
-  ExpectNetworkResponse(true, simulated_response);
-  UploadForDeepScanning(std::move(request));
-
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNKNOWN);
-
-  content::RunAllTasksUntilIdle();
-  run_loop.Run();
-
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
-}
-
-TEST_P(CloudBinaryUploadServiceTest,
-       ReturnsSynchronouslyWithNoFCMAndIncompleteResponse) {
-  ServiceWithNoFCMConnection();
-
-  BinaryUploadService::Result scanning_result;
+TEST_F(CloudBinaryUploadServiceTest,
+       ReturnsSynchronouslyWithIncompleteResponse) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   base::RunLoop run_loop;
   SetRequestDoneClosure(run_loop.QuitClosure());
@@ -935,10 +887,12 @@ TEST_P(CloudBinaryUploadServiceTest,
   content::RunAllTasksUntilIdle();
   run_loop.Run();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::INCOMPLETE_RESPONSE);
+  EXPECT_EQ(
+      scanning_result,
+      enterprise_connectors::ScanRequestUploadResult::kIncompleteResponse);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, IsAuthorizedValidTimer) {
+TEST_F(CloudBinaryUploadServiceTest, IsAuthorizedValidTimer) {
   // The 24 hours timer should be started on the first IsAuthorized call.
   ValidateAuthorizationTimerIdle();
   service_->IsAuthorized(
@@ -948,58 +902,60 @@ TEST_P(CloudBinaryUploadServiceTest, IsAuthorizedValidTimer) {
   ValidateAuthorizationTimerStarted();
 }
 
-TEST_P(CloudBinaryUploadServiceTest, IsAuthorizedMultipleDMTokens) {
-  service_->SetAuthForTesting("valid_dm_token",
-                              BinaryUploadService::Result::SUCCESS);
-  service_->SetAuthForTesting("invalid_dm_token",
-                              BinaryUploadService::Result::UNAUTHORIZED);
+TEST_F(CloudBinaryUploadServiceTest, IsAuthorizedMultipleDMTokens) {
+  service_->SetAuthForTesting(
+      "valid_dm_token",
+      enterprise_connectors::ScanRequestUploadResult::kSuccess);
+  service_->SetAuthForTesting(
+      "invalid_dm_token",
+      enterprise_connectors::ScanRequestUploadResult::kUnauthorized);
   // Fail all requests so that the auth retry logic will not change the pre-set
   // authorization status.
   ExpectNetworkResponse(false, enterprise_connectors::ContentAnalysisResponse(),
                         net::HTTP_UNAUTHORIZED);
 
   for (auto connector : {
-         enterprise_connectors::AnalysisConnector::
-             ANALYSIS_CONNECTOR_UNSPECIFIED,
-             enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY,
-             enterprise_connectors::AnalysisConnector::FILE_ATTACHED,
-             enterprise_connectors::AnalysisConnector::FILE_DOWNLOADED,
-             enterprise_connectors::AnalysisConnector::PRINT,
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-             enterprise_connectors::AnalysisConnector::FILE_TRANSFER,
+           enterprise_connectors::AnalysisConnector::
+               ANALYSIS_CONNECTOR_UNSPECIFIED,
+           enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY,
+           enterprise_connectors::AnalysisConnector::FILE_ATTACHED,
+           enterprise_connectors::AnalysisConnector::FILE_DOWNLOADED,
+           enterprise_connectors::AnalysisConnector::PRINT,
+#if BUILDFLAG(IS_CHROMEOS)
+           enterprise_connectors::AnalysisConnector::FILE_TRANSFER,
 #endif
        }) {
     service_->IsAuthorized(
         GURL(), /*per_profile_request*/ false,
-        base::BindOnce([](BinaryUploadService::Result auth_check_result) {
-          EXPECT_EQ(auth_check_result, BinaryUploadService::Result::SUCCESS);
+        base::BindOnce([](enterprise_connectors::ScanRequestUploadResult
+                              auth_check_result) {
+          EXPECT_EQ(auth_check_result,
+                    enterprise_connectors::ScanRequestUploadResult::kSuccess);
         }),
         "valid_dm_token", connector);
     service_->IsAuthorized(
         GURL(), /*per_profile_request*/ false,
-        base::BindOnce([](BinaryUploadService::Result auth_check_result) {
-          EXPECT_EQ(auth_check_result,
-                    BinaryUploadService::Result::UNAUTHORIZED);
+        base::BindOnce([](enterprise_connectors::ScanRequestUploadResult
+                              auth_check_result) {
+          EXPECT_EQ(
+              auth_check_result,
+              enterprise_connectors::ScanRequestUploadResult::kUnauthorized);
         }),
         "invalid_dm_token", connector);
   }
 }
 
-TEST_P(CloudBinaryUploadServiceTest,
+TEST_F(CloudBinaryUploadServiceTest,
        AdvancedProtectionMalwareRequestAuthorized) {
   AdvancedProtectionStatusManagerFactory::GetForProfile(&profile_)
       ->SetAdvancedProtectionStatusForTesting(/*enrolled=*/true);
 
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ true);
   request->add_tag("malware");
-
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
 
   enterprise_connectors::ContentAnalysisResponse simulated_response;
   auto* dlp_result = simulated_response.add_results();
@@ -1012,23 +968,25 @@ TEST_P(CloudBinaryUploadServiceTest,
   malware_result->set_tag("malware");
   ExpectNetworkResponse(true, simulated_response);
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNKNOWN);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnknown);
 
-  UploadForDeepScanning(
-      std::move(request),
-      /*auth_check_for_enterprise=*/BinaryUploadService::Result::UNAUTHORIZED);
+  UploadForDeepScanning(std::move(request),
+                        /*auth_check_for_enterprise=*/enterprise_connectors::
+                            ScanRequestUploadResult::kUnauthorized);
 
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, AdvancedProtectionDlpRequestUnauthorized) {
+TEST_F(CloudBinaryUploadServiceTest, AdvancedProtectionDlpRequestUnauthorized) {
   AdvancedProtectionStatusManagerFactory::GetForProfile(&profile_)
       ->SetAdvancedProtectionStatusForTesting(/*enrolled=*/true);
 
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ true);
@@ -1047,36 +1005,35 @@ TEST_P(CloudBinaryUploadServiceTest, AdvancedProtectionDlpRequestUnauthorized) {
   malware_result->set_tag("malware");
   ExpectNetworkResponse(true, simulated_response);
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNKNOWN);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnknown);
 
-  UploadForDeepScanning(
-      std::move(request),
-      /*auth_check_for_enterprise=*/BinaryUploadService::Result::UNAUTHORIZED);
+  UploadForDeepScanning(std::move(request),
+                        /*auth_check_for_enterprise=*/enterprise_connectors::
+                            ScanRequestUploadResult::kUnauthorized);
 
   // The result is set synchronously on unauthorized requests, so it is
   // UNAUTHORIZED before and after waiting.
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNAUTHORIZED);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnauthorized);
 
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNAUTHORIZED);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnauthorized);
 }
 
-TEST_P(CloudBinaryUploadServiceTest,
+TEST_F(CloudBinaryUploadServiceTest,
        DeepScanESBEnabledEnhancedProtectionMalwareRequestAuthorized) {
   safe_browsing::SetEnhancedProtectionPrefForTests(profile_.GetPrefs(),
                                                    /*value*/ true);
 
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ true);
   request->add_tag("malware");
-
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
 
   enterprise_connectors::ContentAnalysisResponse simulated_response;
 
@@ -1086,30 +1043,34 @@ TEST_P(CloudBinaryUploadServiceTest,
   malware_result->set_tag("malware");
   ExpectNetworkResponse(true, simulated_response);
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::UNKNOWN);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnknown);
 
-  UploadForDeepScanning(
-      std::move(request),
-      /*auth_check_for_enterprise=*/BinaryUploadService::Result::UNAUTHORIZED);
+  UploadForDeepScanning(std::move(request),
+                        /*auth_check_for_enterprise=*/enterprise_connectors::
+                            ScanRequestUploadResult::kUnauthorized);
 
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, ConnectorUrlParams){{MockRequest request(
-    base::DoNothing(),
-    CloudAnalysisSettingsWithUrl(
-        "https://safebrowsing.google.com/safebrowsing/uploads/scan"));
-request.set_device_token("fake_token1");
-request.set_analysis_connector(enterprise_connectors::FILE_ATTACHED);
-request.add_tag("dlp");
-request.add_tag("malware");
+TEST_F(CloudBinaryUploadServiceTest, ConnectorUrlParams) {
+  {
+    MockRequest request(
+        base::DoNothing(),
+        CloudAnalysisSettingsWithUrl(
+            "https://safebrowsing.google.com/safebrowsing/uploads/scan"));
+    request.set_device_token("fake_token1");
+    request.set_analysis_connector(enterprise_connectors::FILE_ATTACHED);
+    request.add_tag("dlp");
+    request.add_tag("malware");
 
-ASSERT_EQ(GURL("https://safebrowsing.google.com/safebrowsing/uploads/"
-               "scan?device_token=fake_token1&connector=OnFileAttached&tag="
-               "dlp&tag=malware"),
-          request.GetUrlWithParams());
+    ASSERT_EQ(GURL("https://safebrowsing.google.com/safebrowsing/uploads/"
+                   "scan?device_token=fake_token1&connector=OnFileAttached&tag="
+                   "dlp&tag=malware"),
+              request.GetUrlWithParams());
   }
   {
     MockRequest request(
@@ -1163,7 +1124,7 @@ ASSERT_EQ(GURL("https://safebrowsing.google.com/safebrowsing/uploads/"
                    "scan?device_token=fake_token5"),
               request.GetUrlWithParams());
   }
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
   {
     MockRequest request(
         base::DoNothing(),
@@ -1181,7 +1142,7 @@ ASSERT_EQ(GURL("https://safebrowsing.google.com/safebrowsing/uploads/"
 #endif
 }
 
-TEST_P(CloudBinaryUploadServiceTest, UrlOverride) {
+TEST_F(CloudBinaryUploadServiceTest, UrlOverride) {
   MockRequest request(
       base::DoNothing(),
       CloudAnalysisSettingsWithUrl(
@@ -1209,7 +1170,7 @@ TEST_P(CloudBinaryUploadServiceTest, UrlOverride) {
             request.GetUrlWithParams());
 }
 
-TEST_P(CloudBinaryUploadServiceTest, GetUploadUrl) {
+TEST_F(CloudBinaryUploadServiceTest, GetUploadUrl) {
   // testing enterprise scenario
   ASSERT_EQ(CloudBinaryUploadService::GetUploadUrl(
                 /*is_consumer_scan_eligible */ false),
@@ -1222,17 +1183,11 @@ TEST_P(CloudBinaryUploadServiceTest, GetUploadUrl) {
       GURL("https://safebrowsing.google.com/safebrowsing/uploads/consumer"));
 }
 
-TEST_P(CloudBinaryUploadServiceTest, RequestQueue) {
-  BinaryUploadService::Result scanning_result =
-      BinaryUploadService::Result::UNKNOWN;
+TEST_F(CloudBinaryUploadServiceTest, RequestQueue) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::vector<MockRequest*> requests;
-
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID(
-        "valid id",
-        2 * CloudBinaryUploadService::GetParallelActiveRequestsMax());
-  }
 
   ExpectNetworkResponse(true, enterprise_connectors::ContentAnalysisResponse());
 
@@ -1248,12 +1203,6 @@ TEST_P(CloudBinaryUploadServiceTest, RequestQueue) {
     UploadForDeepScanning(std::move(request));
   }
 
-  // If no FCM service is present, all responses are expected to be returned
-  // synchronously.
-  if (!is_stop_register_fcm_enabled()) {
-    content::RunAllTasksUntilIdle();
-  }
-
   for (MockRequest* request : requests) {
     enterprise_connectors::ContentAnalysisResponse simulated_response;
     auto* dlp_result = simulated_response.add_results();
@@ -1264,61 +1213,48 @@ TEST_P(CloudBinaryUploadServiceTest, RequestQueue) {
     malware_result->set_status(
         enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
     malware_result->set_tag("malware");
-    ReceiveMessageForRequest(request->id(), simulated_response);
+    ReceiveResponseFromUpload(request->id(), true,
+                              simulated_response.SerializeAsString());
   }
   content::RunAllTasksUntilIdle();
 
-  EXPECT_EQ(scanning_result, BinaryUploadService::Result::SUCCESS);
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, TestMaxParallelRequestsFlag) {
-  EXPECT_EQ(5UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
+TEST_F(CloudBinaryUploadServiceTest, TestMaxParallelRequestsFlag) {
+  EXPECT_EQ(15UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
 
   {
-    base::test::ScopedCommandLine scoped_command_line;
-    scoped_command_line.GetProcessCommandLine()->AppendSwitchASCII(
-        "wp-max-parallel-active-requests", "10");
-    EXPECT_EQ(10UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeatureWithParameters(
+        enterprise_connectors::kEnableNewUploadCountLimit,
+        {{"max_parallel_requests", "0"}});
+    EXPECT_EQ(15UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
   }
 
   {
-    base::test::ScopedCommandLine scoped_command_line;
-    scoped_command_line.GetProcessCommandLine()->AppendSwitchASCII(
-        "wp-max-parallel-active-requests", "100");
-    EXPECT_EQ(100UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeatureWithParameters(
+        enterprise_connectors::kEnableNewUploadCountLimit,
+        {{"max_parallel_requests", "twenty"}});
+    EXPECT_EQ(15UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
   }
 
   {
-    base::test::ScopedCommandLine scoped_command_line;
-    scoped_command_line.GetProcessCommandLine()->AppendSwitchASCII(
-        "wp-max-parallel-active-requests", "0");
-    EXPECT_EQ(5UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
-  }
-
-  {
-    base::test::ScopedCommandLine scoped_command_line;
-    scoped_command_line.GetProcessCommandLine()->AppendSwitchASCII(
-        "wp-max-parallel-active-requests", "foo");
-    EXPECT_EQ(5UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
-  }
-
-  {
-    base::test::ScopedCommandLine scoped_command_line;
-    scoped_command_line.GetProcessCommandLine()->AppendSwitchASCII(
-        "wp-max-parallel-active-requests", "-1");
-    EXPECT_EQ(5UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeatureWithParameters(
+        enterprise_connectors::kEnableNewUploadCountLimit,
+        {{"max_parallel_requests", "25"}});
+    EXPECT_EQ(25UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
   }
 }
 
-TEST_P(CloudBinaryUploadServiceTest, EmptyFileRequest) {
+TEST_F(CloudBinaryUploadServiceTest, EmptyFileRequest) {
   base::ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
   base::FilePath file_path = temp_dir.GetPath().AppendASCII("normal.doc");
   base::File file(file_path, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
-
-  if (!is_stop_register_fcm_enabled()) {
-    ExpectInstanceID("valid id");
-  }
 
   ExpectNetworkResponse(true, enterprise_connectors::ContentAnalysisResponse());
 
@@ -1329,9 +1265,11 @@ TEST_P(CloudBinaryUploadServiceTest, EmptyFileRequest) {
           file_path.BaseName(), "fake/mimetype", false,
           base::BindLambdaForTesting(
               [&run_loop](
-                  BinaryUploadService::Result result,
+                  enterprise_connectors::ScanRequestUploadResult result,
                   enterprise_connectors::ContentAnalysisResponse response) {
-                ASSERT_EQ(BinaryUploadService::Result::SUCCESS, result);
+                ASSERT_EQ(
+                    enterprise_connectors::ScanRequestUploadResult::kSuccess,
+                    result);
                 run_loop.Quit();
               }));
   request->set_device_token("fake_device_token");
@@ -1340,7 +1278,7 @@ TEST_P(CloudBinaryUploadServiceTest, EmptyFileRequest) {
   run_loop.Run();
 }
 
-TEST_P(CloudBinaryUploadServiceTest, RunsStartCallback) {
+TEST_F(CloudBinaryUploadServiceTest, RunsStartCallback) {
   base::ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
   base::FilePath file_path = temp_dir.GetPath().AppendASCII("normal.doc");
@@ -1355,8 +1293,8 @@ TEST_P(CloudBinaryUploadServiceTest, RunsStartCallback) {
           enterprise_connectors::AnalysisSettings(), file_path,
           file_path.BaseName(), "fake/mimetype", false, base::DoNothing(),
           base::BindLambdaForTesting(
-              [&run_loop,
-               &was_started](const BinaryUploadService::Request& request) {
+              [&run_loop, &was_started](
+                  const enterprise_connectors::BinaryUploadRequest& request) {
                 was_started = true;
                 run_loop.Quit();
               }));
@@ -1368,8 +1306,8 @@ TEST_P(CloudBinaryUploadServiceTest, RunsStartCallback) {
   EXPECT_TRUE(was_started);
 }
 
-TEST_P(CloudBinaryUploadServiceTest, VerifyBlockingSet) {
-  BinaryUploadService::Result scanning_result;
+TEST_F(CloudBinaryUploadServiceTest, VerifyBlockingSet) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
   enterprise_connectors::ContentAnalysisResponse scanning_response;
   std::unique_ptr<MockRequest> request = MakeRequest(
       &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
@@ -1381,6 +1319,46 @@ TEST_P(CloudBinaryUploadServiceTest, VerifyBlockingSet) {
   ASSERT_FALSE(request->blocking());
 }
 
-INSTANTIATE_TEST_SUITE_P(, CloudBinaryUploadServiceTest, testing::Bool());
+TEST_F(CloudBinaryUploadServiceTest, SkipMalwareScanForLargeFiles) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+  request->add_tag("malware");
+  request->add_tag("dlp");
+
+  // Set up the request to return a large file size.
+  enterprise_connectors::BinaryUploadRequest::Data large_data;
+  large_data.size =
+      enterprise_connectors::BinaryUploadService::kMaxUploadSizeBytes + 1;
+  large_data.contents = "large file content placeholder";
+
+  EXPECT_CALL(*request, GetRequestData(_))
+      .WillOnce([&large_data](BinaryUploadRequest::DataCallback callback) {
+        std::move(callback).Run(
+            enterprise_connectors::ScanRequestUploadResult::kSuccess,
+            large_data);
+      });
+
+  // Simulate a response that only contains DLP result.
+  enterprise_connectors::ContentAnalysisResponse simulated_response;
+  auto* dlp_result = simulated_response.add_results();
+  dlp_result->set_status(
+      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
+  dlp_result->set_tag("dlp");
+  // No malware result in response.
+
+  ExpectNetworkResponse(true, simulated_response);
+
+  UploadForDeepScanning(std::move(request));
+
+  content::RunAllTasksUntilIdle();
+
+  // The result should be success because malware scan was skipped and DLP
+  // passed.
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
+}
 
 }  // namespace safe_browsing

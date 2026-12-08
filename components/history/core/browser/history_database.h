@@ -8,7 +8,6 @@
 #include <memory>
 
 #include "base/compiler_specific.h"
-#include "base/gtest_prod_util.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/history/core/browser/download_database.h"
@@ -49,6 +48,21 @@ class HistoryDatabase : public DownloadDatabase,
                         public VisitedLinkDatabase,
                         public VisitSegmentDatabase {
  public:
+  // Reasons for initialization to fail. These are logged to UMA. It corresponds
+  // to the HistoryInitStep enum in enums.xml.
+  //
+  // DO NOT CHANGE THE VALUES. Leave holes if anything is removed and add only
+  // to the end.
+  enum class InitStep {
+    OPEN = 0,
+    TRANSACTION_BEGIN = 1,
+    META_TABLE_INIT = 2,
+    CREATE_TABLES = 3,
+    VERSION = 4,
+    COMMIT = 5,
+    RAZE_OLD_DB = 6,
+  };
+
   // Must call Init() to complete construction. Although it can be created on
   // any thread, it must be destructed on the history thread for proper
   // database cleanup.
@@ -76,22 +90,22 @@ class HistoryDatabase : public DownloadDatabase,
   // called once and only upon successful Init.
   void ComputeDatabaseMetrics(const base::FilePath& filename);
 
-  // Counts the number of unique Hosts visited in the last month.
-  int CountUniqueHostsVisitedLastMonth();
-
   // Gets unique domains (eTLD+1) visited within the time range
   // [`begin_time`, `end_time`) for local and synced visits sorted in
-  // reverse-chronological order.
-  DomainsVisitedResult GetUniqueDomainsVisited(base::Time begin_time,
-                                               base::Time end_time);
+  // reverse-chronological order. Whether visits with an HTTP response code of
+  // 404 count is determined by `policy_for_404_visits`.
+  DomainsVisitedResult GetUniqueDomainsVisited(
+      base::Time begin_time,
+      base::Time end_time,
+      VisitQuery404sPolicy policy_for_404_visits);
 
   // Counts the number of unique domains (eTLD+1) visited within
-  // [`begin_time`, `end_time`).
-  // The return value is a pair of (local, all), where "local" only counts
-  // domains that were visited on this device, whereas "all" also counts
-  // foreign/synced visits.
-  std::pair<int, int> CountUniqueDomainsVisited(base::Time begin_time,
-                                                base::Time end_time);
+  // [`begin_time`, `end_time`). Whether visits with an HTTP response code of
+  // 404 count is determined by `policy_for_404_visits`.  Includes only domains
+  // visited on this device; does not include foreign/synced visits.
+  int CountUniqueDomainsVisited(base::Time begin_time,
+                                base::Time end_time,
+                                VisitQuery404sPolicy policy_for_404_visits);
 
   // Call to set the mode on the database to exclusive. The default locking mode
   // is "normal" but we want to run in exclusive mode for slightly better
@@ -139,9 +153,6 @@ class HistoryDatabase : public DownloadDatabase,
   // Vacuums the database. This will cause sqlite to defragment and collect
   // unused space in the file. It can be VERY SLOW.
   void Vacuum();
-
-  // Release all non-essential memory associated with this database connection.
-  void TrimMemory();
 
   // Razes the database. Returns true if successful.
   bool Raze();
@@ -200,6 +211,11 @@ class HistoryDatabase : public DownloadDatabase,
   sql::Database& GetDB() override;
 
   // Migration -----------------------------------------------------------------
+
+  // Razes the database if it's so old that we no longer have to code to migrate
+  // it to the current version. Returns `false` if the database was too old and
+  // could not be razed.
+  bool RazeDbIfTooOld();
 
   // Makes sure the version is up to date, updating if necessary. If the
   // database is too old to migrate, the user will be notified. Returns

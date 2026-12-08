@@ -5,6 +5,7 @@
 #include "content/web_test/renderer/web_frame_test_proxy.h"
 
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_util.h"
 #include "base/strings/to_string.h"
 #include "components/plugins/renderer/plugin_placeholder.h"
 #include "content/public/renderer/render_frame_observer.h"
@@ -453,7 +454,7 @@ std::optional<blink::WebURL> WebFrameTestProxy::WillSendRequest(
   // Need to use GURL for host() and SchemeIs()
   GURL url = adjusted_url.has_value() ? *adjusted_url : target;
 
-  std::string host = url.host();
+  std::string host = url.GetHost();
   if (!host.empty() &&
       (url.SchemeIs(url::kHttpScheme) || url.SchemeIs(url::kHttpsScheme))) {
     if (!IsLocalHost(host) && !IsTestHost(host) &&
@@ -883,12 +884,12 @@ void WebFrameTestProxy::ProcessWorkItem(mojom::WorkItemPtr work_item) {
 }
 
 void WebFrameTestProxy::ReplicateWorkQueueStates(
-    base::Value::Dict work_queue_states) {
+    base::DictValue work_queue_states) {
   test_runner_->ReplicateWorkQueueStates(std::move(work_queue_states), *this);
 }
 
 void WebFrameTestProxy::ReplicateWebTestRuntimeFlagsChanges(
-    base::Value::Dict changed_layout_test_runtime_flags) {
+    base::DictValue changed_layout_test_runtime_flags) {
   test_runner_->ReplicateWebTestRuntimeFlagsChanges(
       std::move(changed_layout_test_runtime_flags));
 }

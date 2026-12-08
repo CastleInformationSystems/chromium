@@ -29,6 +29,7 @@
 
 #include <memory>
 #include <optional>
+#include <variant>
 
 #include "base/synchronization/lock.h"
 #include "base/thread_annotations.h"
@@ -36,8 +37,6 @@
 #include "base/timer/elapsed_timer.h"
 #include "media/mojo/mojom/media_player.mojom-blink.h"
 #include "media/renderers/remote_playback_client_wrapper.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
-#include "third_party/blink/public/common/media/display_type.h"
 #include "third_party/blink/public/platform/web_audio_source_provider_impl.h"
 #include "third_party/blink/renderer/bindings/core/v8/active_script_wrappable.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
@@ -45,6 +44,7 @@
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_state_observer.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/media/media_controls.h"
+#include "third_party/blink/renderer/core/html/track/track_base.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/intersection_observer/intersection_observer.h"
 #include "third_party/blink/renderer/core/speech/speech_synthesis_base.h"
@@ -122,7 +122,6 @@ class CORE_EXPORT HTMLMediaElement
 
   enum class PlayPromiseError {
     kNotSupported,
-    kPaused_Unknown,
     kPaused_PauseCalled,
     kPaused_EndOfPlayback,
     kPaused_RemovedFromDocument,
@@ -132,7 +131,9 @@ class CORE_EXPORT HTMLMediaElement
     kPaused_RemotePlayStateChange,
     kPaused_PauseRequestedByUser,
     kPaused_PauseRequestedInternally,
+    kPaused_FrameFrozen,
     kPaused_FrameHidden,
+    kPaused_LetAudioDescriptionFinish
   };
 
   bool IsMediaElement() const override { return true; }
@@ -166,6 +167,8 @@ class CORE_EXPORT HTMLMediaElement
   // Whether the media element has encrypted audio or video streams.
   bool IsEncrypted() const;
 
+  virtual void OnEncryptedMediaInitData() {}
+
   bool SupportsSave() const;
   bool SupportsLoop() const;
 
@@ -195,7 +198,7 @@ class CORE_EXPORT HTMLMediaElement
   }
 
   using SrcObjectVariant =
-      absl::variant<MediaStreamDescriptor*, MediaSourceHandle*>;
+      std::variant<MediaStreamDescriptor*, MediaSourceHandle*>;
   void SetSrcObjectVariant(SrcObjectVariant src_object_variant);
   SrcObjectVariant GetSrcObjectVariant() const;
 
@@ -212,6 +215,16 @@ class CORE_EXPORT HTMLMediaElement
   WebMediaPlayer::Preload PreloadType() const;
   String EffectivePreload() const;
   WebMediaPlayer::Preload EffectivePreloadType() const;
+
+  // Lazy loading support.
+  bool HasLazyLoadingAttribute() const;
+  bool IsLazyLoadDeferred() const;
+  void LoadDeferredMediaIfNeeded();
+  void LoadDeferredTracks();
+
+  // Returns true if the element has a src attribute, srcObject, or <source>
+  // child elements that could provide media.
+  bool HasMediaSources() const;
 
   WebTimeRanges BufferedInternal() const;
   TimeRanges* buffered() const;
@@ -283,10 +296,10 @@ class CORE_EXPORT HTMLMediaElement
   void TogglePlayState();
 
   AudioTrackList& audioTracks();
-  void AudioTrackChanged(AudioTrack*);
+  void AudioTrackChanged(AudioTrack*, TrackBase::ChangeSource);
 
   VideoTrackList& videoTracks();
-  void SelectedVideoTrackChanged(VideoTrack*);
+  void SelectedVideoTrackChanged(VideoTrack*, TrackBase::ChangeSource);
 
   TextTrack* addTextTrack(const V8TextTrackKind& kind,
                           const AtomicString& label,
@@ -384,7 +397,11 @@ class CORE_EXPORT HTMLMediaElement
   void DidAudioOutputSinkChanged(const String& hashed_device_id);
 
   void SetCcLayerForTesting(cc::Layer* layer) { SetCcLayer(layer); }
-  void AddMediaTrackForTesting(const media::MediaTrack& t) { AddMediaTrack(t); }
+  void AddTrackForTesting(const media::MediaTrack& t) { AddTrack(t); }
+  void SetTrackStateForTesting(const media::MediaTrack& t,
+                               media::MediaTrack::State s) {
+    SetTrackState(t, s);
+  }
 
   // This should be called directly after creation.
   void SetMediaPlayerHostForTesting(
@@ -433,6 +450,10 @@ class CORE_EXPORT HTMLMediaElement
   // the correct execution context.
   ExecutionContext* GetExecutionContextForPlayer() const;
 
+  // WebAudio audio destination node is connected. The HTMLMediaElement could
+  // stop the sink at this time if it is still playing.
+  void ConnectToDestinationReady();
+
  protected:
   // Assert the correct order of the children in shadow dom when DCHECK is on.
   static void AssertShadowRootChildren(ShadowRoot&);
@@ -477,12 +498,30 @@ class CORE_EXPORT HTMLMediaElement
   virtual void RecordVideoOcclusionState(
       std::string_view occlusion_state) const {}
 
+  // "Lazy loading" state (for loading=lazy).
+  enum class LazyMediaLoadState {
+    // Not using lazy loading.
+    kNone,
+    // Deferred, waiting for viewport intersection.
+    kDeferred,
+    // Full media loading initiated.
+    kFullMedia,
+  };
+  void SetLazyMediaLoadState(LazyMediaLoadState state) {
+    lazy_media_load_state_ = state;
+  }
+  LazyMediaLoadState GetLazyMediaLoadState() const {
+    return lazy_media_load_state_;
+  }
+
  private:
   // Friend class for testing.
   friend class ContextMenuControllerTest;
   friend class HTMLMediaElementTest;
   friend class PictureInPictureControllerTestWithWidget;
   friend class VideoWakeLockTest;
+
+  void LoadDeferredMediaIfNeededInternal();
 
   class SourceMetadata {
     DISALLOW_NEW();
@@ -495,7 +534,7 @@ class CORE_EXPORT HTMLMediaElement
       invisible_to_app_ = visibility == SourceVisibility::kInvisibleToApp;
     }
     const KURL& GetSourceIfVisible() const {
-      return invisible_to_app_ ? NullURL() : src_;
+      return invisible_to_app_ ? NullUrl() : src_;
     }
     const KURL& GetSource() const { return src_; }
 
@@ -513,7 +552,6 @@ class CORE_EXPORT HTMLMediaElement
   void ResetMediaPlayerAndMediaSource();
 
   bool AlwaysCreateUserAgentShadowRoot() const final { return true; }
-  bool AreAuthorShadowsAllowed() const final { return false; }
 
   FocusableState SupportsFocus(UpdateBehavior update_behavior) const final;
   FocusableState IsFocusableState(UpdateBehavior update_behavior) const final;
@@ -526,14 +564,16 @@ class CORE_EXPORT HTMLMediaElement
   bool CanStartSelection() const override { return false; }
 
   bool IsInteractiveContent() const final;
+  FocusgroupFlags NativeArrowKeyAxes() const final;
 
   // ExecutionContextLifecycleStateObserver functions.
-  void ContextLifecycleStateChanged(mojom::FrameLifecycleState) override;
+  void ContextLifecycleStateChanged(mojom::blink::FrameLifecycleState) override;
   void ContextDestroyed() override;
 
   virtual void OnPlay() {}
   virtual void OnLoadStarted() {}
   virtual void OnLoadFinished() {}
+  virtual void OnLazyLoadResumed() {}
 
   // Updates the `MediaVideoVisibilityTracker` state whenever the media play
   // state is updated. This is typically handled during `UpdatePlayState`.
@@ -562,8 +602,9 @@ class CORE_EXPORT HTMLMediaElement
 
   void SetCcLayer(cc::Layer*) override;
 
-  void AddMediaTrack(const media::MediaTrack&) final;
-  void RemoveMediaTrack(const media::MediaTrack&) final;
+  void AddTrack(const media::MediaTrack&) final;
+  void RemoveTrack(const media::MediaTrack&) final;
+  void SetTrackState(const media::MediaTrack&, media::MediaTrack::State) final;
 
   void MediaSourceOpened(std::unique_ptr<WebMediaSource>) final;
   void RemotePlaybackCompatibilityChanged(const KURL&,
@@ -573,7 +614,7 @@ class CORE_EXPORT HTMLMediaElement
   bool WasAlwaysMuted() final;
   bool HasNativeControls() final;
   bool IsAudioElement() final;
-  DisplayType GetDisplayType() const override;
+  WebMediaPlayer::DisplayType GetDisplayType() const override;
   media::RemotePlaybackClientWrapper* RemotePlaybackClientWrapper() final {
     return this;
   }
@@ -581,7 +622,7 @@ class CORE_EXPORT HTMLMediaElement
   bool WasAutoplayInitiated() override;
   bool IsInAutoPIP() const override { return false; }
   void ResumePlayback() final;
-  void PausePlayback(PauseReason) final;
+  void PausePlayback(WebMediaPlayer::PauseReason) final;
   void DidPlayerStartPlaying() override;
   void DidPlayerPaused(bool stream_ended) override;
   void DidPlayerMutedStatusChange(bool muted) override;
@@ -621,6 +662,9 @@ class CORE_EXPORT HTMLMediaElement
   void RequestMediaRemoting() override {}
   void RequestVisibility(
       RequestVisibilityCallback request_visibility_cb) override {}
+  void RecordAutoPictureInPictureInfo(
+      const media::PictureInPictureEventsInfo::AutoPipInfo&
+          auto_picture_in_picture_info) override;
 
   void LoadTimerFired(TimerBase*);
   void ProgressEventTimerFired();
@@ -676,10 +720,11 @@ class CORE_EXPORT HTMLMediaElement
 
   // This does not stop autoplay visibility observation.
   // By default, will pause the video and speech.
-  void PauseInternal(PlayPromiseError code, bool pause_speech = true);
+  void PauseInternal(WebMediaPlayer::PauseReason pause_reason);
 
   // By default, will pause the video and speech.
-  void UpdatePlayState(bool pause_speech = true);
+  void UpdatePlayState(
+      std::optional<WebMediaPlayer::PauseReason> pause_reason = std::nullopt);
 
   bool PotentiallyPlaying() const;
   bool StoppedDueToErrors() const;
@@ -700,7 +745,6 @@ class CORE_EXPORT HTMLMediaElement
   void SetOfficialPlaybackPosition(double) const;
   void RequireOfficialPlaybackPositionUpdate() const;
 
-  void EnsureMediaControls();
   void UpdateControlsVisibility();
 
   TextTrackContainer& EnsureTextTrackContainer();
@@ -743,6 +787,13 @@ class CORE_EXPORT HTMLMediaElement
   // Determine if we should reuse the player when moving the element from
   // |old_document| to |new_document|
   bool ShouldReusePlayer(Document& old_document, Document& new_document) const;
+
+  // Returns whether the media-playback-while-not-visible permission policy
+  // allows this media element to play while not visible.
+  bool CanPlayWhileHidden() const;
+
+  // Returns true if the element is in a frame that is not being rendered.
+  bool IsFrameHidden() const;
 
   // Adds a new MediaPlayerObserver remote that will be notified about media
   // player events and returns a receiver that an observer implementation can
@@ -820,6 +871,8 @@ class CORE_EXPORT HTMLMediaElement
   DeferredLoadState deferred_load_state_;
   HeapTaskRunnerTimer<HTMLMediaElement> deferred_load_timer_;
 
+  LazyMediaLoadState lazy_media_load_state_ = LazyMediaLoadState::kNone;
+
   std::unique_ptr<WebMediaPlayer> web_media_player_;
   cc::Layer* cc_layer_;
 
@@ -851,7 +904,6 @@ class CORE_EXPORT HTMLMediaElement
   bool muted_ : 1;
   bool paused_ : 1;
   bool seeking_ : 1;
-  bool paused_by_context_paused_ : 1;
   bool show_poster_flag_ : 1;
 
   // data has not been loaded since sending a "stalled" event
@@ -881,6 +933,9 @@ class CORE_EXPORT HTMLMediaElement
   bool is_remote_rendering_ = false;
   // Whether the media content is encrypted.
   bool is_encrypted_media_ = false;
+
+  // Whether webaudio destination is connected.
+  bool is_audio_destination_connected_ = false;
   WebString remote_device_friendly_name_;
   std::optional<media::AudioCodec> audio_codec_ = std::nullopt;
   std::optional<media::VideoCodec> video_codec_ = std::nullopt;
@@ -942,12 +997,20 @@ class CORE_EXPORT HTMLMediaElement
     void SetClient(AudioSourceProviderClient*) override;
     void ProvideInput(AudioBus*, int frames_to_process) override;
 
+    void ConnectToDestinationReady() override;
+
     void Trace(Visitor*) const;
 
    private:
     base::Lock provide_input_lock;
     scoped_refptr<WebAudioSourceProviderImpl> web_audio_source_provider_
         GUARDED_BY(provide_input_lock);
+
+    // Resampling case, connect to the destination can be called before
+    // `audio_source_provider_` is ready. We have to call it during
+    // `audio_source_provider_` assignment.
+    bool connection_to_destination_ready_ = false;
+
     Member<AudioClientImpl> client_;
   };
 
@@ -1001,7 +1064,9 @@ class CORE_EXPORT HTMLMediaElement
   Member<MediaControls> media_controls_;
   Member<HTMLMediaElementControlsList> controls_list_;
 
-  Member<IntersectionObserver> lazy_load_intersection_observer_;
+  // Used by WebMediaPlayer's lazy load to notify when the element becomes
+  // visible. Distinct from LazyLoadMediaObserver which handles loading=lazy.
+  Member<IntersectionObserver> player_lazy_load_intersection_observer_;
 
   Member<DisallowNewWrapper<
       HeapMojoAssociatedRemote<media::mojom::blink::MediaPlayerHost>>>

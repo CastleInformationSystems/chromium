@@ -14,10 +14,12 @@
 #include "third_party/blink/renderer/core/layout/block_node.h"
 #include "third_party/blink/renderer/core/layout/constraint_space.h"
 #include "third_party/blink/renderer/core/layout/flex/flex_layout_algorithm.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_result.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/layout/oof_positioned_node.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -26,7 +28,7 @@ LayoutFlexibleBox::LayoutFlexibleBox(Element* element) : LayoutBlock(element) {}
 namespace {
 
 LogicalToPhysical<bool> GetOverflowConverter(const ComputedStyle& style) {
-  const bool is_wrap_reverse = style.FlexWrap() == EFlexWrap::kWrapReverse;
+  const bool is_wrap_reverse = style.ResolvedIsFlexWrapReverse();
   const bool is_direction_reverse = style.ResolvedIsReverseFlexDirection();
 
   bool inline_start = false;
@@ -64,54 +66,23 @@ bool LayoutFlexibleBox::HasLeftOverflow() const {
   return GetOverflowConverter(StyleRef()).Left();
 }
 
-namespace {
-
-void MergeAnonymousFlexItems(LayoutObject* remove_child) {
-  // When we remove a flex item, and the previous and next siblings of the item
-  // are text nodes wrapped in anonymous flex items, the adjacent text nodes
-  // need to be merged into the same flex item.
-  LayoutObject* prev = remove_child->PreviousSibling();
-  if (!prev || !prev->IsAnonymousBlock())
-    return;
-  LayoutObject* next = remove_child->NextSibling();
-  if (!next || !next->IsAnonymousBlock())
-    return;
-  To<LayoutBoxModelObject>(next)->MoveAllChildrenTo(
-      To<LayoutBoxModelObject>(prev));
-  next->Destroy();
-}
-
-}  // namespace
-
+// TODO(crbug.com/364348901): We should be able to remove this method entirely
+// when the CustomizableSelect flag is removed or disabled, but it causes a
+// crash in the switch-picker-appearance WPT.
 bool LayoutFlexibleBox::IsChildAllowed(LayoutObject* object,
                                        const ComputedStyle& style) const {
   const auto* select = DynamicTo<HTMLSelectElement>(GetNode());
-  if (select && select->UsesMenuList()) [[unlikely]] {
-    if (select->IsAppearanceBaseButton()) {
-      CHECK(HTMLSelectElement::CustomizableSelectEnabled(select));
-      if (IsA<HTMLOptionElement>(object->GetNode()) ||
-          IsA<HTMLOptGroupElement>(object->GetNode()) ||
-          IsA<HTMLHRElement>(object->GetNode())) {
-        // TODO(crbug.com/1511354): Remove this when <option>s are slotted into
-        // the UA <datalist>, which will be hidden by default as a popover.
-        return false;
-      }
-      // For appearance:base-select <select>, we want to render all children.
-      // However, the InnerElement is only used for rendering in
-      // appearance:auto, so don't include that one.
-      Node* child = object->GetNode();
-      if (child == &select->InnerElement() && select->SlottedButton()) {
-        // If the author doesn't provide a button, then we still want to display
-        // the InnerElement.
-        return false;
-      }
-      return true;
-    } else {
-      // For a size=1 appearance:auto <select>, we only render the active option
-      // label through the InnerElement. We do not allow adding layout objects
-      // for options and optgroups.
-      return object->GetNode() == &select->InnerElement();
-    }
+  // `style` has the wrong appearance value. `select->GetComputedStyle()` is up
+  // to date.
+  if (select && select->UsesMenuList() &&
+      (!select->GetComputedStyle() ||
+       !select->SupportsBaseAppearance(
+           select->GetComputedStyle()->EffectiveAppearance()))) [[unlikely]] {
+    // For a size=1 appearance:auto <select>, we only render the active option
+    // label through the InnerElement. We do not allow adding layout objects
+    // for options, optgroups, or any other child nodes in order to hide them
+    // while still allowing them to have a ComputedStyle.
+    return object->GetNode() == &select->InnerElement();
   }
   return LayoutBlock::IsChildAllowed(object, style);
 }
@@ -126,14 +97,6 @@ const DevtoolsFlexInfo* LayoutFlexibleBox::FlexLayoutData() const {
   DCHECK_GE(fragment_count, 1u);
   // Currently, devtools data is on the first fragment of a fragmented flexbox.
   return GetLayoutResult(0)->FlexLayoutData();
-}
-
-void LayoutFlexibleBox::RemoveChild(LayoutObject* child) {
-  if (!DocumentBeingDestroyed() && !StyleRef().IsDeprecatedFlexbox()) {
-    MergeAnonymousFlexItems(child);
-  }
-
-  LayoutBlock::RemoveChild(child);
 }
 
 }  // namespace blink

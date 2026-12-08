@@ -10,7 +10,7 @@
 
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/ash/policy/core/device_cloud_policy_manager_ash.h"
 #include "chrome/browser/ash/policy/server_backed_state/server_backed_state_keys_broker.h"
@@ -39,7 +39,7 @@ class DeviceManagementService;
 //
 // It is expected that the |DeviceCloudPolicyInitializer| will be
 // destroyed soon after it called |StartConnection|, but see
-// crbug.com/705758 for complications.
+// crbug.com/41309774 for complications.
 class DeviceCloudPolicyInitializer
     : public CloudPolicyStore::Observer,
       public DeviceCloudPolicyManagerAsh::Observer {

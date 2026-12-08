@@ -4,51 +4,65 @@
 
 package org.chromium.chrome.browser.suggestions.tile;
 
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.HORIZONTAL_EDGE_PADDINGS;
 import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.HORIZONTAL_INTERVAL_PADDINGS;
-import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.IS_CONTAINER_VISIBLE;
-import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.IS_MVT_LAYOUT_VISIBLE;
-import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.PLACEHOLDER_VIEW;
+import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.IS_VISIBLE;
 
+import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
-import android.util.DisplayMetrics;
-import android.view.View;
-import android.view.ViewStub;
+import android.view.ContextThemeWrapper;
+import android.view.ViewGroup;
+import android.view.ViewGroup.LayoutParams;
+import android.view.ViewGroup.MarginLayoutParams;
+
+import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.native_page.ContextMenuManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.offlinepages.OfflinePageBridge;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.suggestions.SiteSuggestion;
 import org.chromium.chrome.browser.suggestions.SuggestionsUiDelegate;
 import org.chromium.chrome.browser.suggestions.mostvisited.MostVisitedSites;
+import org.chromium.chrome.browser.user_education.UserEducationHelper;
 import org.chromium.chrome.test.util.browser.suggestions.mostvisited.FakeMostVisitedSites;
 import org.chromium.components.browser_ui.widget.displaystyle.HorizontalDisplayStyle;
 import org.chromium.components.browser_ui.widget.displaystyle.UiConfig;
 import org.chromium.components.browser_ui.widget.displaystyle.UiConfig.DisplayStyle;
 import org.chromium.components.browser_ui.widget.displaystyle.VerticalDisplayStyle;
-import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.url.JUnitTestGURLs;
 
@@ -58,41 +72,51 @@ import java.util.ArrayList;
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
 public class MostVisitedMediatorUnitTest {
-    @Mock Resources mResources;
-    @Mock Configuration mConfiguration;
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock UiConfig mUiConfig;
-    @Mock DisplayMetrics mDisplayMetrics;
+    @Mock ViewGroup mMvTilesContainerLayout;
     @Mock MostVisitedTilesLayout mMvTilesLayout;
-    @Mock ViewStub mNoMvPlaceholderStub;
-    @Mock View mNoMvPlaceholder;
     @Mock Tile mTile;
     @Mock SuggestionsTileView mTileView;
     @Mock SiteSuggestion mData;
     @Mock TileRenderer mTileRenderer;
+    @Mock UserEducationHelper mUserEducationHelper;
     @Mock SuggestionsUiDelegate mSuggestionsUiDelegate;
     @Mock ContextMenuManager mContextMenuManager;
     @Mock TileGroup.Delegate mTileGroupDelegate;
     @Mock OfflinePageBridge mOfflinePageBridge;
     @Mock private Profile mProfile;
-    @Mock private TemplateUrlService mTemplateUrlService;
     @Mock private Runnable mSnapshotTileGridChangedRunnable;
     @Mock private Runnable mTileCountChangedRunnable;
+    @Mock private NtpCustomizationConfigManager mNtpCustomizationConfigManager;
 
+    @Captor
+    private ArgumentCaptor<NtpCustomizationConfigManager.HomepageStateListener>
+            mHomepageStateListenerCaptor;
+
+    private Context mContext;
+    private Resources mResources;
     private FakeMostVisitedSites mMostVisitedSites;
     private PropertyModel mModel;
     private MostVisitedTilesMediator mMediator;
 
+    private int mTileViewPaddingEdgePortrait;
+    private int mTileViewPaddingLandscape;
+
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
+        mContext =
+                new ContextThemeWrapper(
+                        ApplicationProvider.getApplicationContext(),
+                        R.style.Theme_BrowserUI_DayNight);
+        mResources = mContext.getResources();
+        mResources.getDisplayMetrics().widthPixels = 1000;
         mModel = new PropertyModel(MostVisitedTilesProperties.ALL_KEYS);
-        when(mResources.getConfiguration()).thenReturn(mConfiguration);
-        mDisplayMetrics.widthPixels = 1000;
-        when(mResources.getDisplayMetrics()).thenReturn(mDisplayMetrics);
-        when(mResources.getDimensionPixelSize(R.dimen.tile_view_padding_edge_portrait))
-                .thenReturn(12);
-        when(mResources.getDimensionPixelSize(R.dimen.tile_view_padding_landscape)).thenReturn(16);
-        when(mResources.getDimensionPixelOffset(R.dimen.tile_view_width)).thenReturn(80);
+
+        mTileViewPaddingEdgePortrait =
+                mResources.getDimensionPixelSize(R.dimen.tile_view_padding_edge_portrait);
+        mTileViewPaddingLandscape =
+                mResources.getDimensionPixelSize(R.dimen.tile_view_padding_landscape);
 
         when(mUiConfig.getCurrentDisplayStyle())
                 .thenReturn(
@@ -112,8 +136,7 @@ public class MostVisitedMediatorUnitTest {
                 .when(mTileGroupDelegate)
                 .setMostVisitedSitesObserver(any(MostVisitedSites.Observer.class), anyInt());
 
-        TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
-        when(mTemplateUrlService.doesDefaultSearchEngineHaveLogo()).thenReturn(true);
+        NtpCustomizationConfigManager.setInstanceForTesting(mNtpCustomizationConfigManager);
     }
 
     @Test
@@ -123,61 +146,83 @@ public class MostVisitedMediatorUnitTest {
 
         verify(mTileRenderer, atLeastOnce())
                 .renderTileSection(anyList(), eq(mMvTilesLayout), any());
-        verify(mMvTilesLayout).addView(any());
         verify(mSnapshotTileGridChangedRunnable, atLeastOnce()).run();
     }
 
+    /**
+     * Verifies the container visibility logic when both feature flags are enabled. Visibility
+     * should only depend on the toggle state.
+     */
     @Test
-    public void testOnTileCountChanged() {
-        when(mTemplateUrlService.doesDefaultSearchEngineHaveLogo()).thenReturn(false);
-        ArrayList<SiteSuggestion> array = new ArrayList<>();
-        array.add(mData);
-        mMostVisitedSites.setTileSuggestions(array);
-
+    @Features.EnableFeatures({
+        ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_FOR_MVT,
+        ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION
+    })
+    public void testOnMvtToggleChanged_MvtCustomizationEnabled() {
         createMediator();
+        verify(mNtpCustomizationConfigManager)
+                .addListener(mHomepageStateListenerCaptor.capture(), eq(mContext), eq(false));
+        NtpCustomizationConfigManager.HomepageStateListener listener =
+                mHomepageStateListenerCaptor.getValue();
 
-        Assert.assertFalse(mMediator.isMVTilesCleanedUp());
-        Assert.assertTrue(mModel.get(IS_MVT_LAYOUT_VISIBLE));
-        Assert.assertNull(mModel.get(PLACEHOLDER_VIEW));
-
-        // When there's no mv tile and the default search engine doesn't have logo, the placeholder
-        // should be shown and the mv tiles layout should be hidden.
-        mMostVisitedSites.setTileSuggestions(new ArrayList<>());
-
-        mMediator.onTileCountChanged();
-
-        Assert.assertFalse(mModel.get(IS_MVT_LAYOUT_VISIBLE));
-        Assert.assertNotNull(mModel.get(PLACEHOLDER_VIEW));
-        verify(mTileCountChangedRunnable, atLeastOnce()).run();
-
-        // When there is mv tile and the default search engine doesn't have logo, the placeholder
-        // should be hidden and the mv tiles layout should be shown.
-        mMostVisitedSites.setTileSuggestions(JUnitTestGURLs.HTTP_URL.getSpec());
-
-        mMediator.onTileCountChanged();
-
-        Assert.assertTrue(mModel.get(IS_MVT_LAYOUT_VISIBLE));
-        Assert.assertNotNull(mModel.get(PLACEHOLDER_VIEW));
+        // Logic: isMvtVisible = isMvtToggleOn && (true || hasTiles) => isMvtToggleOn
+        verifyMvtSectionVisibility(
+                listener,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                listener,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ false);
+        verifyMvtSectionVisibility(
+                listener,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                listener,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ false);
     }
 
+    /**
+     * Verifies the container visibility logic when MVT customization is disabled. Visibility should
+     * depend on both the toggle state and whether there are tiles.
+     */
     @Test
-    public void testMvtContainerOnTileCountChanged() {
-        ArrayList<SiteSuggestion> array = new ArrayList<>();
-        array.add(mData);
-        mMostVisitedSites.setTileSuggestions(array);
+    @Features.EnableFeatures(ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_FOR_MVT)
+    @Features.DisableFeatures(ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION)
+    public void testOnMvtToggleChanged_MvtCustomizationDisabled() {
         createMediator();
+        verify(mNtpCustomizationConfigManager)
+                .addListener(mHomepageStateListenerCaptor.capture(), eq(mContext), eq(false));
+        NtpCustomizationConfigManager.HomepageStateListener listener =
+                mHomepageStateListenerCaptor.getValue();
 
-        Assert.assertTrue(mModel.get(IS_CONTAINER_VISIBLE));
-
-        // When there's no mv tile, the mv tiles container should be hidden.
-        mMostVisitedSites.setTileSuggestions(new ArrayList<>());
-        mMediator.onTileCountChanged();
-        Assert.assertFalse(mModel.get(IS_CONTAINER_VISIBLE));
-
-        // When there is mv tile, the mv tiles container should be shown.
-        mMostVisitedSites.setTileSuggestions(JUnitTestGURLs.HTTP_URL.getSpec());
-        mMediator.onTileCountChanged();
-        Assert.assertTrue(mModel.get(IS_CONTAINER_VISIBLE));
+        // Logic: isMvtVisible = isMvtToggleOn && (false || hasTiles) => isMvtToggleOn && hasTiles
+        verifyMvtSectionVisibility(
+                listener,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                listener,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ false);
+        verifyMvtSectionVisibility(
+                listener,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ false);
+        verifyMvtSectionVisibility(
+                listener,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ false);
     }
 
     @Test
@@ -199,45 +244,22 @@ public class MostVisitedMediatorUnitTest {
     }
 
     @Test
-    public void testOnTemplateURLServiceChanged() {
-        mMostVisitedSites.setTileSuggestions(new ArrayList<>());
-        createMediator();
-
-        Assert.assertTrue(mModel.get(IS_MVT_LAYOUT_VISIBLE));
-        Assert.assertNull(mModel.get(PLACEHOLDER_VIEW));
-
-        // When the default search engine has logo and there's no mv tile, the placeholder
-        // should be hidden and the mv tiles layout should be shown.
-        when(mTemplateUrlService.doesDefaultSearchEngineHaveLogo()).thenReturn(false);
-
-        mMediator.onTemplateURLServiceChanged();
-
-        Assert.assertFalse(mModel.get(IS_MVT_LAYOUT_VISIBLE));
-        Assert.assertNotNull(mModel.get(PLACEHOLDER_VIEW));
-
-        // When the default search engine doesn't have logo and there's no mv tile, the placeholder
-        // should be shown and the mv tiles layout should be hidden.
-        when(mTemplateUrlService.doesDefaultSearchEngineHaveLogo()).thenReturn(true);
-
-        mMediator.onTemplateURLServiceChanged();
-
-        Assert.assertTrue(mModel.get(IS_MVT_LAYOUT_VISIBLE));
-        Assert.assertNotNull(mModel.get(PLACEHOLDER_VIEW));
-    }
-
-    @Test
+    @SuppressWarnings("DirectInvocationOnMock")
     public void testSetPortraitPaddings_NotSmallDevice() {
-        mConfiguration.orientation = Configuration.ORIENTATION_PORTRAIT;
+        mResources.getConfiguration().orientation = Configuration.ORIENTATION_PORTRAIT;
         createMediator();
         mMediator.onTileDataChanged();
 
         Assert.assertEquals(
-                mResources.getDimensionPixelSize(R.dimen.tile_view_padding_edge_portrait),
-                (int) mModel.get(HORIZONTAL_EDGE_PADDINGS));
+                mTileViewPaddingEdgePortrait, (int) mModel.get(HORIZONTAL_EDGE_PADDINGS));
+
         int tileViewWidth = mResources.getDimensionPixelOffset(R.dimen.tile_view_width);
+        int lateralMarginSum =
+                mResources.getDimensionPixelSize(R.dimen.mvt_container_lateral_margin) * 2;
         Assert.assertEquals(
                 (int)
-                        ((mDisplayMetrics.widthPixels
+                        ((mResources.getDisplayMetrics().widthPixels
+                                        - lateralMarginSum
                                         - mModel.get(HORIZONTAL_EDGE_PADDINGS)
                                         - tileViewWidth * 4.5)
                                 / 4),
@@ -245,8 +267,9 @@ public class MostVisitedMediatorUnitTest {
     }
 
     @Test
+    @SuppressWarnings("DirectInvocationOnMock")
     public void testSetPortraitPaddings_SmallDevice() {
-        mConfiguration.orientation = Configuration.ORIENTATION_PORTRAIT;
+        mResources.getConfiguration().orientation = Configuration.ORIENTATION_PORTRAIT;
         when(mUiConfig.getCurrentDisplayStyle())
                 .thenReturn(
                         new DisplayStyle(HorizontalDisplayStyle.NARROW, VerticalDisplayStyle.FLAT));
@@ -254,14 +277,16 @@ public class MostVisitedMediatorUnitTest {
         mMediator.onTileDataChanged();
 
         Assert.assertEquals(
-                mResources.getDimensionPixelSize(R.dimen.tile_view_padding_edge_portrait),
-                (int) mModel.get(HORIZONTAL_EDGE_PADDINGS));
+                mTileViewPaddingEdgePortrait, (int) mModel.get(HORIZONTAL_EDGE_PADDINGS));
         int tileViewWidth = mResources.getDimensionPixelOffset(R.dimen.tile_view_width_condensed);
+        int lateralMarginSum =
+                mResources.getDimensionPixelSize(R.dimen.mvt_container_lateral_margin) * 2;
         Assert.assertEquals(
                 Integer.max(
                         0,
                         (int)
-                                ((mDisplayMetrics.widthPixels
+                                ((mResources.getDisplayMetrics().widthPixels
+                                                - lateralMarginSum
                                                 - mModel.get(HORIZONTAL_EDGE_PADDINGS)
                                                 - tileViewWidth * 4.5)
                                         / 4)),
@@ -269,17 +294,15 @@ public class MostVisitedMediatorUnitTest {
     }
 
     @Test
+    @SuppressWarnings("DirectInvocationOnMock")
     public void testSetLandscapePaddings() {
-        mConfiguration.orientation = Configuration.ORIENTATION_LANDSCAPE;
+        mResources.getConfiguration().orientation = Configuration.ORIENTATION_LANDSCAPE;
         createMediator();
         mMediator.onTileDataChanged();
 
+        Assert.assertEquals(mTileViewPaddingLandscape, (int) mModel.get(HORIZONTAL_EDGE_PADDINGS));
         Assert.assertEquals(
-                mResources.getDimensionPixelSize(R.dimen.tile_view_padding_landscape),
-                (int) mModel.get(HORIZONTAL_EDGE_PADDINGS));
-        Assert.assertEquals(
-                mResources.getDimensionPixelSize(R.dimen.tile_view_padding_landscape),
-                (int) mModel.get(HORIZONTAL_INTERVAL_PADDINGS));
+                mTileViewPaddingLandscape, (int) mModel.get(HORIZONTAL_INTERVAL_PADDINGS));
     }
 
     @Test
@@ -289,16 +312,16 @@ public class MostVisitedMediatorUnitTest {
         mMediator.destroy();
 
         verify(mMvTilesLayout).destroy();
-        verify(mTemplateUrlService).removeObserver(mMediator);
     }
 
     @Test
+    @SuppressWarnings("DirectInvocationOnMock")
     public void testUpdateTilesView_Tablet() {
         int expectedTileViewEdgePadding =
                 mResources.getDimensionPixelSize(R.dimen.tile_view_padding_edge_tablet);
         int expectedTileViewIntervalPadding =
                 mResources.getDimensionPixelSize(R.dimen.tile_view_padding_interval_tablet);
-        mConfiguration.orientation = Configuration.ORIENTATION_PORTRAIT;
+        mResources.getConfiguration().orientation = Configuration.ORIENTATION_PORTRAIT;
         createMediator(/* isTablet= */ true);
         mMediator.onTileDataChanged();
         Assert.assertEquals(
@@ -310,7 +333,7 @@ public class MostVisitedMediatorUnitTest {
                 expectedTileViewIntervalPadding,
                 (int) mModel.get(HORIZONTAL_INTERVAL_PADDINGS));
 
-        mConfiguration.orientation = Configuration.ORIENTATION_LANDSCAPE;
+        mResources.getConfiguration().orientation = Configuration.ORIENTATION_LANDSCAPE;
         createMediator(/* isTablet= */ true);
         mMediator.onTileDataChanged();
         Assert.assertEquals(
@@ -324,23 +347,243 @@ public class MostVisitedMediatorUnitTest {
     }
 
     @Test
+    @SuppressWarnings("DirectInvocationOnMock")
     public void testUpdateTilesView_Phone() {
-        mConfiguration.orientation = Configuration.ORIENTATION_PORTRAIT;
+        mResources.getConfiguration().orientation = Configuration.ORIENTATION_PORTRAIT;
         createMediator(/* isTablet= */ false);
         mMediator.onTileDataChanged();
         // tile_view_padding_edge_portrait
         Assert.assertEquals(
                 "The horizontal edge padding passed to the model is wrong",
-                mResources.getDimensionPixelSize(R.dimen.tile_view_padding_edge_portrait),
+                mTileViewPaddingEdgePortrait,
                 (int) mModel.get(HORIZONTAL_EDGE_PADDINGS));
 
-        mConfiguration.orientation = Configuration.ORIENTATION_LANDSCAPE;
+        mResources.getConfiguration().orientation = Configuration.ORIENTATION_LANDSCAPE;
         createMediator(/* isTablet= */ false);
         mMediator.onTileDataChanged();
         Assert.assertEquals(
                 "The horizontal edge padding passed to the model is wrong",
-                mResources.getDimensionPixelSize(R.dimen.tile_view_padding_landscape),
+                mTileViewPaddingLandscape,
                 (int) mModel.get(HORIZONTAL_EDGE_PADDINGS));
+    }
+
+    /**
+     * Verifies that the container is visible if and only if there are tiles, when both NTP and MVT
+     * customization features are disabled. The MVT toggle state should have no effect.
+     */
+    @Test
+    @DisableFeatures({
+        ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_FOR_MVT,
+        ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION
+    })
+    public void testMvtContainerOnTileCountChanged_AllDisabled() {
+        // Logic: isMvtVisible = false || hasTiles => hasTiles
+        createMediator();
+
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ false);
+
+        // Testing those two cases for completeness, even though it's an impossible case.
+        // The toggle is inaccessible and defaults to true when the MVT customization feature is
+        // off.
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ false);
+    }
+
+    /**
+     * Verifies that the container is always visible when only the MVT customization feature is
+     * enabled, regardless of the MVT toggle state or whether there are tiles. This is because the
+     * "Add shortcut" button should be visible.
+     */
+    @Test
+    @DisableFeatures({ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_FOR_MVT})
+    @EnableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
+    public void testMvtContainerOnTileCountChanged_MvtCustomizationEnabled() {
+        // Logic: isMvtVisible = true || hasTiles => true
+        createMediator();
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ true);
+
+        // Testing those two cases for completeness, even though it's an impossible case.
+        // The toggle is inaccessible and defaults to true when the MVT customization feature is
+        // off.
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ true);
+    }
+
+    /**
+     * Verifies that the container is visible if and only if the MVT toggle is on and there are
+     * tiles, when only the NTP customization for MVT feature is enabled.
+     */
+    @Test
+    @EnableFeatures({ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_FOR_MVT})
+    @DisableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
+    public void testMvtContainerOnTileCountChanged_NtpCustomizationEnabled() {
+        // Logic: isMvtVisible = isMvtToggleOn && (false || hasTiles) => isMvtToggleOn && hasTiles
+        createMediator();
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ false);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ false);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ false);
+    }
+
+    /**
+     * Verifies that the container is visible if and only if the MVT toggle is on, when both NTP and
+     * MVT customization features are enabled. The presence of tiles should have no effect.
+     */
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_FOR_MVT,
+        ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION
+    })
+    public void testMvtContainerOnTileCountChanged_AllEnabled() {
+        // Logic: isMvtVisible = isMvtToggleOn && (true || hasTiles) => isMvtToggleOn
+        createMediator();
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ true,
+                /* expectedVisibility= */ false);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ true,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ true);
+        verifyMvtSectionVisibility(
+                /* listener= */ null,
+                /* toggleIsOn= */ false,
+                /* hasTiles= */ false,
+                /* expectedVisibility= */ false);
+    }
+
+    private void verifyMvtSectionVisibility(
+            NtpCustomizationConfigManager.HomepageStateListener listener,
+            boolean toggleIsOn,
+            boolean hasTiles,
+            boolean expectedVisibility) {
+        if (hasTiles) {
+            mMostVisitedSites.setTileSuggestions(JUnitTestGURLs.HTTP_URL.getSpec());
+        } else {
+            mMostVisitedSites.setTileSuggestions(new ArrayList<>());
+        }
+
+        when(mNtpCustomizationConfigManager.getPrefIsMvtToggleOn()).thenReturn(toggleIsOn);
+
+        if (listener == null) {
+            mMediator.onTileCountChanged();
+        } else {
+            listener.onMvtToggleChanged();
+        }
+
+        Assert.assertEquals(expectedVisibility, mModel.get(IS_VISIBLE));
+    }
+
+    @Test
+    @Features.EnableFeatures(ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_FOR_MVT)
+    public void testAddAndRemoveListener_FeatureEnabled() {
+        createMediator();
+        verify(mNtpCustomizationConfigManager).addListener(any(), eq(mContext), eq(false));
+
+        mMediator.destroy();
+        verify(mNtpCustomizationConfigManager).removeListener(any());
+    }
+
+    @Test
+    @Features.DisableFeatures(ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_FOR_MVT)
+    public void testAddAndRemoveListener_FeatureDisabled() {
+        createMediator();
+        verify(mNtpCustomizationConfigManager, never()).addListener(any(), eq(mContext), eq(false));
+
+        mMediator.destroy();
+        verify(mNtpCustomizationConfigManager, never()).removeListener(any());
+    }
+
+    @Test
+    public void testUpdateMvtOnTablet() {
+        createMediator(/* isTablet= */ true);
+        int totalWidth = 1000;
+        ViewGroup.MarginLayoutParams marginLayoutParams =
+                new ViewGroup.MarginLayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        when(mMvTilesContainerLayout.getLayoutParams()).thenReturn(marginLayoutParams);
+        when(mMvTilesLayout.contentFitsOnTablet(totalWidth)).thenReturn(true);
+
+        // Test case of regular tablets.
+        UiConfig.DisplayStyle displayStyleWide =
+                new DisplayStyle(HorizontalDisplayStyle.WIDE, VerticalDisplayStyle.REGULAR);
+        when(mUiConfig.getCurrentDisplayStyle()).thenReturn(displayStyleWide);
+        assertFalse(
+                NtpCustomizationUtils.isInNarrowWindowOnTablet(/* isTablet= */ true, mUiConfig));
+
+        int lateralMargin = mResources.getDimensionPixelSize(R.dimen.mvt_container_lateral_margin);
+        mMediator.updateMvtOnTablet(totalWidth);
+        verifyLayoutParams(marginLayoutParams, LayoutParams.WRAP_CONTENT, lateralMargin);
+
+        // Test case of narrow window on tablets.
+        UiConfig.DisplayStyle displayStyleRegular =
+                new DisplayStyle(HorizontalDisplayStyle.REGULAR, VerticalDisplayStyle.REGULAR);
+        when(mUiConfig.getCurrentDisplayStyle()).thenReturn(displayStyleRegular);
+        assertTrue(NtpCustomizationUtils.isInNarrowWindowOnTablet(true, mUiConfig));
+
+        int lateralMarginNarrowWindowTablet =
+                mResources.getDimensionPixelSize(
+                        R.dimen.ntp_search_box_lateral_margin_narrow_window_tablet);
+        mMediator.updateMvtOnTablet(totalWidth);
+        verifyLayoutParams(
+                marginLayoutParams, LayoutParams.WRAP_CONTENT, lateralMarginNarrowWindowTablet);
     }
 
     private void createMediator() {
@@ -349,18 +592,19 @@ public class MostVisitedMediatorUnitTest {
 
     private void createMediator(boolean isTablet) {
         mMvTilesLayout = Mockito.mock(MostVisitedTilesLayout.class);
+        when(mMvTilesContainerLayout.findViewById(R.id.mv_tiles_layout)).thenReturn(mMvTilesLayout);
 
-        mMvTilesLayout.addView(mTileView);
+        when(mMvTilesLayout.getResources()).thenReturn(mResources);
         when(mMvTilesLayout.getChildCount()).thenReturn(1);
         when(mMvTilesLayout.getChildAt(0)).thenReturn(mTileView);
-        when(mNoMvPlaceholderStub.inflate()).thenReturn(mNoMvPlaceholder);
+        when(mMvTilesLayout.getTileCount()).thenReturn(1);
+        when(mMvTilesLayout.getTileAt(0)).thenReturn(mTileView);
 
         mMediator =
                 new MostVisitedTilesMediator(
-                        mResources,
+                        mContext,
                         mUiConfig,
-                        mMvTilesLayout,
-                        mNoMvPlaceholderStub,
+                        mMvTilesContainerLayout,
                         mTileRenderer,
                         mModel,
                         isTablet,
@@ -368,10 +612,18 @@ public class MostVisitedMediatorUnitTest {
                         mTileCountChangedRunnable);
         mMediator.initWithNative(
                 mProfile,
+                mUserEducationHelper,
                 mSuggestionsUiDelegate,
                 mContextMenuManager,
                 mTileGroupDelegate,
                 mOfflinePageBridge,
                 mTileRenderer);
+    }
+
+    private void verifyLayoutParams(
+            MarginLayoutParams marginLayoutParams, int expectedWidth, int expectedLateralMargin) {
+        Assert.assertEquals(expectedWidth, marginLayoutParams.width);
+        Assert.assertEquals(expectedLateralMargin, marginLayoutParams.leftMargin);
+        Assert.assertEquals(expectedLateralMargin, marginLayoutParams.rightMargin);
     }
 }

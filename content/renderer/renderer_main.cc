@@ -24,12 +24,16 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/task/sequence_manager/sequence_manager.h"
+#include "base/task/thread_pool.h"
 #include "base/threading/hang_watcher.h"
 #include "base/threading/platform_thread.h"
+#include "base/threading/platform_thread_metrics.h"
 #include "base/time/time.h"
 #include "base/timer/hi_res_timer_manager.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "components/performance_manager/scenario_api/performance_scenario_memory.h"
+#include "content/child/memory_coordinator/child_memory_coordinator.h"
 #include "content/common/content_constants_internal.h"
 #include "content/common/content_switches_internal.h"
 #include "content/common/features.h"
@@ -38,17 +42,21 @@
 #include "content/public/common/main_function_params.h"
 #include "content/public/renderer/content_renderer_client.h"
 #include "content/public/renderer/render_thread.h"
+#include "content/renderer/memory_coordinator/renderer_memory_coordinator_policy.h"
 #include "content/renderer/render_process_impl.h"
 #include "content/renderer/render_thread_impl.h"
 #include "content/renderer/renderer_main_platform_delegate.h"
 #include "media/media_buildflags.h"
+#include "mojo/public/cpp/bindings/direct_receiver.h"
 #include "mojo/public/cpp/bindings/interface_endpoint_client.h"
 #include "mojo/public/cpp/bindings/mojo_buildflags.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "sandbox/policy/switches.h"
 #include "services/tracing/public/cpp/trace_startup.h"
+#include "skia/ext/font_utils.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/scheduler/web_thread_scheduler.h"
+#include "third_party/skia/include/core/SkFontMgr.h"
 #include "third_party/webrtc_overrides/init_webrtc.h"  // nogncheck
 #include "ui/base/ui_base_switches.h"
 
@@ -70,20 +78,12 @@
 #include "third_party/blink/public/web/web_view.h"
 #endif  // BUILDFLAG(IS_MAC)
 
-#if BUILDFLAG(IS_CHROMEOS) && defined(ARCH_CPU_X86_64)
-#include "chromeos/ash/components/memory/userspace_swap/userspace_swap_renderer_initialization_impl.h"
-#endif  // BUILDFLAG(IS_CHROMEOS) && defined(ARCH_CPU_X86_64)
-
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chromeos/system/core_scheduling.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #include "content/child/sandboxed_process_thread_type_handler.h"
-#endif
-
-#if BUILDFLAG(ENABLE_PPAPI)
-#include "content/renderer/pepper/pepper_plugin_registry.h"
 #endif
 
 #if BUILDFLAG(MOJO_RANDOM_DELAYS_ENABLED)
@@ -103,15 +103,6 @@ void HandleRendererErrorTestParameters(const base::CommandLine& command_line) {
     WaitForDebugger("Renderer");
 }
 
-BASE_FEATURE(kBusyLoopOnRendererMain,
-             "BusyLoopOnMainThread",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(base::TimeDelta,
-                   kBusyLoopTime,
-                   &kBusyLoopOnRendererMain,
-                   "busy_loop_for",
-                   base::Milliseconds(2));
-
 std::unique_ptr<base::MessagePump> CreateMainThreadMessagePump() {
   std::unique_ptr<base::MessagePump> message_pump;
 #if BUILDFLAG(IS_FUCHSIA)
@@ -120,10 +111,6 @@ std::unique_ptr<base::MessagePump> CreateMainThreadMessagePump() {
 #else
   message_pump = base::MessagePump::Create(base::MessagePumpType::DEFAULT);
 #endif
-  if (base::FeatureList::IsEnabled(kBusyLoopOnRendererMain)) {
-    message_pump->SetBusyLoop(kBusyLoopTime.Get());
-  }
-
   return message_pump;
 }
 
@@ -189,21 +176,17 @@ int RendererMain(MainFunctionParams parameters) {
   // When we start the renderer on ChromeOS if the system has core scheduling
   // available we want to turn it on.
   chromeos::system::EnableCoreSchedulingIfAvailable();
-
-#if defined(ARCH_CPU_X86_64)
-  using UserspaceSwapInit =
-      ash::memory::userspace_swap::UserspaceSwapRendererInitializationImpl;
-  std::optional<UserspaceSwapInit> swap_init;
-  if (UserspaceSwapInit::UserspaceSwapSupportedAndEnabled()) {
-    swap_init.emplace();
-
-    PLOG_IF(ERROR, !swap_init->PreSandboxSetup())
-        << "Unable to complete presandbox userspace swap initialization";
-  }
-#endif  // defined(ARCH_CPU_X86_64)
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   InitializeSkia();
+
+#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+  // On Linux, Windows, and ChromeOS, the font manager is overridden or
+  // specially handled in RendererBlinkPlatformImpl(). On other platforms,
+  // initialise the default one on a thread pool, to avoid blocking on it later.
+  base::ThreadPool::PostTask(FROM_HERE,
+                             base::BindOnce([] { skia::DefaultFontMgr(); }));
+#endif
 
   // This function allows pausing execution using the --renderer-startup-dialog
   // flag allowing us to attach a debugger.
@@ -220,22 +203,24 @@ int RendererMain(MainFunctionParams parameters) {
   // better means of determining which is the main thread, remove.
   RenderThread::IsMainThread();
 
+  // This must be created before `main_thread_scheduler` because the scheduler
+  // can install observers.
+  performance_scenarios::ScopedScenarioObserverList scenario_observer_list;
+
   blink::Platform::InitializeBlink();
   std::unique_ptr<blink::scheduler::WebThreadScheduler> main_thread_scheduler =
       blink::scheduler::WebThreadScheduler::CreateMainThreadScheduler(
           CreateMainThreadMessagePump());
-
   platform.PlatformInitialize();
 
-#if BUILDFLAG(ENABLE_PPAPI)
-  // Load pepper plugins before engaging the sandbox.
-  PepperPluginRegistry::GetInstance();
-#endif
   // Initialize WebRTC before engaging the sandbox.
   // NOTE: On linux, this call could already have been made from
   // zygote_main_linux.cc.  However, calling multiple times from the same thread
   // is OK.
   InitializeWebRtcModuleBeforeSandbox();
+
+  RendererMemoryCoordinatorPolicy render_memory_coordinator_policy(
+      ChildMemoryCoordinator::Get());
 
   {
     content::ContentRendererClient* client = GetContentClient()->renderer();
@@ -270,11 +255,16 @@ int RendererMain(MainFunctionParams parameters) {
     // which may race with application of the sandbox.
     SandboxedProcessThreadTypeHandler::Create();
 #endif
-    // Consider CrRendererMain a display critical thread. While some Javascript
-    // running on the main thread might not be, experiments demonstrated that
-    // overall this improves user-perceived performance.
-    base::PlatformThread::SetCurrentThreadType(
-        base::ThreadType::kDisplayCritical);
+
+    // Startup tracing creates a tracing thread, which is incompatible on
+    // platforms that require single-threaded sandbox initialization. In these
+    // cases, startup tracing is initialized right after sandbox initialization.
+    if (parameters.needs_startup_tracing_after_sandbox_init) {
+      tracing::InitTracingPostFeatureList(/*enable_consumer=*/false,
+                                          /*will_trace_thread_restart=*/false);
+      TRACE_EVENT_INSTANT1("startup", "RendererMain", TRACE_EVENT_SCOPE_THREAD,
+                           "needs_startup_tracing_after_sandbox_init", true);
+    }
 
     std::unique_ptr<RenderProcess> render_process = RenderProcessImpl::Create();
     // It's not a memory leak since RenderThread has the same lifetime
@@ -283,30 +273,15 @@ int RendererMain(MainFunctionParams parameters) {
     new RenderThreadImpl(run_loop.QuitClosure(),
                          std::move(main_thread_scheduler));
 
-#if BUILDFLAG(IS_CHROMEOS) && defined(ARCH_CPU_X86_64)
-    // Once the sandbox has been entered and initialization of render threads
-    // complete we will transfer FDs to the browser, or close them on failure.
-    // This should always be called because it will also transfer the errno that
-    // prevented the creation of the userfaultfd if applicable.
-    if (swap_init) {
-      swap_init->TransferFDsOrCleanup(base::BindOnce(
-          &RenderThread::BindHostReceiver,
-          // Unretained is safe because TransferFDsOrCleanup is synchronous.
-          base::Unretained(RenderThread::Get())));
-
-      // No need to leave this around any further.
-      swap_init.reset();
+#if BUILDFLAG(IS_WIN)
+    // Now that Mojo is initialized, but before the sandbox is enabled, set up
+    // DirectReceiver.
+    if (base::FeatureList::IsEnabled(
+            blink::features::kDirectCompositorThreadIpc)) {
+      // Pre-initialize a transport since a feature that will use it is enabled.
+      mojo::CreateDirectReceiverTransportBeforeSandbox();
     }
-#endif
-
-    // Mojo IPC support is brought up by RenderThreadImpl, so startup tracing
-    // is enabled here if it needs to start after mojo init (normally so the
-    // mojo broker can bypass the sandbox to allocate startup tracing's SMB).
-    if (parameters.needs_startup_tracing_after_mojo_init) {
-      tracing::EnableStartupTracingIfNeeded();
-      TRACE_EVENT_INSTANT1("startup", "RendererMain", TRACE_EVENT_SCOPE_THREAD,
-                           "needs_startup_tracing_after_mojo_init", true);
-    }
+#endif  // BUILDFLAG(IS_WIN)
 
     if (need_sandbox) {
       should_run_loop = platform.EnableSandbox();
@@ -328,6 +303,12 @@ int RendererMain(MainFunctionParams parameters) {
           uncovered_hang_watcher_time);
       base::HangWatcher::GetInstance()->Start();
     }
+
+#if BUILDFLAG(IS_ANDROID)
+    base::PlatformThreadPriorityMonitor::Get().RegisterCurrentThread(
+        "RendererMain");
+    base::PlatformThreadPriorityMonitor::Get().Start();
+#endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(MOJO_RANDOM_DELAYS_ENABLED)
     mojo::BeginRandomMojoDelays();

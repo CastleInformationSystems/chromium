@@ -92,15 +92,14 @@ void ThrowScriptForbiddenException(v8::Isolate* isolate) {
 }
 
 v8::MaybeLocal<v8::Value> ThrowStackOverflowExceptionIfNeeded(
-    v8::Isolate* isolate,
-    v8::MicrotaskQueue* microtask_queue) {
+    ExecutionContext* execution_context) {
+  v8::Isolate* isolate = execution_context->GetIsolate();
   if (V8PerIsolateData::From(isolate)->IsHandlingRecursionLevelError()) {
     // If we are already handling a recursion level error, we should
     // not invoke v8::Function::Call.
     return v8::Undefined(isolate);
   }
-  v8::MicrotasksScope microtasks_scope(
-      isolate, microtask_queue, v8::MicrotasksScope::kDoNotRunMicrotasks);
+  V8DoNotRunMicrotasksScope microtasks_scope(execution_context);
   V8PerIsolateData::From(isolate)->SetIsHandlingRecursionLevelError(true);
 
   ScriptForbiddenScope::AllowUserAgentScript allow_script;
@@ -166,148 +165,139 @@ v8::MaybeLocal<v8::Script> CompileScriptInternal(
     return script;
   }
 
-  switch (static_cast<int>(compile_options)) {
-    case v8::ScriptCompiler::kConsumeCompileHints:
-    case v8::ScriptCompiler::kConsumeCompileHints |
-        v8::ScriptCompiler::kFollowCompileHintsMagicComment: {
-      // We can only consume local or crowdsourced compile hints, but
-      // not both at the same time. If the page has crowdsourced compile hints,
-      // we won't generate local compile hints, so won't ever have them.
-      // We'd only have both local and crowdsourced compile hints available in
-      // special cases, e.g., if crowdsourced compile hints were temporarily
-      // unavailable, we generated local compile hints, and during the next page
-      // load we have both available.
+  if (compile_options & v8::ScriptCompiler::kConsumeCompileHints) {
+    // This compile option can be combined with
+    // v8::ScriptCompiler::kFollowCompileHintsMagicComment and/or
+    // v8::ScriptCompiler::kFollowCompileHintsPerFunctionMagicComment.
 
-      // TODO(40286622): Enable using crowdsourced compile hints and augmenting
-      // them with local compile hints. 1) Enable consuming compile hints and at
-      // the same time, producing compile hints for functions which were still
-      // lazy and 2) enable consuming both kind of compile hints at the same
-      // time.
-      if (can_use_crowdsourced_compile_hints) {
-        base::UmaHistogramEnumeration(
-            v8_compile_hints::kStatusHistogram,
-            v8_compile_hints::Status::
-                kConsumeCrowdsourcedCompileHintsClassicNonStreaming);
+    // We can only consume local or crowdsourced compile hints, but
+    // not both at the same time. If the page has crowdsourced compile hints,
+    // we won't generate local compile hints, so won't ever have them.
+    // We'd only have both local and crowdsourced compile hints available in
+    // special cases, e.g., if crowdsourced compile hints were temporarily
+    // unavailable, we generated local compile hints, and during the next page
+    // load we have both available.
 
-        // Based on how `can_use_crowdsourced_compile_hints` in CompileScript is
-        // computed, we must get a non-null LocalDOMWindow and LocalFrame here.
-        LocalDOMWindow* window = DynamicTo<LocalDOMWindow>(execution_context);
-        CHECK(window);
-        LocalFrame* frame = window->GetFrame();
-        CHECK(frame);
-        Page* page = frame->GetPage();
-        CHECK(page);
-        // This ptr keeps the data alive during v8::ScriptCompiler::Compile.
-        std::unique_ptr<v8_compile_hints::V8CrowdsourcedCompileHintsConsumer::
-                            DataAndScriptNameHash>
-            compile_hint_data =
-                page->GetV8CrowdsourcedCompileHintsConsumer()
-                    .GetDataWithScriptNameHash(v8_compile_hints::ScriptNameHash(
-                        origin.ResourceName(), script_state->GetContext(),
-                        isolate));
-        v8::ScriptCompiler::Source source(
-            code, origin,
-            &v8_compile_hints::V8CrowdsourcedCompileHintsConsumer::
-                CompileHintCallback,
-            compile_hint_data.get());
-        return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
-                                           compile_options, no_cache_reason);
-      }
-      // No crowdsourced compile hints; compile with local compile hints.
-      CHECK(base::FeatureList::IsEnabled(features::kLocalCompileHints));
+    // TODO(40286622): Enable using crowdsourced compile hints and augmenting
+    // them with local compile hints. 1) Enable consuming compile hints and at
+    // the same time, producing compile hints for functions which were still
+    // lazy and 2) enable consuming both kind of compile hints at the same
+    // time.
+    if (can_use_crowdsourced_compile_hints) {
       base::UmaHistogramEnumeration(
           v8_compile_hints::kStatusHistogram,
           v8_compile_hints::Status::
-              kConsumeLocalCompileHintsClassicNonStreaming);
-      CachedMetadataHandler* cache_handler = classic_script.CacheHandler();
-      CHECK(cache_handler);
-      scoped_refptr<CachedMetadata> cached_metadata =
-          V8CodeCache::GetCachedMetadataForCompileHints(cache_handler);
-      v8_compile_hints::V8LocalCompileHintsConsumer
-          v8_local_compile_hints_consumer(cached_metadata.get());
-      if (v8_local_compile_hints_consumer.IsRejected()) {
-        cache_handler->ClearCachedMetadata(
-            ExecutionContext::GetCodeCacheHostFromContext(execution_context),
-            CachedMetadataHandler::kClearPersistentStorage);
-        // Compile without compile hints.
-        compile_options = v8::ScriptCompiler::CompileOptions(
-            compile_options & (~v8::ScriptCompiler::kConsumeCompileHints));
-        v8::ScriptCompiler::Source source(code, origin);
-        return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
-                                           compile_options, no_cache_reason);
-      }
-      v8::ScriptCompiler::Source source(
-          code, origin,
-          v8_compile_hints::V8LocalCompileHintsConsumer::GetCompileHint,
-          &v8_local_compile_hints_consumer);
-      return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
-                                         compile_options, no_cache_reason);
-    }
-    case v8::ScriptCompiler::kProduceCompileHints:
-    case v8::ScriptCompiler::kProduceCompileHints |
-        v8::ScriptCompiler::kFollowCompileHintsMagicComment: {
-      base::UmaHistogramEnumeration(
-          v8_compile_hints::kStatusHistogram,
-          v8_compile_hints::Status::kProduceCompileHintsClassicNonStreaming);
-      v8::ScriptCompiler::Source source(code, origin);
-      return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
-                                         compile_options, no_cache_reason);
-    }
-    case v8::ScriptCompiler::kNoCompileOptions:
-    case v8::ScriptCompiler::kEagerCompile:
-    case v8::ScriptCompiler::kFollowCompileHintsMagicComment: {
-      base::UmaHistogramEnumeration(
-          v8_compile_hints::kStatusHistogram,
-          v8_compile_hints::Status::kNoCompileHintsClassicNonStreaming);
-      v8::ScriptCompiler::Source source(code, origin);
-      return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
-                                         compile_options, no_cache_reason);
-    }
+              kConsumeCrowdsourcedCompileHintsClassicNonStreaming);
 
-    case v8::ScriptCompiler::kConsumeCodeCache: {
-      base::UmaHistogramEnumeration(
-          v8_compile_hints::kStatusHistogram,
-          v8_compile_hints::Status::kConsumeCodeCacheClassicNonStreaming);
-      // Compile a script, and consume a V8 cache that was generated previously.
-      CachedMetadataHandler* cache_handler = classic_script.CacheHandler();
-      ScriptCacheConsumer* cache_consumer = classic_script.CacheConsumer();
-      scoped_refptr<CachedMetadata> cached_metadata =
-          V8CodeCache::GetCachedMetadata(cache_handler);
-      const bool full_code_cache = V8CodeCache::IsFull(cached_metadata.get());
+      // Based on how `can_use_crowdsourced_compile_hints` in CompileScript is
+      // computed, we must get a non-null LocalDOMWindow and LocalFrame here.
+      LocalDOMWindow* window = DynamicTo<LocalDOMWindow>(execution_context);
+      CHECK(window);
+      LocalFrame* frame = window->GetFrame();
+      CHECK(frame);
+      Page* page = frame->GetPage();
+      CHECK(page);
+      // This ptr keeps the data alive during v8::ScriptCompiler::Compile.
+      std::unique_ptr<v8_compile_hints::V8CrowdsourcedCompileHintsConsumer::
+                          DataAndScriptNameHash>
+          compile_hint_data =
+              page->GetV8CrowdsourcedCompileHintsConsumer()
+                  .GetDataWithScriptNameHash(v8_compile_hints::ScriptNameHash(
+                      origin.ResourceName(), script_state->GetContext(),
+                      isolate));
       v8::ScriptCompiler::Source source(
           code, origin,
-          V8CodeCache::CreateCachedData(cached_metadata).release(),
-          cache_consumer
-              ? cache_consumer->TakeV8ConsumeTask(cached_metadata.get())
-              : nullptr);
-      const v8::ScriptCompiler::CachedData* cached_data =
-          source.GetCachedData();
-      v8::MaybeLocal<v8::Script> script =
-          v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
-                                      v8::ScriptCompiler::kConsumeCodeCache);
-      cache_handler->DidUseCodeCache();
+          &v8_compile_hints::V8CrowdsourcedCompileHintsConsumer::
+              CompileHintCallback,
+          compile_hint_data.get());
+      return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
+                                         compile_options, no_cache_reason);
+    }
+    // No crowdsourced compile hints; compile with local compile hints.
+    CHECK(base::FeatureList::IsEnabled(features::kLocalCompileHints));
+    base::UmaHistogramEnumeration(
+        v8_compile_hints::kStatusHistogram,
+        v8_compile_hints::Status::kConsumeLocalCompileHintsClassicNonStreaming);
+    CachedMetadataHandler* cache_handler = classic_script.CacheHandler();
+    CHECK(cache_handler);
+    scoped_refptr<CachedMetadata> cached_metadata =
+        V8CodeCache::GetCachedMetadataForCompileHints(cache_handler);
+    v8_compile_hints::V8LocalCompileHintsConsumer
+        v8_local_compile_hints_consumer(cached_metadata.get());
+    if (v8_local_compile_hints_consumer.IsRejected()) {
+      cache_handler->ClearCachedMetadata(
+          ExecutionContext::GetCodeCacheHostFromContext(execution_context),
+          CachedMetadataHandler::kClearPersistentStorage);
+      // Compile without compile hints.
+      compile_options = v8::ScriptCompiler::CompileOptions(
+          compile_options & (~v8::ScriptCompiler::kConsumeCompileHints));
+      v8::ScriptCompiler::Source source(code, origin);
+      return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
+                                         compile_options, no_cache_reason);
+    }
+    v8::ScriptCompiler::Source source(
+        code, origin,
+        v8_compile_hints::V8LocalCompileHintsConsumer::GetCompileHint,
+        &v8_local_compile_hints_consumer);
+    return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
+                                       compile_options, no_cache_reason);
+  } else if (compile_options & v8::ScriptCompiler::kProduceCompileHints) {
+    // This compile option can be combined with
+    // v8::ScriptCompiler::kFollowCompileHintsMagicComment and/or
+    // v8::ScriptCompiler::kFollowCompileHintsPerFunctionMagicComment.
+    base::UmaHistogramEnumeration(
+        v8_compile_hints::kStatusHistogram,
+        v8_compile_hints::Status::kProduceCompileHintsClassicNonStreaming);
+    v8::ScriptCompiler::Source source(code, origin);
+    return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
+                                       compile_options, no_cache_reason);
+  } else if (compile_options == v8::ScriptCompiler::kConsumeCodeCache) {
+    // This compile option cannot be combined with anything.
+    base::UmaHistogramEnumeration(
+        v8_compile_hints::kStatusHistogram,
+        v8_compile_hints::Status::kConsumeCodeCacheClassicNonStreaming);
+    // Compile a script, and consume a V8 cache that was generated previously.
+    CachedMetadataHandler* cache_handler = classic_script.CacheHandler();
+    ScriptCacheConsumer* cache_consumer = classic_script.CacheConsumer();
+    scoped_refptr<CachedMetadata> cached_metadata =
+        V8CodeCache::GetCachedMetadata(cache_handler);
+    const bool full_code_cache = V8CodeCache::IsFull(cached_metadata.get());
+    v8::ScriptCompiler::Source source(
+        code, origin, V8CodeCache::CreateCachedData(cached_metadata).release(),
+        cache_consumer
+            ? cache_consumer->TakeV8ConsumeTask(cached_metadata.get())
+            : nullptr);
+    const v8::ScriptCompiler::CachedData* cached_data = source.GetCachedData();
+    v8::MaybeLocal<v8::Script> script =
+        v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
+                                    v8::ScriptCompiler::kConsumeCodeCache);
+    cache_handler->DidUseCodeCache(cached_data->rejected);
+    if (cached_data->rejected) {
       // The ScriptState has an associated context. We expect the current
       // context to match the context associated with Script context when
       // compiling the script for main world. Hence it is safe to use the
       // CodeCacheHost corresponding to the script execution context. For
-      // isolated world (for ex: extension scripts), the current context
-      // may not match the script context. Though currently code caching is
+      // isolated world (for ex: extension scripts), the current context may
+      // not match the script context. Though currently code caching is
       // disabled for extensions.
-      if (cached_data->rejected) {
-        cache_handler->ClearCachedMetadata(
-            ExecutionContext::GetCodeCacheHostFromContext(
-                ExecutionContext::From(script_state)),
-            CachedMetadataHandler::kClearPersistentStorage);
-      }
-      if (cache_result) {
-        *cache_result = std::make_optional(
-            inspector_compile_script_event::V8ConsumeCacheResult(
-                cached_data->length, cached_data->rejected, full_code_cache));
-      }
-      return script;
+      cache_handler->ClearCachedMetadata(
+          ExecutionContext::GetCodeCacheHostFromContext(
+              ExecutionContext::From(script_state)),
+          CachedMetadataHandler::kClearPersistentStorage);
     }
-    default:
-      NOTREACHED();
+    if (cache_result) {
+      *cache_result = std::make_optional(
+          inspector_compile_script_event::V8ConsumeCacheResult(
+              cached_data->length, cached_data->rejected, full_code_cache));
+    }
+    return script;
+  } else {
+    base::UmaHistogramEnumeration(
+        v8_compile_hints::kStatusHistogram,
+        v8_compile_hints::Status::kNoCompileHintsClassicNonStreaming);
+    v8::ScriptCompiler::Source source(code, origin);
+    return v8::ScriptCompiler::Compile(script_state->GetContext(), &source,
+                                       compile_options, no_cache_reason);
   }
 }
 
@@ -383,12 +373,12 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule(
   v8::ScriptOrigin origin(
       V8String(isolate, file_name), start_position.line_.ZeroBasedInt(),
       start_position.column_.ZeroBasedInt(),
-      true,                        // resource_is_shared_cross_origin
-      -1,                          // script id
-      v8::String::Empty(isolate),  // source_map_url
-      false,                       // resource_is_opaque
-      false,                       // is_wasm
-      true,                        // is_module
+      true,  // resource_is_shared_cross_origin
+      -1,    // script id
+      V8String(isolate, params.SourceMapURL()),
+      false,  // resource_is_opaque
+      false,  // is_wasm
+      true,   // is_module
       referrer_info.ToV8HostDefinedOptions(isolate, params.SourceURL()));
 
   v8::Local<v8::String> code = V8String(isolate, params.GetSourceText());
@@ -404,19 +394,16 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule(
         isolate->GetCurrentContext(), streamer->Source(v8::ScriptType::kModule),
         code, origin);
   } else {
+    // TODO(40286622): Compile hints for modules.
+    compile_options = v8::ScriptCompiler::CompileOptions(
+        compile_options & (~(v8::ScriptCompiler::kProduceCompileHints |
+                             v8::ScriptCompiler::kConsumeCompileHints)));
+
     switch (static_cast<int>(compile_options)) {
-      // TODO(40286622): Compile hints for modules.
-      case v8::ScriptCompiler::kProduceCompileHints:
-      case v8::ScriptCompiler::kConsumeCompileHints:
-      case v8::ScriptCompiler::kFollowCompileHintsMagicComment |
-          v8::ScriptCompiler::kProduceCompileHints:
-      case v8::ScriptCompiler::kFollowCompileHintsMagicComment |
-          v8::ScriptCompiler::kConsumeCompileHints:
-        compile_options = v8::ScriptCompiler::CompileOptions(
-            compile_options & (~(v8::ScriptCompiler::kProduceCompileHints |
-                                 v8::ScriptCompiler::kConsumeCompileHints)));
-        ABSL_FALLTHROUGH_INTENDED;
       case v8::ScriptCompiler::kFollowCompileHintsMagicComment:
+      case v8::ScriptCompiler::kFollowCompileHintsPerFunctionMagicComment:
+      case v8::ScriptCompiler::kFollowCompileHintsMagicComment |
+          v8::ScriptCompiler::kFollowCompileHintsPerFunctionMagicComment:
       case v8::ScriptCompiler::kNoCompileOptions:
       case v8::ScriptCompiler::kEagerCompile: {
         base::UmaHistogramEnumeration(
@@ -436,7 +423,6 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule(
         // previously.
         CachedMetadataHandler* cache_handler = params.CacheHandler();
         DCHECK(cache_handler);
-        cache_handler->DidUseCodeCache();
         const scoped_refptr<CachedMetadata> cached_metadata =
             V8CodeCache::GetCachedMetadata(cache_handler);
         const bool full_code_cache = V8CodeCache::IsFull(cached_metadata.get());
@@ -448,13 +434,14 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule(
             source.GetCachedData();
         script = v8::ScriptCompiler::CompileModule(
             isolate, &source, compile_options, no_cache_reason);
-        // The ScriptState also has an associated context. We expect the current
-        // context to match the context associated with Script context when
-        // compiling the module. Hence it is safe to use the CodeCacheHost
-        // corresponding to the current execution context.
-        ExecutionContext* execution_context =
-            ExecutionContext::From(isolate->GetCurrentContext());
+        cache_handler->DidUseCodeCache(cached_data->rejected);
         if (cached_data->rejected) {
+          // The ScriptState also has an associated context. We expect the
+          // current context to match the context associated with Script
+          // context when compiling the module. Hence it is safe to use the
+          // CodeCacheHost corresponding to the current execution context.
+          ExecutionContext* execution_context =
+              ExecutionContext::From(isolate->GetCurrentContext());
           cache_handler->ClearCachedMetadata(
               ExecutionContext::GetCodeCacheHostFromContext(execution_context),
               CachedMetadataHandler::kClearPersistentStorage);
@@ -496,7 +483,7 @@ v8::MaybeLocal<v8::Value> V8ScriptRunner::RunCompiledScript(
 
   v8::MicrotaskQueue* microtask_queue = ToMicrotaskQueue(context);
   if (GetMicrotasksScopeDepth(isolate, microtask_queue) > kMaxRecursionDepth)
-    return ThrowStackOverflowExceptionIfNeeded(isolate, microtask_queue);
+    return ThrowStackOverflowExceptionIfNeeded(context);
 
   CHECK(!context->ContextLifecycleObserverSet().IsIteratingOverObservers());
 
@@ -507,14 +494,8 @@ v8::MaybeLocal<v8::Value> V8ScriptRunner::RunCompiledScript(
       ThrowScriptForbiddenException(isolate);
       return v8::MaybeLocal<v8::Value>();
     }
-    if (RuntimeEnabledFeatures::BlinkLifecycleScriptForbiddenEnabled()) {
-      CHECK(!ScriptForbiddenScope::WillBeScriptForbidden());
-    } else {
-      DCHECK(!ScriptForbiddenScope::WillBeScriptForbidden());
-    }
 
-    v8::MicrotasksScope microtasks_scope(isolate, microtask_queue,
-                                         v8::MicrotasksScope::kRunMicrotasks);
+    V8RunMicrotasksScope microtasks_scope(context);
     v8::Local<v8::String> script_url;
     if (!script_name->ToString(isolate->GetCurrentContext())
              .ToLocal(&script_url))
@@ -623,7 +604,7 @@ ScriptEvaluationResult V8ScriptRunner::CompileAndRunScript(
     V8CodeCache::ProduceCacheOptions produce_cache_options;
     v8::ScriptCompiler::NoCacheReason no_cache_reason;
     Page* page = frame != nullptr ? frame->GetPage() : nullptr;
-    const bool is_http = classic_script->SourceUrl().ProtocolIsInHTTPFamily();
+    const bool is_http = classic_script->SourceUrl().ProtocolIsInHttpFamily();
     const bool might_generate_crowdsourced_compile_hints =
         is_http && page != nullptr &&
         page->GetV8CrowdsourcedCompileHintsProducer().MightGenerateData();
@@ -668,27 +649,23 @@ ScriptEvaluationResult V8ScriptRunner::CompileAndRunScript(
       }
       if (produce_cache_options ==
               V8CodeCache::ProduceCacheOptions::kProduceCodeCache &&
-          base::FeatureList::IsEnabled(features::kCacheCodeOnIdle) &&
-          (features::kCacheCodeOnIdleDelayServiceWorkerOnlyParam.Get()
-               ? execution_context->IsServiceWorkerGlobalScope()
-               : true)) {
-        auto delay =
-            base::Milliseconds(features::kCacheCodeOnIdleDelayParam.Get());
+          execution_context->IsServiceWorkerGlobalScope()) {
+        static constexpr base::TimeDelta kCacheCodeOnIdleDelay =
+            base::Milliseconds(1);
         // TODO(crbug.com/40202028): Consider scheduling idle tasks via
         // ThreadScheduler::PostDelayedIdleTask().
         execution_context->GetTaskRunner(TaskType::kInternalDefault)
-            ->PostDelayedTask(
-                FROM_HERE,
-                WTF::BindOnce(&DelayedProduceCodeCacheTask,
-                              // TODO(leszeks): Consider passing the
-                              // script state as a weak persistent.
-                              WrapPersistent(script_state),
-                              v8::Global<v8::Script>(isolate, script),
-                              WrapPersistent(cache_handler),
-                              classic_script->SourceText().length(),
-                              classic_script->SourceUrl(),
-                              classic_script->StartPosition()),
-                delay);
+            ->PostDelayedTask(FROM_HERE,
+                              BindOnce(&DelayedProduceCodeCacheTask,
+                                       // TODO(leszeks): Consider passing the
+                                       // script state as a weak persistent.
+                                       WrapPersistent(script_state),
+                                       v8::Global<v8::Script>(isolate, script),
+                                       WrapPersistent(cache_handler),
+                                       classic_script->SourceText().length(),
+                                       classic_script->SourceUrl(),
+                                       classic_script->StartPosition()),
+                              kCacheCodeOnIdleDelay);
       } else {
         V8CodeCache::ProduceCache(
             isolate,
@@ -701,7 +678,7 @@ ScriptEvaluationResult V8ScriptRunner::CompileAndRunScript(
       // `SharedStorageWorkletGlobalScope` has a out-of-process worklet
       // architecture that does not have a `page` associated.
       // TODO(crbug.com/340920456): Figure out what should be done here.
-      if (compile_options == v8::ScriptCompiler::kProduceCompileHints &&
+      if ((compile_options & v8::ScriptCompiler::kProduceCompileHints) != 0 &&
           !execution_context->IsSharedStorageWorkletGlobalScope()) {
         CHECK(page);
         CHECK(frame);
@@ -795,18 +772,13 @@ v8::MaybeLocal<v8::Value> V8ScriptRunner::CallAsConstructor(
   v8::MicrotaskQueue* microtask_queue = ToMicrotaskQueue(context);
   int depth = GetMicrotasksScopeDepth(isolate, microtask_queue);
   if (depth >= kMaxRecursionDepth)
-    return ThrowStackOverflowExceptionIfNeeded(isolate, microtask_queue);
+    return ThrowStackOverflowExceptionIfNeeded(context);
 
   CHECK(!context->ContextLifecycleObserverSet().IsIteratingOverObservers());
 
   if (ScriptForbiddenScope::IsScriptForbidden()) {
     ThrowScriptForbiddenException(isolate);
     return v8::MaybeLocal<v8::Value>();
-  }
-  if (RuntimeEnabledFeatures::BlinkLifecycleScriptForbiddenEnabled()) {
-    CHECK(!ScriptForbiddenScope::WillBeScriptForbidden());
-  } else {
-    DCHECK(!ScriptForbiddenScope::WillBeScriptForbidden());
   }
 
   // TODO(dominicc): When inspector supports tracing object
@@ -816,8 +788,7 @@ v8::MaybeLocal<v8::Value> V8ScriptRunner::CallAsConstructor(
   CHECK(constructor->IsFunction());
   v8::Local<v8::Function> function = constructor.As<v8::Function>();
 
-  v8::MicrotasksScope microtasks_scope(isolate, ToMicrotaskQueue(context),
-                                       v8::MicrotasksScope::kRunMicrotasks);
+  V8RunMicrotasksScope microtasks_scope(context);
   probe::CallFunction probe(context, isolate->GetCurrentContext(), function,
                             depth);
 
@@ -854,7 +825,7 @@ v8::MaybeLocal<v8::Value> V8ScriptRunner::CallFunction(
   v8::MicrotaskQueue* microtask_queue = ToMicrotaskQueue(context);
   int depth = GetMicrotasksScopeDepth(isolate, microtask_queue);
   if (depth >= kMaxRecursionDepth)
-    return ThrowStackOverflowExceptionIfNeeded(isolate, microtask_queue);
+    return ThrowStackOverflowExceptionIfNeeded(context);
 
   CHECK(!context->ContextLifecycleObserverSet().IsIteratingOverObservers());
 
@@ -862,17 +833,11 @@ v8::MaybeLocal<v8::Value> V8ScriptRunner::CallFunction(
     ThrowScriptForbiddenException(isolate);
     return v8::MaybeLocal<v8::Value>();
   }
-  if (RuntimeEnabledFeatures::BlinkLifecycleScriptForbiddenEnabled()) {
-    CHECK(!ScriptForbiddenScope::WillBeScriptForbidden());
-  } else {
-    DCHECK(!ScriptForbiddenScope::WillBeScriptForbidden());
-  }
 
   DCHECK(!window || !window->GetFrame() ||
          BindingSecurity::ShouldAllowAccessTo(
              ToLocalDOMWindow(function->GetCreationContextChecked()), window));
-  v8::MicrotasksScope microtasks_scope(isolate, microtask_queue,
-                                       v8::MicrotasksScope::kRunMicrotasks);
+  V8RunMicrotasksScope microtasks_scope(context);
   if (!depth) {
     TRACE_EVENT_BEGIN1("devtools.timeline", "FunctionCall", "data",
                        [&](perfetto::TracedValue trace_context) {
@@ -931,9 +896,7 @@ ScriptEvaluationResult V8ScriptRunner::EvaluateModule(
   // <spec step="4">Prepare to run script given settings.</spec>
   //
   // These are placed here to also cover ModuleRecord::ReportException().
-  v8::MicrotasksScope microtasks_scope(isolate,
-                                       ToMicrotaskQueue(execution_context),
-                                       v8::MicrotasksScope::kRunMicrotasks);
+  V8RunMicrotasksScope microtasks_scope(execution_context);
 
   // Without TLA: <spec step="5">Let evaluationStatus be null.</spec>
   ScriptEvaluationResult result = ScriptEvaluationResult::FromModuleNotRun();
@@ -996,16 +959,20 @@ ScriptEvaluationResult V8ScriptRunner::EvaluateModule(
 
   // [not specced] Store V8 code cache on successful evaluation.
   if (result.GetResultType() == ScriptEvaluationResult::ResultType::kSuccess) {
+    // Script IDs are not available on non-source text modules, so we give them
+    // a default value.
     DEVTOOLS_TIMELINE_TRACE_EVENT_WITH_CATEGORIES(
         TRACE_DISABLED_BY_DEFAULT("devtools.target-rundown"), "ModuleEvaluated",
         inspector_target_rundown_event::Data, execution_context, isolate,
-        script_state, module_script->V8Module()->ScriptId());
+        script_state,
+        module_script->V8Module()->IsSourceTextModule()
+            ? module_script->V8Module()->ScriptId()
+            : v8::UnboundScript::kNoScriptId);
     execution_context->GetTaskRunner(TaskType::kNetworking)
-        ->PostTask(
-            FROM_HERE,
-            WTF::BindOnce(&Modulator::ProduceCacheModuleTreeTopLevel,
-                          WrapWeakPersistent(Modulator::From(script_state)),
-                          WrapWeakPersistent(module_script)));
+        ->PostTask(FROM_HERE,
+                   BindOnce(&Modulator::ProduceCacheModuleTreeTopLevel,
+                            WrapWeakPersistent(Modulator::From(script_state)),
+                            WrapWeakPersistent(module_script)));
   }
 
   if (!rethrow_errors.ShouldRethrow()) {

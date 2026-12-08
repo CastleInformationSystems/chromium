@@ -46,6 +46,7 @@
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/html/forms/form_controller.h"
 #include "third_party/blink/renderer/core/html/forms/form_data.h"
+#include "third_party/blink/renderer/core/html/forms/html_form_element.h"
 #include "third_party/blink/renderer/core/html/forms/text_control_inner_elements.h"
 #include "third_party/blink/renderer/core/html/html_br_element.h"
 #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
@@ -55,26 +56,32 @@
 #include "third_party/blink/renderer/core/layout/forms/layout_text_control_multi_line.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/json/json_values.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/line_ending.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 namespace blink {
 
 using mojom::blink::FormControlType;
 
-static const unsigned kDefaultRows = 2;
-static const unsigned kDefaultCols = 20;
+namespace {
 
-static bool is_default_font_prewarmed_ = false;
+constexpr unsigned kDefaultRows = 2;
+constexpr unsigned kDefaultCols = 20;
 
-static inline unsigned ComputeLengthForAPIValue(const String& text) {
+bool g_is_default_font_prewarmed = false;
+
+inline unsigned ComputeLengthForAPIValue(const String& text) {
   unsigned length = text.length();
   unsigned crlf_count = 0;
   for (unsigned i = 0; i < length; ++i) {
@@ -84,10 +91,7 @@ static inline unsigned ComputeLengthForAPIValue(const String& text) {
   return text.length() - crlf_count;
 }
 
-static inline void ReplaceCRWithNewLine(String& text) {
-  text.Replace("\r\n", "\n");
-  text.Replace('\r', '\n');
-}
+}  // namespace
 
 HTMLTextAreaElement::HTMLTextAreaElement(Document& document)
     : TextControlElement(html_names::kTextareaTag, document),
@@ -98,14 +102,14 @@ HTMLTextAreaElement::HTMLTextAreaElement(Document& document)
       is_placeholder_visible_(false) {
   EnsureUserAgentShadowRoot();
 
-  if (!is_default_font_prewarmed_) {
+  if (!g_is_default_font_prewarmed) {
     if (Settings* settings = document.GetSettings()) {
       // Prewarm 'monospace', the default font family for `<textarea>`. The
       // default language should be fine for this purpose because most users set
       // the same family for all languages.
       FontCache::PrewarmFamily(settings->GetGenericFontFamilySettings().Fixed(
           LayoutLocale::GetDefault().GetScript()));
-      is_default_font_prewarmed_ = true;
+      g_is_default_font_prewarmed = true;
     }
   }
 }
@@ -252,14 +256,15 @@ void HTMLTextAreaElement::ParseAttribute(
     // deprecated.  The soft/hard /off values are a recommendation for HTML 4
     // extension by IE and NS 4.
     WrapMethod wrap;
-    if (EqualIgnoringASCIICase(value, "physical") ||
-        EqualIgnoringASCIICase(value, "hard") ||
-        EqualIgnoringASCIICase(value, "on"))
+    if (EqualIgnoringAsciiCase(value, "physical") ||
+        EqualIgnoringAsciiCase(value, "hard") ||
+        EqualIgnoringAsciiCase(value, "on")) {
       wrap = kHardWrap;
-    else if (EqualIgnoringASCIICase(value, "off"))
+    } else if (EqualIgnoringAsciiCase(value, "off")) {
       wrap = kNoWrap;
-    else
+    } else {
       wrap = kSoftWrap;
+    }
     if (wrap != wrap_) {
       wrap_ = wrap;
       if (LayoutObject* layout_object = GetLayoutObject()) {
@@ -358,6 +363,8 @@ void HTMLTextAreaElement::DefaultEventHandler(Event& event) {
 }
 
 void HTMLTextAreaElement::SubtreeHasChanged() {
+  TRACE_EVENT0("blink", "HTMLTextAreaElement::SubtreeHasChanged");
+  AdjustPlaceholderBreakElement();
 #if DCHECK_IS_ON()
   // The innerEditor should have either Text nodes or a placeholder break
   // element. If we see other nodes, it's a bug in editing code and we should
@@ -367,10 +374,11 @@ void HTMLTextAreaElement::SubtreeHasChanged() {
     if (node.IsTextNode())
       continue;
     DCHECK(IsA<HTMLBRElement>(node));
-    DCHECK_EQ(&node, inner_editor->lastChild());
+    if (IsPlaceholderBreakElement(&node)) {
+      DCHECK_EQ(&node, inner_editor->lastChild());
+    }
   }
 #endif
-  AddPlaceholderBreakElementIfNecessary();
   SetValueBeforeFirstUserEditIfNotSet();
   UpdateValue();
   CheckIfValueWasReverted(Value());
@@ -384,11 +392,15 @@ void HTMLTextAreaElement::SubtreeHasChanged() {
     CalculateAndAdjustAutoDirectionality();
   }
 
+  if (RuntimeEnabledFeatures::OpaqueRangeEnabled()) {
+    CommitOpaqueRangeEdit();
+  }
+
   if (!IsFocused())
     return;
 
   DCHECK(GetDocument().IsActive());
-  if (InnerEditorValue().empty()) {
+  if (value_.empty()) {
     GetDocument().GetPage()->GetChromeClient().DidClearValueInTextField(*this);
   }
   GetDocument().GetPage()->GetChromeClient().DidChangeValueInTextField(*this);
@@ -457,7 +469,7 @@ String HTMLTextAreaElement::SanitizeUserInputValue(const String& proposed_value,
 }
 
 void HTMLTextAreaElement::UpdateValue() {
-  value_ = InnerEditorValue();
+  value_ = SerializeInnerEditorValue();
   NotifyFormStateChanged();
   is_dirty_ = true;
   UpdatePlaceholderVisibility();
@@ -503,8 +515,7 @@ void HTMLTextAreaElement::SetValueCommon(const String& new_value,
                                          WebAutofillState autofill_state) {
   // Code elsewhere normalizes line endings added by the user via the keyboard
   // or pasting.  We normalize line endings coming from JavaScript here.
-  String normalized_value = new_value;
-  ReplaceCRWithNewLine(normalized_value);
+  String normalized_value = NormalizeLineEndingsToLF(new_value);
 
   // Clear the suggested value. Use the base class version to not trigger a view
   // update.
@@ -514,6 +525,8 @@ void HTMLTextAreaElement::SetValueCommon(const String& new_value,
   // value isn't changing. This is interoperable.
   if (normalized_value == Value())
     return;
+
+  const String old_value = Value();
 
   // selectionStart and selectionEnd values can be changed by
   // SetInnerEditorValue(). We need to get them before SetInnerEditorValue() to
@@ -526,6 +539,17 @@ void HTMLTextAreaElement::SetValueCommon(const String& new_value,
     SetValueBeforeFirstUserEditIfNotSet();
   value_ = normalized_value;
   SetInnerEditorValue(value_);
+
+  // Programmatic value changes trigger a full-replace update so
+  // OpaqueRange offsets are recomputed against the new text. Callers that
+  // perform a targeted update (e.g., setRangeText) set the skip flag to
+  // suppress this pass and prevent redundant notifications or offset
+  // adjustments.
+  if (RuntimeEnabledFeatures::OpaqueRangeEnabled() &&
+      !ShouldSkipNextSetValueAutoDiff()) {
+    CommitProgrammaticOpaqueRangeEdit(old_value, /*old_sel_start=*/0u,
+                                      /*old_sel_end=*/old_value.length());
+  }
   if (event_behavior == TextFieldEventBehavior::kDispatchNoEvent)
     SetLastChangeWasNotUserEdit();
   else
@@ -534,6 +558,11 @@ void HTMLTextAreaElement::SetValueCommon(const String& new_value,
   SetNeedsStyleRecalc(
       kSubtreeStyleChange,
       StyleChangeReasonForTracing::Create(style_change_reason::kControlValue));
+  if (LayoutObject* layout_object = GetLayoutObject()) {
+    layout_object
+        ->SetNeedsLayoutAndIntrinsicWidthsRecalcAndFullPaintInvalidation(
+            layout_invalidation_reason::kTextControlChanged);
+  }
   SetNeedsValidityCheck();
   if (selection == TextControlSetValueSelection::kSetSelectionToEnd) {
     // Set the caret to the end of the text value except for initialize.
@@ -593,12 +622,28 @@ void HTMLTextAreaElement::setDefaultValue(const String& default_value) {
 }
 
 void HTMLTextAreaElement::SetSuggestedValue(const String& value) {
-  SetAutofillState(!value.empty() ? WebAutofillState::kPreviewed
-                                  : WebAutofillState::kNotFilled);
-  TextControlElement::SetSuggestedValue(value);
+  String sanitized_value = value;
+  if (RuntimeEnabledFeatures::CanvasDrawElementEnabled() &&
+      IsInCanvasSubtree()) {
+    // Hide suggested values when under canvas, to prevent leaking this
+    // information to javascript.
+    sanitized_value = String();
+  }
+  SetAutofillState(!sanitized_value.empty() ? WebAutofillState::kPreviewed
+                                            : WebAutofillState::kNotFilled);
+  TextControlElement::SetSuggestedValue(sanitized_value);
   SetNeedsStyleRecalc(
       kSubtreeStyleChange,
       StyleChangeReasonForTracing::Create(style_change_reason::kControlValue));
+}
+
+void HTMLTextAreaElement::DidChangeIsCanvasOrInCanvasSubtree() {
+  if (RuntimeEnabledFeatures::CanvasDrawElementEnabled() &&
+      IsInCanvasSubtree()) {
+    // Hide suggested values when under canvas, to prevent leaking this
+    // information to javascript.
+    SetSuggestedValue(String());
+  }
 }
 
 String HTMLTextAreaElement::validationMessage() const {
@@ -715,7 +760,11 @@ void HTMLTextAreaElement::CreateInnerEditorElementIfNecessary() const {
 }
 
 bool HTMLTextAreaElement::IsInnerEditorValueEmpty() const {
-  return InnerEditorValue().empty();
+  return Value().empty();
+}
+
+String HTMLTextAreaElement::InnerEditorValue() const {
+  return Value();
 }
 
 HTMLElement* HTMLTextAreaElement::UpdatePlaceholderText() {
@@ -745,9 +794,8 @@ HTMLElement* HTMLTextAreaElement::UpdatePlaceholderText() {
   } else {
     placeholder->RemoveInlineStyleProperty(CSSPropertyID::kUserSelect);
   }
-  String normalized_value = placeholder_text;
   // https://html.spec.whatwg.org/multipage/form-elements.html#attr-textarea-placeholder
-  ReplaceCRWithNewLine(normalized_value);
+  String normalized_value = NormalizeLineEndingsToLF(placeholder_text);
   placeholder->setTextContent(normalized_value);
   return placeholder;
 }
@@ -760,6 +808,11 @@ String HTMLTextAreaElement::GetPlaceholderValue() const {
 
 bool HTMLTextAreaElement::IsInteractiveContent() const {
   return true;
+}
+
+FocusgroupFlags HTMLTextAreaElement::NativeArrowKeyAxes() const {
+  // Textareas always use arrow keys for caret navigation in both axes.
+  return FocusgroupFlags::kInline | FocusgroupFlags::kBlock;
 }
 
 void HTMLTextAreaElement::CloneNonAttributePropertiesFrom(
@@ -777,6 +830,9 @@ void HTMLTextAreaElement::CloneNonAttributePropertiesFrom(
 String HTMLTextAreaElement::DefaultToolTip() const {
   if (FastHasAttribute(html_names::kNovalidateAttr))
     return String();
+  if (Form() && Form()->NoValidate()) {
+    return String();
+  }
   return validationMessage();
 }
 
@@ -787,6 +843,14 @@ void HTMLTextAreaElement::SetFocused(bool is_focused,
     SetUserHasEditedTheFieldAndBlurred();
   }
   TextControlElement::SetFocused(is_focused, focus_type);
+}
+
+bool HTMLTextAreaElement::SupportsBaseAppearanceInternal(
+    Element::BaseAppearanceValue value) const {
+  if (!RuntimeEnabledFeatures::AppearanceBaseEnabled()) {
+    return false;
+  }
+  return value == Element::BaseAppearanceValue::kBase;
 }
 
 }  // namespace blink

@@ -23,16 +23,15 @@
 #include "extensions/browser/guest_view/web_view/web_view_permission_helper.h"
 #include "extensions/browser/guest_view/web_view/web_view_permission_types.h"
 #include "extensions/browser/script_executor.h"
+#include "net/base/net_errors.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 
 namespace content {
-class NavigationThrottle;
+class NavigationThrottleRegistry;
 class StoragePartitionConfig;
-}
+}  // namespace content
 
 namespace extensions {
-
-class WebViewInternalFindFunction;
 
 // A WebViewGuest provides the browser-side implementation of the <webview> API
 // and manages the dispatch of <webview> extension events. WebViewGuest is
@@ -60,20 +59,19 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
   static const guest_view::GuestViewHistogramValue HistogramValue;
 
   // Returns the WebView partition ID associated with the render process
-  // represented by |render_process_host|, if any. Otherwise, an empty string is
+  // represented by `render_process_host`, if any. Otherwise, an empty string is
   // returned.
   static std::string GetPartitionID(
       content::RenderProcessHost* render_process_host);
 
   // Create a throttle deferring navigation until attachment.
-  static std::unique_ptr<content::NavigationThrottle>
-  MaybeCreateNavigationThrottle(content::NavigationHandle* handle);
+  static void MaybeCreateAndAddNavigationThrottle(
+      content::NavigationThrottleRegistry& registry);
 
   // Returns the stored rules registry ID of the given webview. Will generate
   // an ID for the first query.
-  static int GetOrGenerateRulesRegistryID(
-      int embedder_process_id,
-      int web_view_instance_id);
+  static int GetOrGenerateRulesRegistryID(int embedder_process_id,
+                                          int web_view_instance_id);
 
   // Get the current zoom.
   double GetZoom() const;
@@ -81,7 +79,7 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
   // Get the current zoom mode.
   zoom::ZoomController::ZoomMode GetZoomMode();
 
-  // Request navigating the guest to the provided |src| URL.
+  // Request navigating the guest to the provided `src` URL.
   void NavigateGuest(const std::string& src,
                      base::OnceCallback<void(content::NavigationHandle&)>
                          navigation_handle_callback,
@@ -102,6 +100,8 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
   // Set the zoom mode.
   void SetZoomMode(zoom::ZoomController::ZoomMode zoom_mode);
 
+  // TODO(crbug.com/40436245): allow_scaling may no longer have any effect.
+  // Remove all supporting code.
   void SetAllowScaling(bool allow);
   bool allow_scaling() const { return allow_scaling_; }
 
@@ -116,12 +116,12 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
   // Begin or continue a find request.
   void StartFind(const std::u16string& search_text,
                  blink::mojom::FindOptionsPtr options,
-                 scoped_refptr<WebViewInternalFindFunction> find_function);
+                 WebViewFindHelper::ForwardResponseCallback callback);
 
   // Conclude a find request to clear highlighting.
   void StopFinding(content::StopFindAction);
 
-  // If possible, navigate the guest to |relative_index| entries away from the
+  // If possible, navigate the guest to `relative_index` entries away from the
   // current navigation entry. Returns true on success.
   bool Go(int relative_index);
 
@@ -147,8 +147,8 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
 
   // Clears data in the storage partition of this guest.
   //
-  // Partition data that are newer than |removal_since| will be removed.
-  // |removal_mask| corresponds to bitmask in StoragePartition::RemoveDataMask.
+  // Partition data that are newer than `removal_since` will be removed.
+  // `removal_mask` corresponds to bitmask in StoragePartition::RemoveDataMask.
   bool ClearData(const base::Time remove_since,
                  uint32_t removal_mask,
                  base::OnceClosure callback);
@@ -194,10 +194,10 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
   // GuestViewBase implementation.
   void CreateInnerPage(std::unique_ptr<GuestViewBase> owned_this,
                        scoped_refptr<content::SiteInstance> site_instance,
-                       const base::Value::Dict& create_params,
+                       const base::DictValue& create_params,
                        GuestPageCreatedCallback callback) final;
   void DidAttachToEmbedder() final;
-  void DidInitialize(const base::Value::Dict& create_params) final;
+  void DidInitialize(const base::DictValue& create_params) final;
   void MaybeRecreateGuestContents(
       content::RenderFrameHost* outer_contents_frame) final;
   void EmbedderFullscreenToggled(bool entered_fullscreen) final;
@@ -256,8 +256,6 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
                          const content::ContextMenuParams& params) final;
   bool HandleKeyboardEvent(content::WebContents* source,
                            const input::NativeWebKeyboardEvent& event) final;
-  bool PreHandleGestureEvent(content::WebContents* source,
-                             const blink::WebGestureEvent& event) final;
   void RendererResponsive(content::WebContents* source,
                           content::RenderWidgetHost* render_widget_host) final;
   void RendererUnresponsive(
@@ -331,7 +329,7 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
   void CreateInnerPageWithSiteInstance(
       std::unique_ptr<GuestViewBase> owned_this,
       scoped_refptr<content::SiteInstance> guest_site_instance,
-      const base::Value::Dict& create_params,
+      const base::DictValue& create_params,
       GuestPageCreatedCallback callback);
 
   // Informs the embedder of a frame name change.
@@ -359,9 +357,9 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
   // Requests resolution of a potentially relative URL.
   GURL ResolveURL(const std::string& src);
 
-  // Notification that a load in the guest resulted in abort. Note that |url|
+  // Notification that a load in the guest resulted in abort. Note that `url`
   // may be invalid.
-  void LoadAbort(bool is_top_level, const GURL& url, int error_code);
+  void LoadAbort(bool is_top_level, const GURL& url, net::Error error_code);
 
   // Creates a new guest window owned by this WebViewGuest.
   void CreateNewGuestWebViewWindow(const content::OpenURLParams& params);
@@ -373,13 +371,13 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
 
   bool HandleKeyboardShortcuts(const input::NativeWebKeyboardEvent& event);
 
-  void ApplyAttributes(const base::Value::Dict& params);
+  void ApplyAttributes(const base::DictValue& params);
 
   void SetTransparency(content::RenderFrameHost* render_frame_host);
 
   void CreateInnerPageWithStoragePartition(
       std::unique_ptr<GuestViewBase> owned_this,
-      const base::Value::Dict& create_params,
+      const base::DictValue& create_params,
       GuestPageCreatedCallback callback,
       std::optional<content::StoragePartitionConfig> storage_partition_config);
 
@@ -423,7 +421,7 @@ class WebViewGuest : public guest_view::GuestView<WebViewGuest> {
     GURL url;
 
     // Whether OpenURL navigation from the newly created GuestView has changed
-    // |url|. The pending OpenURL navigation needs to be applied after attaching
+    // `url`. The pending OpenURL navigation needs to be applied after attaching
     // the GuestView.
     bool url_changed_via_open_url = false;
 

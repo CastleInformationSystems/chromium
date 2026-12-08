@@ -18,6 +18,8 @@ import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Bitmap.Config;
 
+import androidx.test.filters.SmallTest;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -36,6 +38,7 @@ import org.chromium.base.TimeUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchController.AuxiliarySearchHostType;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchGroupProto.AuxiliarySearchEntry;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchMetrics.RequestStatus;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
@@ -43,9 +46,11 @@ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
+import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,37 +76,30 @@ public class AuxiliarySearchControllerImplUnitTest {
     @Mock private AuxiliarySearchHooks mHooks;
 
     @Captor private ArgumentCaptor<Callback<List<Tab>>> mCallbackCaptor;
+    @Captor private ArgumentCaptor<Callback<Boolean>> mDeleteCallbackCaptor;
+    @Captor private ArgumentCaptor<Callback<Boolean>> mBackgroundTaskCompleteCallbackCaptor;
+    @Captor private ArgumentCaptor<Callback<Boolean>> mDonationCompleteCallbackCaptor;
+    @Captor private ArgumentCaptor<Callback<Boolean>> mFaviconDonationCompleteCallbackCaptor;
+    @Captor private ArgumentCaptor<FaviconHelper.FaviconImageCallback> mFaviconImageCallbackCaptor1;
+    @Captor private ArgumentCaptor<FaviconHelper.FaviconImageCallback> mFaviconImageCallbackCaptor2;
 
     @Captor
     private ArgumentCaptor<Callback<List<AuxiliarySearchDataEntry>>> mEntryReadyCallbackCaptor;
 
-    @Captor private ArgumentCaptor<Callback<Boolean>> mDeleteCallbackCaptor;
-    @Captor private ArgumentCaptor<Callback<Boolean>> mBackgroundTaskCompleteCallbackCaptor;
-    @Captor private ArgumentCaptor<Callback<Boolean>> mDonationCompleteCallbackCaptor;
-    @Captor private ArgumentCaptor<FaviconHelper.FaviconImageCallback> mFaviconImageCallbackCaptor1;
-    @Captor private ArgumentCaptor<FaviconHelper.FaviconImageCallback> mFaviconImageCallbackCaptor2;
-
-    private AuxiliarySearchDataEntry mDataEntry1;
-    private AuxiliarySearchDataEntry mDataEntry2;
     private AuxiliarySearchControllerImpl mAuxiliarySearchControllerImpl;
 
     @Before
     public void setUp() {
         when(mContext.getResources()).thenReturn(mResources);
 
-        mAuxiliarySearchControllerImpl =
-                new AuxiliarySearchControllerImpl(
-                        mContext,
-                        mProfile,
-                        mAuxiliarySearchProvider,
-                        mAuxiliarySearchDonor,
-                        mFaviconHelper);
+        AuxiliarySearchControllerFactory.getInstance().setHooksForTesting(mHooks);
+        createController();
     }
 
     @After
     public void tearDown() {
         mFakeTime.resetTimes();
-        mAuxiliarySearchControllerImpl.destroy();
+        mAuxiliarySearchControllerImpl.destroy(mActivityLifecycleDispatcher);
     }
 
     @Test
@@ -116,7 +114,7 @@ public class AuxiliarySearchControllerImplUnitTest {
                         .build();
         mAuxiliarySearchControllerImpl.onResumeWithNative();
 
-        verify(mAuxiliarySearchDonor).deleteAllTabs(mDeleteCallbackCaptor.capture());
+        verify(mAuxiliarySearchDonor).deleteAll(mDeleteCallbackCaptor.capture());
         mFakeTime.advanceMillis(timeDelta);
 
         mDeleteCallbackCaptor.getValue().onResult(true);
@@ -141,10 +139,11 @@ public class AuxiliarySearchControllerImplUnitTest {
                         mProfile,
                         mAuxiliarySearchProvider,
                         mAuxiliarySearchDonor,
-                        mFaviconHelper);
+                        mFaviconHelper,
+                        AuxiliarySearchHostType.CTA);
         mAuxiliarySearchControllerImpl.onResumeWithNative();
 
-        verify(mAuxiliarySearchDonor).deleteAllTabs(any(Callback.class));
+        verify(mAuxiliarySearchDonor).deleteAll(any(Callback.class));
         assertFalse(mAuxiliarySearchControllerImpl.getHasDeletingTaskForTesting());
 
         AuxiliarySearchUtils.resetSharedPreferenceForTesting();
@@ -163,7 +162,7 @@ public class AuxiliarySearchControllerImplUnitTest {
         verify(mAuxiliarySearchProvider).getTabsSearchableDataProtoAsync(mCallbackCaptor.capture());
         mFakeTime.advanceMillis(timeDelta);
 
-        mCallbackCaptor.getValue().onResult(new ArrayList<>());
+        mCallbackCaptor.getValue().onResult(Collections.emptyList());
         histogramWatcher.assertExpected();
     }
 
@@ -177,23 +176,63 @@ public class AuxiliarySearchControllerImplUnitTest {
     }
 
     @Test
+    public void testDonateCustomTabs() {
+        int timeDelta = 50;
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord("Search.AuxiliarySearch.QueryTime.CustomTabs", timeDelta)
+                        .expectIntRecords("Search.AuxiliarySearch.CustomTabFetchResults.Count", 0)
+                        .build();
+
+        long beginTime = 4 * TimeUtils.MILLISECONDS_PER_MINUTE;
+        GURL url = JUnitTestGURLs.URL_1;
+        mAuxiliarySearchControllerImpl.donateCustomTabs(url, beginTime);
+        verify(mAuxiliarySearchProvider)
+                .getCustomTabsAsync(
+                        eq(url),
+                        eq(beginTime - AuxiliarySearchControllerImpl.TIME_RANGE_MS),
+                        mEntryReadyCallbackCaptor.capture());
+
+        mFakeTime.advanceMillis(timeDelta);
+        mEntryReadyCallbackCaptor.getValue().onResult(Collections.emptyList());
+        histogramWatcher.assertExpected();
+
+        List<AuxiliarySearchDataEntry> entries =
+                AuxiliarySearchTestHelper.createAuxiliarySearchDataEntries_CustomTabs(
+                        TimeUtils.uptimeMillis());
+        assertEquals(3, entries.size());
+        histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Search.AuxiliarySearch.CustomTabFetchResults.Count",
+                                entries.size())
+                        .build();
+        mEntryReadyCallbackCaptor.getValue().onResult(entries);
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
     public void testOnDestroy() {
-        assertEquals(1, AuxiliarySearchConfigManager.getInstance().getObserverListSizeForTesting());
+        int currentSize =
+                AuxiliarySearchConfigManager.getInstance().getObserverListSizeForTesting();
+        createController();
+
+        assertEquals(
+                currentSize + 1,
+                AuxiliarySearchConfigManager.getInstance().getObserverListSizeForTesting());
         mAuxiliarySearchControllerImpl.register(mActivityLifecycleDispatcher);
 
-        mAuxiliarySearchControllerImpl.destroy();
+        mAuxiliarySearchControllerImpl.destroy(mActivityLifecycleDispatcher);
 
         verify(mActivityLifecycleDispatcher).unregister(eq(mAuxiliarySearchControllerImpl));
-
         verify(mFaviconHelper).destroy();
-
-        assertEquals(0, AuxiliarySearchConfigManager.getInstance().getObserverListSizeForTesting());
+        assertEquals(
+                currentSize,
+                AuxiliarySearchConfigManager.getInstance().getObserverListSizeForTesting());
     }
 
     @Test
     public void testRegister() {
-        mAuxiliarySearchControllerImpl.register(mActivityLifecycleDispatcher);
-
         verify(mActivityLifecycleDispatcher).register(eq(mAuxiliarySearchControllerImpl));
     }
 
@@ -244,7 +283,6 @@ public class AuxiliarySearchControllerImplUnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_APP_INTEGRATION_WITH_FAVICON)
     public void testOnNonSensitiveTabsAvailable() {
         long now = TimeUtils.uptimeMillis();
 
@@ -267,9 +305,51 @@ public class AuxiliarySearchControllerImplUnitTest {
         // Verifies the tabs are sorted based on timestamp.
         assertEquals(mTab2, tabs.get(0));
         assertEquals(mTab1, tabs.get(1));
+    }
+
+    @Test
+    public void testOnNonSensitiveDataAvailable() {
+        long now = TimeUtils.uptimeMillis();
+        int timeDelta = 50;
+
+        when(mTab1.getId()).thenReturn(TAB_ID_1);
+        when(mTab1.getUrl()).thenReturn(JUnitTestGURLs.URL_1);
+        when(mTab1.getTitle()).thenReturn("Title1");
+        when(mTab1.getTimestampMillis()).thenReturn(now - 2);
+
+        when(mTab2.getId()).thenReturn(TAB_ID_2);
+        when(mTab2.getUrl()).thenReturn(JUnitTestGURLs.URL_2);
+        when(mTab2.getTitle()).thenReturn("Title2");
+        when(mTab2.getTimestampMillis()).thenReturn(now - 1);
+
+        List<Tab> tabs = new ArrayList<>();
+        tabs.add(mTab1);
+        tabs.add(mTab2);
+
+        testOnNonSensitiveDataAvailableImpl(tabs, now, timeDelta);
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures({ChromeFeatureList.ANDROID_APP_INTEGRATION_MULTI_DATA_SOURCE})
+    public void testOnNonSensitiveDataAvailable_AuxiliarySearchDataEntry() {
+        long now = TimeUtils.uptimeMillis();
+        int timeDelta = 50;
+
+        List<AuxiliarySearchDataEntry> entries =
+                AuxiliarySearchTestHelper.createAuxiliarySearchDataEntries(now);
+        testOnNonSensitiveDataAvailableImpl(entries, now, timeDelta);
+    }
+
+    private <T> void testOnNonSensitiveDataAvailableImpl(
+            List<T> entries, long startTime, int timeDelta) {
+        mAuxiliarySearchControllerImpl.onNonSensitiveDataAvailable(
+                entries, startTime, /* onDonationCompleteRunnable= */ null);
 
         verify(mAuxiliarySearchDonor)
-                .donateEntries(eq(tabs), mDonationCompleteCallbackCaptor.capture());
+                .donateEntries(
+                        eq(entries), any(int[].class), mDonationCompleteCallbackCaptor.capture());
+
         verify(mFaviconHelper)
                 .getLocalFaviconImageForURL(
                         eq(mProfile),
@@ -283,27 +363,8 @@ public class AuxiliarySearchControllerImplUnitTest {
                         anyInt(),
                         mFaviconImageCallbackCaptor2.capture());
 
-        Bitmap bitmap = Bitmap.createBitmap(20, 20, Config.RGB_565);
-        int timeDelta = 50;
         mFakeTime.advanceMillis(timeDelta);
-
-        var histogramWatcher =
-                HistogramWatcher.newBuilder()
-                        .expectIntRecord(
-                                AuxiliarySearchMetrics.HISTOGRAM_FAVICON_FIRST_DONATE_COUNT, 1)
-                        .expectIntRecord(
-                                AuxiliarySearchMetrics.HISTOGRAM_QUERYTIME_FAVICONS, timeDelta)
-                        .build();
-
-        mFaviconImageCallbackCaptor1.getValue().onFaviconAvailable(bitmap, null);
-        verify(mAuxiliarySearchDonor, never())
-                .donateEntries(any(Map.class), mDonationCompleteCallbackCaptor.capture());
-        mFaviconImageCallbackCaptor2.getValue().onFaviconAvailable(null, null);
-        verify(mAuxiliarySearchDonor)
-                .donateEntries(any(Map.class), mDonationCompleteCallbackCaptor.capture());
-        histogramWatcher.assertExpected();
-
-        histogramWatcher =
+        HistogramWatcher histogramWatcher =
                 HistogramWatcher.newBuilder()
                         .expectIntRecord("Search.AuxiliarySearch.DonateTime", timeDelta)
                         .expectIntRecords(
@@ -313,60 +374,23 @@ public class AuxiliarySearchControllerImplUnitTest {
 
         mDonationCompleteCallbackCaptor.getValue().onResult(true);
         histogramWatcher.assertExpected();
-    }
 
-    @Test
-    @EnableFeatures({
-        ChromeFeatureList.ANDROID_APP_INTEGRATION_WITH_FAVICON,
-        ChromeFeatureList.ANDROID_APP_INTEGRATION_MULTI_DATA_SOURCE
-    })
-    public void testOnNonSensitiveHistoryDataAvailable() {
-        long now = TimeUtils.uptimeMillis();
-        int timeDelta = 50;
-        var histogramWatcher =
-                HistogramWatcher.newBuilder()
-                        .expectIntRecord("Search.AuxiliarySearch.QueryTime.Tabs", timeDelta)
-                        .build();
-
-        // Verifies the case when the entry list is empty.
+        Bitmap bitmap = Bitmap.createBitmap(20, 20, Config.RGB_565);
         mFakeTime.advanceMillis(timeDelta);
-        List<AuxiliarySearchDataEntry> entries = new ArrayList<>();
-        mAuxiliarySearchControllerImpl.onNonSensitiveHistoryDataAvailable(entries, now);
-
-        histogramWatcher.assertExpected();
-        verify(mAuxiliarySearchDonor, never())
-                .donateEntries(eq(entries), mDonationCompleteCallbackCaptor.capture());
-
-        // Verifies the case when the entry list isn't empty.
-        mDataEntry1 =
-                new AuxiliarySearchDataEntry(
-                        /* type= */ AuxiliarySearchEntryType.TAB,
-                        /* url= */ JUnitTestGURLs.URL_1,
-                        /* title= */ "Title 1",
-                        /* lastActiveTime= */ now - 2,
-                        /* tabId= */ TAB_ID_1,
-                        /* appId= */ null,
-                        /* visitId= */ -1);
-        mDataEntry2 =
-                new AuxiliarySearchDataEntry(
-                        /* type= */ AuxiliarySearchEntryType.TAB,
-                        /* url= */ JUnitTestGURLs.URL_2,
-                        /* title= */ "Title 2",
-                        /* lastActiveTime= */ now - 1,
-                        /* tabId= */ TAB_ID_2,
-                        /* appId= */ null,
-                        /* visitId= */ -1);
-        entries.add(mDataEntry1);
-        entries.add(mDataEntry2);
         histogramWatcher =
                 HistogramWatcher.newBuilder()
-                        .expectIntRecord("Search.AuxiliarySearch.QueryTime.Tabs", timeDelta * 2)
+                        .expectIntRecord(
+                                AuxiliarySearchMetrics.HISTOGRAM_FAVICON_FIRST_DONATE_COUNT, 1)
+                        .expectIntRecord(
+                                AuxiliarySearchMetrics.HISTOGRAM_QUERYTIME_FAVICONS, timeDelta * 2)
                         .build();
-        mFakeTime.advanceMillis(timeDelta);
-        mAuxiliarySearchControllerImpl.onNonSensitiveHistoryDataAvailable(entries, now);
 
+        mFaviconImageCallbackCaptor1.getValue().onFaviconAvailable(bitmap, null);
+        verify(mAuxiliarySearchDonor, never())
+                .donateEntries(any(Map.class), mFaviconDonationCompleteCallbackCaptor.capture());
+        mFaviconImageCallbackCaptor2.getValue().onFaviconAvailable(null, null);
         verify(mAuxiliarySearchDonor)
-                .donateEntries(eq(entries), mDonationCompleteCallbackCaptor.capture());
+                .donateEntries(any(Map.class), mFaviconDonationCompleteCallbackCaptor.capture());
         histogramWatcher.assertExpected();
 
         // Verifies the callback is called when the donation completes successfully.
@@ -379,12 +403,11 @@ public class AuxiliarySearchControllerImplUnitTest {
                                 RequestStatus.SUCCESSFUL)
                         .build();
 
-        mDonationCompleteCallbackCaptor.getValue().onResult(true);
+        mFaviconDonationCompleteCallbackCaptor.getValue().onResult(true);
         histogramWatcher.assertExpected();
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_APP_INTEGRATION_WITH_FAVICON)
     public void testOnNonSensitiveTabsAvailable_AfterDestroy() {
         long now = TimeUtils.uptimeMillis();
         int timeDelta = 50;
@@ -408,56 +431,12 @@ public class AuxiliarySearchControllerImplUnitTest {
 
         verify(mAuxiliarySearchProvider).getTabsSearchableDataProtoAsync(mCallbackCaptor.capture());
 
-        mAuxiliarySearchControllerImpl.destroy();
+        mAuxiliarySearchControllerImpl.destroy(mActivityLifecycleDispatcher);
         mFakeTime.advanceMillis(timeDelta);
         mCallbackCaptor.getAllValues().get(0).onResult(tabs);
 
-        verify(mAuxiliarySearchDonor, never()).donateEntries(any(List.class), any(Callback.class));
-    }
-
-    @Test
-    @EnableFeatures({
-        ChromeFeatureList.ANDROID_APP_INTEGRATION_WITH_FAVICON,
-        ChromeFeatureList.ANDROID_APP_INTEGRATION_MULTI_DATA_SOURCE
-    })
-    public void testOnNonSensitiveHistoryDataAvailable_AfterDestroy() {
-        long now = TimeUtils.uptimeMillis();
-        int timeDelta = 50;
-
-        mDataEntry1 =
-                new AuxiliarySearchDataEntry(
-                        /* type= */ AuxiliarySearchEntryType.TAB,
-                        /* url= */ JUnitTestGURLs.URL_1,
-                        /* title= */ "Title 1",
-                        /* lastActiveTime= */ now - 2,
-                        /* tabId= */ TAB_ID_1,
-                        /* appId= */ null,
-                        /* visitId= */ -1);
-        mDataEntry2 =
-                new AuxiliarySearchDataEntry(
-                        /* type= */ AuxiliarySearchEntryType.TAB,
-                        /* url= */ JUnitTestGURLs.URL_2,
-                        /* title= */ "Title 2",
-                        /* lastActiveTime= */ now - 1,
-                        /* tabId= */ TAB_ID_2,
-                        /* appId= */ null,
-                        /* visitId= */ -1);
-
-        List<AuxiliarySearchDataEntry> entries = new ArrayList<>();
-        entries.add(mDataEntry1);
-        entries.add(mDataEntry2);
-
-        when(mAuxiliarySearchDonor.canDonate()).thenReturn(true);
-        mAuxiliarySearchControllerImpl.onPauseWithNative();
-
-        verify(mAuxiliarySearchProvider)
-                .getHistorySearchableDataProtoAsync(mEntryReadyCallbackCaptor.capture());
-
-        mAuxiliarySearchControllerImpl.destroy();
-        mFakeTime.advanceMillis(timeDelta);
-        mEntryReadyCallbackCaptor.getAllValues().get(0).onResult(entries);
-
-        verify(mAuxiliarySearchDonor, never()).donateEntries(any(List.class), any(Callback.class));
+        verify(mAuxiliarySearchDonor, never())
+                .donateEntries(any(List.class), any(int[].class), any(Callback.class));
     }
 
     @Test
@@ -467,5 +446,17 @@ public class AuxiliarySearchControllerImplUnitTest {
 
         mAuxiliarySearchControllerImpl.onConfigChanged(true);
         verify(mAuxiliarySearchDonor).onConfigChanged(eq(true), any(Callback.class));
+    }
+
+    private void createController() {
+        mAuxiliarySearchControllerImpl =
+                new AuxiliarySearchControllerImpl(
+                        mContext,
+                        mProfile,
+                        mAuxiliarySearchProvider,
+                        mAuxiliarySearchDonor,
+                        mFaviconHelper,
+                        AuxiliarySearchHostType.CTA);
+        mAuxiliarySearchControllerImpl.register(mActivityLifecycleDispatcher);
     }
 }

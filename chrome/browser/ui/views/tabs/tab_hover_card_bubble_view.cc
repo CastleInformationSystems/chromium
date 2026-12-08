@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/byte_size.h"
 #include "base/containers/lru_cache.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/field_trial_params.h"
@@ -21,18 +22,21 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
+#include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/collaboration_messaging_tab_data.h"
-#include "chrome/browser/ui/tabs/tab_renderer_data.h"
+#include "chrome/browser/ui/tabs/tab_data.h"
 #include "chrome/browser/ui/tabs/tab_style.h"
 #include "chrome/browser/ui/thumbnails/thumbnail_image.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/chrome_typography.h"
 #include "chrome/browser/ui/views/tabs/fade_label_view.h"
 #include "chrome/browser/ui/views/tabs/filename_elider.h"
-#include "chrome/browser/ui/views/tabs/tab.h"
+#include "chrome/browser/ui/views/tabs/hover_card_anchor_target.h"
 #include "chrome/browser/ui/views/tabs/tab_style_views.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/collaboration/public/messaging/message.h"
+#include "components/strings/grit/components_strings.h"
 #include "components/url_formatter/url_formatter.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -75,7 +79,7 @@ constexpr int kTitleDomainSpacing = 4;
 constexpr auto kTextMargins = gfx::Insets::VH(12, 12);
 
 // Calculates an appropriate size to display a preview image in the hover card.
-// For the vast majority of images, the |preferred_size| is used, but extremely
+// For the vast majority of images, the `preferred_size` is used, but extremely
 // tall or wide images use the image size instead, centering in the available
 // space.
 gfx::Size GetPreviewImageSize(gfx::Size preview_size,
@@ -157,34 +161,13 @@ class TabHoverCardBubbleView::ThumbnailView
   // Clears the preview image and replaces it with a placeholder image. The old
   // image will be faded out.
   void SetPlaceholderImage() {
-    if (image_type_ == ImageType::kPlaceholder) {
-      return;
-    }
+    SetImageFromIcon(ImageType::kPlaceholder, kGlobeIcon);
+  }
 
-    // Color provider may be null if there is no associated widget. In that case
-    // there is nothing to render, and we can't get default colors to render
-    // with anyway, so bail out.
-    const auto* const color_provider = GetColorProvider();
-    if (!color_provider) {
-      return;
-    }
-
-    StartFadeOut();
-
-    // Check the no-preview color and size to see if it needs to be
-    // regenerated. DPI or theme change can cause a regeneration.
-    const SkColor foreground_color =
-        color_provider->GetColor(kColorTabHoverCardForeground);
-
-    // Set the no-preview placeholder image. All sizes are in DIPs.
-    // gfx::CreateVectorIcon() caches its result so there's no need to store
-    // images here; if a particular size/color combination has already been
-    // requested it will be low-cost to request it again.
-    constexpr gfx::Size kNoPreviewImageSize{64, 64};
-    const gfx::ImageSkia no_preview_image = gfx::CreateVectorIcon(
-        kGlobeIcon, kNoPreviewImageSize.width(), foreground_color);
-    SetImage(target_tab_image_, no_preview_image, ImageType::kPlaceholder);
-    image_type_ = ImageType::kPlaceholder;
+  // Clears the preview image and replaces it with a crashed image. The old
+  // image will be faded out.
+  void SetCrashedImage() {
+    SetImageFromIcon(ImageType::kCrashed, kCrashedTabIcon);
   }
 
   void ClearImage() {
@@ -205,7 +188,45 @@ class TabHoverCardBubbleView::ThumbnailView
   }
 
  private:
-  enum class ImageType { kNone, kNoneButWaiting, kPlaceholder, kThumbnail };
+  enum class ImageType {
+    kNone,
+    kNoneButWaiting,
+    kPlaceholder,
+    kCrashed,
+    kThumbnail
+  };
+
+  void SetImageFromIcon(ImageType type, const gfx::VectorIcon& icon) {
+    if (image_type_ == type) {
+      return;
+    }
+
+    // Color provider may be null if there is no associated widget. In that case
+    // there is nothing to render, and we can't get default colors to render
+    // with anyway, so bail out.
+    const auto* const color_provider = GetColorProvider();
+    if (!color_provider) {
+      init_placeholder_image_ = type == ImageType::kPlaceholder;
+      return;
+    }
+
+    StartFadeOut();
+
+    // Check the no-preview color and size to see if it needs to be
+    // regenerated. DPI or theme change can cause a regeneration.
+    const SkColor foreground_color =
+        color_provider->GetColor(kColorTabHoverCardForeground);
+
+    // Set the image. All sizes are in DIPs.
+    // gfx::CreateVectorIcon() caches its result so there's no need to store
+    // images here; if a particular size/color combination has already been
+    // requested it will be low-cost to request it again.
+    constexpr int kIconSize = 64;
+    const gfx::ImageSkia image =
+        gfx::CreateVectorIcon(icon, kIconSize, foreground_color);
+    SetImage(target_tab_image_, image, type);
+    image_type_ = type;
+  }
 
   // Creates an image view with the appropriate default properties.
   static std::unique_ptr<views::ImageView> CreateImageView() {
@@ -223,10 +244,11 @@ class TabHoverCardBubbleView::ThumbnailView
     switch (image_type) {
       case ImageType::kNone:
       case ImageType::kNoneButWaiting:
-        image_view->SetBackground(views::CreateSolidOrThemedBackground(
-            bubble_view_->background_color()));
+        image_view->SetBackground(
+            views::CreateSolidBackground(bubble_view_->background_color()));
         break;
       case ImageType::kPlaceholder:
+      case ImageType::kCrashed:
         image_view->SetVerticalAlignment(views::ImageView::Alignment::kCenter);
         image_view->SetImageSize(image.size());
         image_view->SetBackground(views::CreateSolidBackground(
@@ -254,6 +276,13 @@ class TabHoverCardBubbleView::ThumbnailView
 
   gfx::Size GetMaximumSize() const override {
     return bubble_view_->tab_style_->GetPreviewImageSize();
+  }
+
+  void AddedToWidget() override {
+    if (init_placeholder_image_) {
+      SetPlaceholderImage();
+      init_placeholder_image_ = false;
+    }
   }
 
   // views::AnimationDelegateViews:
@@ -324,6 +353,8 @@ class TabHoverCardBubbleView::ThumbnailView
 
   bool animation_enabled_ = true;
 
+  bool init_placeholder_image_ = false;
+
   // Displays the image that we are trying to display for the target/current
   // tab. Placed under `image_fading_out_` so that it is revealed as the
   // previous image fades out.
@@ -358,10 +389,11 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(TabHoverCardBubbleView,
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(TabHoverCardBubbleView,
                                       kHoverCardDomainLabelElementId);
 
-TabHoverCardBubbleView::TabHoverCardBubbleView(Tab* tab,
-                                               const InitParams& params)
-    : BubbleDialogDelegateView(tab,
-                               views::BubbleBorder::TOP_LEFT,
+TabHoverCardBubbleView::TabHoverCardBubbleView(
+    HoverCardAnchorTarget* anchor_target,
+    const InitParams& params)
+    : BubbleDialogDelegateView(anchor_target->GetAnchorView(),
+                               anchor_target->GetAnchorPosition(),
                                views::BubbleBorder::STANDARD_SHADOW),
       tab_style_(TabStyle::Get()),
       bubble_params_(params) {
@@ -446,39 +478,35 @@ TabHoverCardBubbleView::TabHoverCardBubbleView(Tab* tab,
             .WithOrder(1));
   }
 
-  // Set up widget.
+  SetProperty(views::kElementIdentifierKey, kHoverCardBubbleElementId);
 
-  views::BubbleDialogDelegateView::CreateBubble(this);
-  set_adjust_if_offscreen(true);
-  GetBubbleFrameView()->SetPreferredArrowAdjustment(
-      views::BubbleFrameView::PreferredArrowAdjustment::kOffset);
-  GetBubbleFrameView()->set_hit_test_transparent(true);
+  bool valid_thumbnail = anchor_target && anchor_target->data().thumbnail &&
+                         anchor_target->data().thumbnail->has_data() &&
+                         anchor_target->IsActive();
 
-  GetBubbleFrameView()->SetCornerRadius(corner_radius_);
-
-  // Placeholder image should be used when there is no image data for the
-  // given tab. Otherwise don't flash the placeholder while we wait for the
-  // existing thumbnail to be decompressed.
-  //
-  // Note that this code has to go after CreateBubble() above, since setting up
-  // the placeholder image and background color require a ColorProvider, which
-  // is only available once this View has been added to its widget.
-  if (thumbnail_view_ && !tab->HasThumbnail() && !tab->IsActive()) {
+  if (thumbnail_view_ && !valid_thumbnail) {
+    // Placeholder image should be used when there is no image data for the
+    // given tab. Otherwise don't flash the placeholder while we wait for the
+    // existing thumbnail to be decompressed.
+    //
+    // We tell the ThumbnailView to initialize with a place holder image when
+    // it is added to the widget. Note that the ThumbnailView has to set the
+    // placeholder image after CreateBubble() below, since setting up the
+    // placeholder image and background color require a ColorProvider,
+    // which is only available once this View has been added to its widget.
     thumbnail_view_->SetPlaceholderImage();
   }
 
-  // Start in the fully "faded-in" position so that whatever text we initially
-  // display is visible.
-  SetTextFade(1.0);
-
-  SetProperty(views::kElementIdentifierKey, kHoverCardBubbleElementId);
+  // Create the widget from the view. Additional setup happens in
+  // `AddedToWidget()`.
+  views::BubbleDialogDelegateView::CreateBubble(this);
 }
 
 TabHoverCardBubbleView::~TabHoverCardBubbleView() = default;
 
 CollaborationMessagingRowData
 TabHoverCardBubbleView::GetCollaborationMessagingData(
-    const TabRendererData& tab_data) {
+    const tabs::TabData& tab_data) {
   using collaboration::messaging::CollaborationEvent;
 
   CollaborationMessagingRowData collaboration_messaging_data;
@@ -510,10 +538,14 @@ TabHoverCardBubbleView::GetCollaborationMessagingData(
   return collaboration_messaging_data;
 }
 
-void TabHoverCardBubbleView::UpdateCardContent(const Tab* tab) {
+void TabHoverCardBubbleView::UpdateCardContent(
+    const HoverCardAnchorTarget* anchor_target) {
   // Preview image is never visible for the active tab.
   if (thumbnail_view_) {
-    if (tab->IsActive() || (tab->IsDiscarded() && !tab->HasThumbnail())) {
+    bool has_thumbnail = anchor_target->data().thumbnail &&
+                         anchor_target->data().thumbnail->has_data();
+    if (anchor_target->IsActive() ||
+        (anchor_target->data().is_tab_discarded && !has_thumbnail)) {
       thumbnail_view_->ClearImage();
     } else {
       thumbnail_view_->SetWaitingForImage();
@@ -521,20 +553,20 @@ void TabHoverCardBubbleView::UpdateCardContent(const Tab* tab) {
   }
 
   std::u16string title;
-  const TabRendererData& tab_data = tab->data();
+  const tabs::TabData& tab_data = anchor_target->data();
   GURL domain_url;
   // Use committed URL to determine if no page has yet loaded, since the title
   // can be blank for some web pages.
   if (!tab_data.last_committed_url.is_valid()) {
     domain_url = tab_data.visible_url;
-    title = tab_data.IsCrashed()
+    title = tab_data.is_crashed
                 ? l10n_util::GetStringUTF16(IDS_HOVER_CARD_CRASHED_TITLE)
                 : l10n_util::GetStringUTF16(IDS_TAB_LOADING_TITLE);
     alert_state_ = std::nullopt;
   } else {
     domain_url = tab_data.last_committed_url;
     title = tab_data.title;
-    alert_state_ = Tab::GetAlertStateToShow(tab_data.alert_state);
+    alert_state_ = tab_data.alert_state;
   }
 
   std::u16string domain;
@@ -542,36 +574,46 @@ void TabHoverCardBubbleView::UpdateCardContent(const Tab* tab) {
   if (domain_url.SchemeIsFile()) {
     is_filename = true;
     domain = l10n_util::GetStringUTF16(IDS_HOVER_CARD_FILE_URL_SOURCE);
+  } else if (domain_url.SchemeIsBlob()) {
+    domain = l10n_util::GetStringUTF16(IDS_HOVER_CARD_BLOB_URL_SOURCE);
+  } else if (domain_url.SchemeIs(url::kViewSourceScheme)) {
+    domain = l10n_util::GetStringUTF16(IDS_HOVER_CARD_VIEW_SOURCE_URL_SOURCE);
   } else {
-    if (domain_url.SchemeIsBlob()) {
-      domain = l10n_util::GetStringUTF16(IDS_HOVER_CARD_BLOB_URL_SOURCE);
-    } else {
-      if (tab_data.should_display_url) {
-        // Hide the domain when necessary. This leaves an empty space in the
-        // card, but this scenario is very rare. Also, shrinking the card to
-        // remove the space would result in visual noise, so we keep it simple.
-        domain = url_formatter::FormatUrl(
-            domain_url,
-            url_formatter::kFormatUrlOmitDefaults |
-                url_formatter::kFormatUrlOmitHTTPS |
-                url_formatter::kFormatUrlOmitTrivialSubdomains |
-                url_formatter::kFormatUrlTrimAfterHost,
-            base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr);
-      }
+    if (tab_data.should_display_url) {
+      // Hide the domain when necessary. This leaves an empty space in the
+      // card, but this scenario is very rare. Also, shrinking the card to
+      // remove the space would result in visual noise, so we keep it simple.
+      domain = url_formatter::FormatUrl(
+          domain_url,
+          url_formatter::kFormatUrlOmitDefaults |
+              url_formatter::kFormatUrlOmitHTTPS |
+              url_formatter::kFormatUrlOmitTrivialSubdomains |
+              url_formatter::kFormatUrlTrimAfterHost,
+          base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr);
+    }
 
-      // Most of the time we want our standard (tail-elided) formatting for web
-      // pages, but when viewing an image in the browser, many users want to
-      // view the image dimensions (see crbug.com/1222984) so for titles that
-      // "look" like images (i.e. that end with a dimension) we instead switch
-      // to middle-elide.
-      if (FilenameElider::FindImageDimensions(title) != std::u16string::npos) {
-        is_filename = true;
-      }
+    // Most of the time we want our standard (tail-elided) formatting for web
+    // pages, but when viewing an image in the browser, many users want to
+    // view the image dimensions (see crbug.com/1222984) so for titles that
+    // "look" like images (i.e. that end with a dimension) we instead switch
+    // to middle-elide.
+    if (FilenameElider::FindImageDimensions(title) != std::u16string::npos) {
+      is_filename = true;
     }
   }
 
   title_label_->SetData({title, is_filename});
-  domain_label_->SetData({domain, false});
+  domain_label_->SetData({domain, false, gfx::ELIDE_HEAD});
+
+  if (bubble_params_.show_domain) {
+    const bool domain_visible = !domain.empty();
+    domain_label_->SetVisible(domain_visible);
+    gfx::Insets title_margins = kTextMargins;
+    if (domain_visible) {
+      title_margins.set_bottom(0);
+    }
+    title_label_->SetProperty(views::kMarginsKey, title_margins);
+  }
 
   CollaborationMessagingRowData collaboration_messaging_data =
       GetCollaborationMessagingData(tab_data);
@@ -582,10 +624,9 @@ void TabHoverCardBubbleView::UpdateCardContent(const Tab* tab) {
   // tabs.
   const bool show_discard_status =
       !show_collaboration_messaging && tab_data.should_show_discard_status;
-  const int64_t tab_memory_usage_in_bytes =
-      tab_data.tab_resource_usage
-          ? tab_data.tab_resource_usage->memory_usage_in_bytes()
-          : 0;
+  const base::ByteSize tab_memory_usage =
+      tab_data.tab_resource_usage ? tab_data.tab_resource_usage->memory_usage()
+                                  : base::ByteSize(0);
   const bool is_high_memory_usage =
       tab_data.tab_resource_usage
           ? tab_data.tab_resource_usage->is_high_memory_usage()
@@ -596,16 +637,17 @@ void TabHoverCardBubbleView::UpdateCardContent(const Tab* tab) {
   // shared tabs.
   const bool show_memory_usage =
       !show_collaboration_messaging && !show_discard_status &&
-      ((bubble_params_.show_memory_usage && tab_memory_usage_in_bytes > 0) ||
+      ((bubble_params_.show_memory_usage && tab_memory_usage.is_positive()) ||
        is_high_memory_usage);
   const bool show_footer = alert_state_.has_value() || show_discard_status ||
                            show_memory_usage || show_collaboration_messaging;
 
-  footer_view_->SetAlertData({alert_state_, show_discard_status,
-                              tab_data.discarded_memory_savings_in_bytes});
+  footer_view_->SetAlertData(
+      {alert_state_, show_discard_status,
+       tab_data.discarded_memory_savings.value_or(base::ByteSize())});
 
   footer_view_->SetPerformanceData(
-      {show_memory_usage, is_high_memory_usage, tab_memory_usage_in_bytes});
+      {show_memory_usage, is_high_memory_usage, tab_memory_usage});
 
   footer_view_->SetCollaborationMessagingData(collaboration_messaging_data);
 
@@ -631,6 +673,12 @@ void TabHoverCardBubbleView::SetPlaceholderImage() {
   DCHECK(thumbnail_view_)
       << "This method should only be called when preview images are enabled.";
   thumbnail_view_->SetPlaceholderImage();
+}
+
+void TabHoverCardBubbleView::SetCrashedImage() {
+  DCHECK(thumbnail_view_)
+      << "This method should only be called when preview images are enabled.";
+  thumbnail_view_->SetCrashedImage();
 }
 
 std::u16string_view TabHoverCardBubbleView::GetTitleTextForTesting() const {
@@ -659,6 +707,20 @@ std::optional<double> TabHoverCardBubbleView::GetPreviewImageCrossfadeStart() {
              : std::nullopt;
 }
 
+void TabHoverCardBubbleView::AddedToWidget() {
+  set_adjust_if_offscreen(true);
+  GetBubbleFrameView()->SetPreferredArrowAdjustment(
+      views::BubbleFrameView::PreferredArrowAdjustment::kOffset);
+  GetBubbleFrameView()->set_hit_test_transparent(true);
+
+  GetBubbleFrameView()->SetRoundedCorners(gfx::RoundedCornersF(corner_radius_));
+
+  // Start in the fully "faded-in" position so that whatever text we initially
+  // display is visible. For TBD reasons, this needs to be done after the
+  // CreateBubble() call, or the crossfades have an incorrect background color.
+  SetTextFade(1.0);
+}
+
 gfx::Size TabHoverCardBubbleView::CalculatePreferredSize(
     const views::SizeBounds& available_size) const {
   const int width = tab_style_->GetPreviewImageSize().width();
@@ -667,6 +729,18 @@ gfx::Size TabHoverCardBubbleView::CalculatePreferredSize(
   const gfx::Size preferred_size(width, height);
   DCHECK(!preferred_size.IsEmpty());
   return preferred_size;
+}
+
+// While the hover card is sliding, we do not want it to reposition itself
+// according to the anchor view that it is observing. It is usually
+// undergoing slide or fade animations. When in the middle of those
+// animations, reacting to changes to the anchor view can cause visual
+// flickering with the hover card bounds.
+// See crbug.com/486948335 for an example.
+void TabHoverCardBubbleView::OnAnchorBoundsChanged() {
+  if (!sliding_) {
+    BubbleDialogDelegateView::OnAnchorBoundsChanged();
+  }
 }
 
 BEGIN_METADATA(TabHoverCardBubbleView)

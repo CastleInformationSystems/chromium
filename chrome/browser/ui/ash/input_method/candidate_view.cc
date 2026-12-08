@@ -18,6 +18,7 @@
 #include "ui/views/background.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/style/typography_provider.h"
 #include "ui/views/widget/widget.h"
@@ -150,7 +151,7 @@ CandidateView::CandidateView(PressedCallback callback,
   if (orientation == ui::CandidateWindow::VERTICAL) {
     infolist_icon_ =
         AddChildView(views::Builder<views::View>()
-                         .SetBackground(views::CreateThemedSolidBackground(
+                         .SetBackground(views::CreateSolidBackground(
                              ui::kColorFocusableBorderFocused))
                          .Build());
   }
@@ -202,10 +203,9 @@ void CandidateView::SetHighlighted(bool highlighted) {
 
   highlighted_ = highlighted;
   if (highlighted) {
-    SetBackground(views::CreateThemedSolidBackground(
-        ui::kColorTextfieldSelectionBackground));
-    SetBorder(
-        views::CreateThemedSolidBorder(1, ui::kColorFocusableBorderFocused));
+    SetBackground(
+        views::CreateSolidBackground(ui::kColorTextfieldSelectionBackground));
+    SetBorder(views::CreateSolidBorder(1, ui::kColorFocusableBorderFocused));
 
     // Cancel currently focused one.
     for (View* view : parent()->children()) {

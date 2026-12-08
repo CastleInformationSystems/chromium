@@ -30,6 +30,7 @@ import java.util.Objects;
 public class AutofillSaveCardUiInfo {
     private final boolean mIsForUpload;
     private final @DrawableRes int mLogoIcon;
+    private final String mLogoIconDescription;
     private final @DrawableRes int mIssuerIcon;
     private final List<LegalMessageLine> mLegalMessageLines;
     private final String mCardLabel;
@@ -40,7 +41,7 @@ public class AutofillSaveCardUiInfo {
     private final String mCancelText;
     private final String mDescriptionText;
     private final String mLoadingDescription;
-    private final boolean mIsGooglePayBrandingEnabled;
+    private final boolean mIsChromeBrandingEnabled;
 
     public boolean isForUpload() {
         return mIsForUpload;
@@ -49,6 +50,10 @@ public class AutofillSaveCardUiInfo {
     @DrawableRes
     public int getLogoIcon() {
         return mLogoIcon;
+    }
+
+    public String getLogoIconDescription() {
+        return mLogoIconDescription;
     }
 
     /**
@@ -90,8 +95,8 @@ public class AutofillSaveCardUiInfo {
         return mLoadingDescription;
     }
 
-    public boolean isGooglePayBrandingEnabled() {
-        return mIsGooglePayBrandingEnabled;
+    public boolean isChromeBrandingEnabled() {
+        return mIsChromeBrandingEnabled;
     }
 
     // LINT.IfChange
@@ -103,6 +108,8 @@ public class AutofillSaveCardUiInfo {
      *     otherwise.
      * @param logoIcon The icon id used displayed at the top of the bottom sheet. This value is
      *     {@code 0} for local credit card save.
+     * @param logoIconDescription Accessibility description, for the {@code logoIcon} displayed at
+     *     the top of the bottom sheet. Must not be {@code null}, but may be empty.
      * @param issuerIcon Credit card icon shown in the bottom sheet. This value is {@code 0} for
      *     local credit card save.
      * @param legalMessageLines A list of legal message strings with user help links. This list is
@@ -119,13 +126,14 @@ public class AutofillSaveCardUiInfo {
      * @param descriptionText The bottom sheet description UI string. Must not be {@code null}.
      * @param loadingDescription An accessibility strings for the loading view. Must not be {@code
      *     null}.
-     * @param isGooglePayBrandingEnabled Whether Google Chrome branding is enabled for the build.
+     * @param isChromeBrandingEnabled Whether Google Chrome branding is enabled for the build.
      */
     @CalledByNative
     @VisibleForTesting
     /*package*/ AutofillSaveCardUiInfo(
             boolean isForUpload,
             @DrawableRes int logoIcon,
+            String logoIconDescription,
             @DrawableRes int issuerIcon,
             @JniType("std::vector") List<LegalMessageLine> legalMessageLines,
             String cardLabel,
@@ -136,9 +144,10 @@ public class AutofillSaveCardUiInfo {
             String cancelText,
             String descriptionText,
             String loadingDescription,
-            boolean isGooglePayBrandingEnabled) {
+            boolean isChromeBrandingEnabled) {
         mIsForUpload = isForUpload;
         mLogoIcon = logoIcon;
+        mLogoIconDescription = logoIconDescription;
         mIssuerIcon = issuerIcon;
         mLegalMessageLines =
                 Collections.unmodifiableList(
@@ -155,7 +164,7 @@ public class AutofillSaveCardUiInfo {
                 Objects.requireNonNull(descriptionText, "Description text can't be null");
         mLoadingDescription =
                 Objects.requireNonNull(loadingDescription, "Loading description can't be null");
-        mIsGooglePayBrandingEnabled = isGooglePayBrandingEnabled;
+        mIsChromeBrandingEnabled = isChromeBrandingEnabled;
     }
 
     // LINT.ThenChange(//chrome/browser/ui/android/autofill/autofill_save_card_bottom_sheet_bridge.cc)
@@ -165,6 +174,7 @@ public class AutofillSaveCardUiInfo {
     public static class Builder {
         private boolean mIsForUpload;
         @DrawableRes private int mLogoIcon;
+        private @Nullable String mLogoIconDescription;
         private @Nullable CardDetail mCardDetail;
         private @Nullable String mCardDescription;
         private @Nullable List<LegalMessageLine> mLegalMessageLines;
@@ -173,7 +183,7 @@ public class AutofillSaveCardUiInfo {
         private @Nullable String mCancelText;
         private @Nullable String mDescriptionText;
         private @Nullable String mLoadingDescription;
-        private boolean mIsGooglePayBrandingEnabled;
+        private boolean mIsChromeBrandingEnabled;
 
         public Builder withIsForUpload(boolean isForUpload) {
             mIsForUpload = isForUpload;
@@ -182,6 +192,11 @@ public class AutofillSaveCardUiInfo {
 
         public Builder withLogoIcon(@DrawableRes int logoIcon) {
             mLogoIcon = logoIcon;
+            return this;
+        }
+
+        public Builder withLogoIconDescription(String logoIconDescription) {
+            mLogoIconDescription = logoIconDescription;
             return this;
         }
 
@@ -225,8 +240,8 @@ public class AutofillSaveCardUiInfo {
             return this;
         }
 
-        public Builder withIsGooglePayBrandingEnabled(boolean isGooglePayBrandingEnabled) {
-            mIsGooglePayBrandingEnabled = isGooglePayBrandingEnabled;
+        public Builder withIsChromeBrandingEnabled(boolean isChromeBrandingEnabled) {
+            mIsChromeBrandingEnabled = isChromeBrandingEnabled;
             return this;
         }
 
@@ -235,6 +250,7 @@ public class AutofillSaveCardUiInfo {
             return new AutofillSaveCardUiInfo(
                     mIsForUpload,
                     mLogoIcon,
+                    assumeNonNull(mLogoIconDescription),
                     assumeNonNull(mCardDetail).issuerIconDrawableId,
                     assumeNonNull(mLegalMessageLines),
                     mCardDetail.label,
@@ -245,7 +261,7 @@ public class AutofillSaveCardUiInfo {
                     assumeNonNull(mCancelText),
                     assumeNonNull(mDescriptionText),
                     assumeNonNull(mLoadingDescription),
-                    mIsGooglePayBrandingEnabled);
+                    mIsChromeBrandingEnabled);
         }
     }
 }

@@ -11,13 +11,11 @@
 #include <vector>
 
 #include "base/compiler_specific.h"
-#include "base/containers/contains.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
-#include "base/not_fatal_until.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
@@ -429,7 +427,7 @@ uint32_t MetafileSkia::CreateContentForRemoteFrame(
   // Store the map between content id and the proxy id and store the picture
   // content.
   const uint32_t content_id = pic->uniqueID();
-  DCHECK(!base::Contains(data_->subframe_content_info, content_id));
+  DCHECK(!data_->subframe_content_info.contains(content_id));
   AppendSubframeInfo(content_id, render_proxy_token, std::move(pic));
   return content_id;
 }
@@ -460,11 +458,11 @@ SkStreamAsset* MetafileSkia::GetPdfData() const {
 void MetafileSkia::CustomDataToSkPictureCallback(SkCanvas* canvas,
                                                  uint32_t content_id) {
   // Check whether this is the one we need to handle.
-  if (!base::Contains(data_->subframe_content_info, content_id))
+  if (!data_->subframe_content_info.contains(content_id))
     return;
 
   auto it = data_->subframe_pics.find(content_id);
-  CHECK(it != data_->subframe_pics.end(), base::NotFatalUntil::M130);
+  CHECK(it != data_->subframe_pics.end());
 
   // Found the picture, draw it on canvas.
   sk_sp<SkPicture> pic = it->second;

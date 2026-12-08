@@ -14,10 +14,11 @@
 
 #include "ash/constants/web_app_id_constants.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/time_formatting.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/notimplemented.h"
 #include "base/rand_util.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
@@ -28,7 +29,6 @@
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/test_future.h"
-#include "base/types/cxx23_to_underlying.h"
 #include "base/values.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate.h"
@@ -36,8 +36,8 @@
 #include "chrome/browser/extensions/api/passwords_private/passwords_private_event_router_factory.h"
 #include "chrome/browser/password_manager/account_password_store_factory.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+#include "chrome/browser/password_manager/factories/password_sender_service_factory.h"
 #include "chrome/browser/password_manager/password_manager_test_util.h"
-#include "chrome/browser/password_manager/password_sender_service_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 #include "chrome/browser/ui/browser.h"
@@ -54,6 +54,7 @@
 #include "chrome/browser/webauthn/enclave_manager.h"
 #include "chrome/browser/webauthn/enclave_manager_factory.h"
 #include "chrome/browser/webauthn/enclave_manager_interface.h"
+#include "chrome/browser/webauthn/mock_enclave_manager.h"
 #include "chrome/browser/webauthn/passkey_model_factory.h"
 #include "chrome/common/extensions/api/passwords_private.h"
 #include "chrome/test/base/test_browser_window.h"
@@ -89,6 +90,7 @@
 #include "content/public/test/web_contents_tester.h"
 #include "extensions/browser/test_event_router.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/clipboard/test/test_clipboard.h"
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
@@ -247,17 +249,6 @@ class MockPasswordManagerClient : public ChromePasswordManagerClient {
   password_manager::MockPasswordFeatureManager mock_password_feature_manager_;
 };
 
-class MockEnclaveManager : public EnclaveManagerInterface {
- public:
-  MockEnclaveManager() = default;
-  ~MockEnclaveManager() override = default;
-  MockEnclaveManager(const MockEnclaveManager&) = delete;
-  MockEnclaveManager& operator=(const MockEnclaveManager&) = delete;
-
-  MOCK_METHOD(void, Unenroll, (Callback), (override));
-  MOCK_METHOD(bool, is_registered, (), (const override));
-};
-
 // static
 MockPasswordManagerClient*
 MockPasswordManagerClient::CreateForWebContentsAndGet(
@@ -284,7 +275,6 @@ void SetUpSyncInTransportMode(Profile* profile) {
                 return std::make_unique<syncer::TestSyncService>();
               })));
   sync_service->SetSignedIn(signin::ConsentLevel::kSignin);
-  ASSERT_FALSE(sync_service->IsSyncFeatureEnabled());
 }
 
 class PasswordEventObserver
@@ -594,7 +584,7 @@ TEST_F(PasswordsPrivateDelegateImplTest, AddPassword) {
   std::unique_ptr<content::WebContents> web_contents = CreateWebContents();
   auto* client =
       MockPasswordManagerClient::CreateForWebContentsAndGet(web_contents.get());
-  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageEnabled)
+  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageActive)
       .WillByDefault(Return(false));
   auto delegate = CreateDelegate();
   // Spin the loop to allow PasswordStore tasks posted on the creation of
@@ -653,7 +643,7 @@ TEST_F(PasswordsPrivateDelegateImplTest,
   auto* fake_porter_ptr = fake_porter.get();
   delegate->SetPorterForTesting(std::move(fake_porter));
 
-  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageEnabled)
+  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageActive)
       .WillByDefault(Return(false));
 
   const auto kExpectedStatus =
@@ -684,7 +674,7 @@ TEST_F(PasswordsPrivateDelegateImplTest, TestReauthFailedOnImport) {
   auto fake_porter = std::make_unique<FakePasswordManagerPorter>();
   auto* fake_porter_ptr = fake_porter.get();
   delegate->SetPorterForTesting(std::move(fake_porter));
-  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageEnabled)
+  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageActive)
       .WillByDefault(Return(false));
 
   const auto kExpectedStatus =
@@ -720,7 +710,7 @@ TEST_F(PasswordsPrivateDelegateImplTest,
   auto* fake_porter_ptr = fake_porter.get();
   delegate->SetPorterForTesting(std::move(fake_porter));
 
-  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageEnabled)
+  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageActive)
       .WillByDefault(Return(false));
 
   const auto kExpectedStatus =
@@ -934,8 +924,9 @@ TEST_F(PasswordsPrivateDelegateImplTest, TestCopyPasswordCallbackResult) {
       password_callback.Get(), web_contents.get());
 
   std::u16string result;
-  test_clipboard_->ReadText(ui::ClipboardBuffer::kCopyPaste,
-                            /* data_dst = */ nullptr, &result);
+  result = ui::clipboard_test_util::ReadText(test_clipboard_,
+                                             ui::ClipboardBuffer::kCopyPaste,
+                                             /* data_dst = */ nullptr);
   EXPECT_EQ(form.password_value, result);
 
   histogram_tester().ExpectUniqueSample(
@@ -943,11 +934,35 @@ TEST_F(PasswordsPrivateDelegateImplTest, TestCopyPasswordCallbackResult) {
       1);
 }
 
-TEST_F(PasswordsPrivateDelegateImplTest, TestShouldEnableAccountStorage) {
+TEST_F(PasswordsPrivateDelegateImplTest, CopyPlaintextBackupPassword) {
+  std::unique_ptr<content::WebContents> web_contents = CreateWebContents();
+
+  PasswordForm form = CreateSampleForm();
+  form.SetPasswordBackupNote(u"backup");
+  SetUpPasswordStores({form});
+
+  auto delegate = CreateDelegate();
+  base::RunLoop().RunUntilIdle();
+
+  ExpectAuthentication(delegate, /*successful=*/true);
+
+  base::MockCallback<base::OnceCallback<void(bool)>> result_callback;
+  EXPECT_CALL(result_callback, Run(Eq(true)));
+  delegate->CopyPlaintextBackupPassword(0, web_contents.get(),
+                                        result_callback.Get());
+
+  std::u16string result;
+  result = ui::clipboard_test_util::ReadText(test_clipboard_,
+                                             ui::ClipboardBuffer::kCopyPaste,
+                                             /* data_dst = */ nullptr);
+  EXPECT_EQ(result, form.GetPasswordBackup());
+}
+
+TEST_F(PasswordsPrivateDelegateImplTest, TestShouldActivateAccountStorage) {
   std::unique_ptr<content::WebContents> web_contents = CreateWebContents();
   auto* client =
       MockPasswordManagerClient::CreateForWebContentsAndGet(web_contents.get());
-  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageEnabled)
+  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageActive)
       .WillByDefault(Return(false));
   sync_service()->GetUserSettings()->SetSelectedType(
       syncer::UserSelectableType::kPasswords, false);
@@ -965,8 +980,7 @@ TEST_F(PasswordsPrivateDelegateImplTest, TestShouldDisableAccountStorage) {
       MockPasswordManagerClient::CreateForWebContentsAndGet(web_contents.get());
   password_manager::MockPasswordFeatureManager* feature_manager =
       client->GetPasswordFeatureManager();
-  ON_CALL(*feature_manager, IsAccountStorageEnabled)
-      .WillByDefault(Return(true));
+  ON_CALL(*feature_manager, IsAccountStorageActive).WillByDefault(Return(true));
   sync_service()->GetUserSettings()->SetSelectedType(
       syncer::UserSelectableType::kPasswords, true);
 
@@ -997,14 +1011,41 @@ TEST_F(PasswordsPrivateDelegateImplTest, TestCopyPasswordCallbackResultFail) {
       password_callback.Get(), web_contents.get());
   // Clipboard should not be modified in case Reauth failed
   std::u16string result;
-  test_clipboard_->ReadText(ui::ClipboardBuffer::kCopyPaste,
-                            /* data_dst = */ nullptr, &result);
+  result = ui::clipboard_test_util::ReadText(test_clipboard_,
+                                             ui::ClipboardBuffer::kCopyPaste,
+                                             /* data_dst = */ nullptr);
   EXPECT_EQ(std::u16string(), result);
   EXPECT_EQ(before_call, test_clipboard_->GetLastModifiedTime());
 
   // Since Reauth had failed password was not copied and metric wasn't recorded
   histogram_tester().ExpectTotalCount(kHistogramName, 0);
 }
+
+TEST_F(PasswordsPrivateDelegateImplTest,
+       CopyPlaintextBackupPasswordFailsAuthentication) {
+  std::unique_ptr<content::WebContents> web_contents = CreateWebContents();
+
+  PasswordForm form = CreateSampleForm();
+  form.SetPasswordBackupNote(u"backup");
+  SetUpPasswordStores({form});
+
+  auto delegate = CreateDelegate();
+  base::RunLoop().RunUntilIdle();
+
+  ExpectAuthentication(delegate, /*successful=*/false);
+
+  base::MockCallback<base::OnceCallback<void(bool)>> result_callback;
+  EXPECT_CALL(result_callback, Run(Eq(false)));
+  delegate->CopyPlaintextBackupPassword(0, web_contents.get(),
+                                        result_callback.Get());
+
+  std::u16string result;
+  result = ui::clipboard_test_util::ReadText(test_clipboard_,
+                                             ui::ClipboardBuffer::kCopyPaste,
+                                             /* data_dst = */ nullptr);
+  EXPECT_EQ(result, std::u16string());
+}
+
 #endif
 
 TEST_F(PasswordsPrivateDelegateImplTest, TestPassedReauthOnView) {
@@ -1180,7 +1221,7 @@ TEST_F(PasswordsPrivateDelegateImplTest, TestMovePasswordsToAccountStore) {
   std::unique_ptr<content::WebContents> web_contents = CreateWebContents();
   auto* client =
       MockPasswordManagerClient::CreateForWebContentsAndGet(web_contents.get());
-  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageEnabled)
+  ON_CALL(*(client->GetPasswordFeatureManager()), IsAccountStorageActive)
       .WillByDefault(Return(true));
 
   auto delegate = CreateDelegate();
@@ -1193,93 +1234,87 @@ TEST_F(PasswordsPrivateDelegateImplTest, TestMovePasswordsToAccountStore) {
 
   delegate->MovePasswordsToAccount({first_id}, web_contents.get());
   base::RunLoop().RunUntilIdle();
-
-  histogram_tester().ExpectUniqueSample(
-      "PasswordManager.AccountStorage.MoveToAccountStoreFlowAccepted2",
-      password_manager::metrics_util::MoveToAccountStoreTrigger::
-          kExplicitlyTriggeredInSettings,
-      1);
 }
 
 TEST_F(PasswordsPrivateDelegateImplTest, VerifyCastingOfImportEntryStatus) {
   static_assert(
-      base::to_underlying(api::passwords_private::ImportEntryStatus::kNone) ==
+      std::to_underlying(api::passwords_private::ImportEntryStatus::kNone) ==
       int{password_manager::ImportEntry::Status::NONE});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportEntryStatus::kUnknownError) ==
                 int{password_manager::ImportEntry::Status::UNKNOWN_ERROR});
   static_assert(
-      base::to_underlying(
+      std::to_underlying(
           api::passwords_private::ImportEntryStatus::kMissingPassword) ==
       int{password_manager::ImportEntry::Status::MISSING_PASSWORD});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportEntryStatus::kMissingUrl) ==
                 int{password_manager::ImportEntry::Status::MISSING_URL});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportEntryStatus::kInvalidUrl) ==
                 int{password_manager::ImportEntry::Status::INVALID_URL});
-  static_assert(base::to_underlying(
-                    api::passwords_private::ImportEntryStatus::kLongUrl) ==
-                int{password_manager::ImportEntry::Status::LONG_URL});
-  static_assert(base::to_underlying(
+  static_assert(
+      std::to_underlying(api::passwords_private::ImportEntryStatus::kLongUrl) ==
+      int{password_manager::ImportEntry::Status::LONG_URL});
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportEntryStatus::kLongPassword) ==
                 int{password_manager::ImportEntry::Status::LONG_PASSWORD});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportEntryStatus::kLongUsername) ==
                 int{password_manager::ImportEntry::Status::LONG_USERNAME});
   static_assert(
-      base::to_underlying(
+      std::to_underlying(
           api::passwords_private::ImportEntryStatus::kConflictProfile) ==
       int{password_manager::ImportEntry::Status::CONFLICT_PROFILE});
   static_assert(
-      base::to_underlying(
+      std::to_underlying(
           api::passwords_private::ImportEntryStatus::kConflictAccount) ==
       int{password_manager::ImportEntry::Status::CONFLICT_ACCOUNT});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportEntryStatus::kLongNote) ==
                 int{password_manager::ImportEntry::Status::LONG_NOTE});
   static_assert(
-      base::to_underlying(
+      std::to_underlying(
           api::passwords_private::ImportEntryStatus::kLongConcatenatedNote) ==
       int{password_manager::ImportEntry::Status::LONG_CONCATENATED_NOTE});
   static_assert(
-      base::to_underlying(api::passwords_private::ImportEntryStatus::kValid) ==
+      std::to_underlying(api::passwords_private::ImportEntryStatus::kValid) ==
       int{password_manager::ImportEntry::Status::VALID});
 }
 
 TEST_F(PasswordsPrivateDelegateImplTest, VerifyCastingOfImportResultsStatus) {
   static_assert(
-      base::to_underlying(api::passwords_private::ImportResultsStatus::kNone) ==
+      std::to_underlying(api::passwords_private::ImportResultsStatus::kNone) ==
       int{password_manager::ImportResults::Status::NONE});
   static_assert(
-      base::to_underlying(
+      std::to_underlying(
           api::passwords_private::ImportResultsStatus::kUnknownError) ==
       int{password_manager::ImportResults::Status::UNKNOWN_ERROR});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportResultsStatus::kSuccess) ==
                 int{password_manager::ImportResults::Status::SUCCESS});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportResultsStatus::kIoError) ==
                 int{password_manager::ImportResults::Status::IO_ERROR});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportResultsStatus::kBadFormat) ==
                 int{password_manager::ImportResults::Status::BAD_FORMAT});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportResultsStatus::kDismissed) ==
                 int{password_manager::ImportResults::Status::DISMISSED});
   static_assert(
-      base::to_underlying(
+      std::to_underlying(
           api::passwords_private::ImportResultsStatus::kMaxFileSize) ==
       int{password_manager::ImportResults::Status::MAX_FILE_SIZE});
   static_assert(
-      base::to_underlying(
+      std::to_underlying(
           api::passwords_private::ImportResultsStatus::kImportAlreadyActive) ==
       int{password_manager::ImportResults::Status::IMPORT_ALREADY_ACTIVE});
   static_assert(
-      base::to_underlying(
+      std::to_underlying(
           api::passwords_private::ImportResultsStatus::kNumPasswordsExceeded) ==
       int{password_manager::ImportResults::Status::NUM_PASSWORDS_EXCEEDED});
-  static_assert(base::to_underlying(
+  static_assert(std::to_underlying(
                     api::passwords_private::ImportResultsStatus::kConflicts) ==
                 int{password_manager::ImportResults::Status::CONFLICTS});
 }
@@ -1392,8 +1427,8 @@ TEST_F(PasswordsPrivateDelegateImplTest, DISABLED_ShowAddShortcutDialog) {
   Browser::CreateParams params(profile(), /*user_gesture=*/true);
   params.type = Browser::TYPE_NORMAL;
   auto window = std::make_unique<TestBrowserWindow>();
-  params.window = window.get();
-  auto browser = std::unique_ptr<Browser>(Browser::Create(params));
+  params.window = window.release();
+  auto browser = Browser::DeprecatedCreateOwnedForTesting(params);
   NavigateParams nav_params(browser.get(), GURL("chrome://password-manager"),
                             ui::PAGE_TRANSITION_TYPED);
   nav_params.tabstrip_index = 0;
@@ -1440,6 +1475,13 @@ TEST_F(PasswordsPrivateDelegateImplTest, GetCredentialGroups) {
       CreateSampleForm(PasswordForm::Store::kProfileStore, u"username1");
   PasswordForm password2 =
       CreateSampleForm(PasswordForm::Store::kProfileStore, u"username2");
+  const std::u16string backup_password = u"backup";
+  password2.SetPasswordBackupNote(backup_password);
+  api::passwords_private::BackupPasswordInfo backup_password_info;
+  backup_password_info.value = base::UTF16ToUTF8(backup_password);
+  backup_password_info.creation_date =
+      base::UTF16ToUTF8(base::LocalizedTimeFormatWithPattern(
+          password2.GetPasswordBackupDateCreated().value(), "MMM dd"));
 
   SetUpPasswordStores({password1, password2});
 
@@ -1459,6 +1501,7 @@ TEST_F(PasswordsPrivateDelegateImplTest, GetCredentialGroups) {
   expected_entry2.affiliated_domains.back().signon_realm = "https://abc1.com";
   expected_entry2.username = "username2";
   expected_entry2.stored_in = api::passwords_private::PasswordStoreSet::kDevice;
+  expected_entry2.backup_password = std::move(backup_password_info);
   EXPECT_THAT(groups[0].entries,
               testing::UnorderedElementsAre(
                   PasswordUiEntryDataEquals(testing::ByRef(expected_entry1)),
@@ -1605,6 +1648,32 @@ TEST_F(PasswordsPrivateDelegateImplTest,
             1 << static_cast<int>(
                 password_manager::metrics_util::
                     PasswordManagerCredentialRemovalReason::kSettings));
+}
+
+TEST_F(PasswordsPrivateDelegateImplTest, RemoveBackupPassword) {
+  auto delegate = CreateDelegate();
+
+  PasswordForm password =
+      CreateSampleForm(PasswordForm::Store::kProfileStore, u"username");
+  password.signon_realm = "https://facebook.com";
+  password.url = GURL("https://facebook.com");
+  password.SetPasswordBackupNote(u"backup");
+
+  SetUpPasswordStores({password});
+
+  auto groups = delegate->GetCredentialGroups();
+  PasswordUiEntry& password_entry = groups.at(0).entries.at(0);
+
+  delegate->RemoveBackupPassword(password_entry.id);
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_THAT(account_store_->stored_passwords(), testing::SizeIs(0));
+  ASSERT_THAT(profile_store_->stored_passwords(), testing::SizeIs(1));
+  EXPECT_FALSE(profile_store_->stored_passwords()
+                   .begin()
+                   ->second.begin()
+                   ->GetPasswordBackup()
+                   .has_value());
 }
 
 TEST_F(PasswordsPrivateDelegateImplTest, SharePasswordWithTwoRecipients) {
@@ -1789,7 +1858,7 @@ TEST_F(PasswordsPrivateDelegateImplTest, IsConnecetdToCloudAuthenticator) {
 
   MockEnclaveManager* enclave_manager_mock = static_cast<MockEnclaveManager*>(
       EnclaveManagerFactory::GetForProfile(profile()));
-  EXPECT_CALL(*enclave_manager_mock, is_registered).Times(1);
+  EXPECT_CALL(*enclave_manager_mock, IsRegistered).Times(1);
 
   delegate->IsConnectedToCloudAuthenticator(web_contents.get());
 }
@@ -1940,8 +2009,8 @@ class PasswordsPrivateDelegateImplFetchFamilyMembersTest
             version_info::Channel::DEFAULT,
             profile_url_loader_factory().GetSafeWeakWrapper(),
             identity_test_env_.identity_manager()));
-    identity_test_env_.MakePrimaryAccountAvailable("test@email.com",
-                                                   signin::ConsentLevel::kSync);
+    identity_test_env_.MakePrimaryAccountAvailable(
+        "test@email.com", signin::ConsentLevel::kSignin);
     identity_test_env_.SetAutomaticIssueOfAccessTokens(true);
   }
 
@@ -2119,6 +2188,9 @@ TEST_F(PasswordsPrivateDelegateImplFetchFamilyMembersTest,
   task_environment()->RunUntilIdle();
 }
 
+// TODO(crbug.com/40066949): Remove this test after kSync users are migrated to
+// kSignin in phase 3. As it will be identical to GetCredentialGroups_Butter.
+// See ConsentLevel::kSync documentation for details.
 TEST_F(PasswordsPrivateDelegateImplTest, GetCredentialGroups_SyncOn) {
   sync_service()->SetSignedIn(signin::ConsentLevel::kSync);
 
@@ -2198,7 +2270,10 @@ TEST_F(PasswordsPrivateDelegateImplTest, DeleteAllData) {
 
   EXPECT_THAT(profile_store_->stored_passwords(), testing::SizeIs(1));
   EXPECT_THAT(account_store_->stored_passwords(), testing::SizeIs(1));
-  EXPECT_THAT(passkey_model->GetAllPasskeys(), SizeIs(1));
+  EXPECT_THAT(passkey_model->GetPasskeys(
+                  webauthn::PasskeyModel::AnyRp(),
+                  webauthn::PasskeyModel::ShadowedCredentials::kInclude),
+              SizeIs(1));
 
   ExpectAuthentication(delegate, /*successful=*/true);
   base::MockCallback<base::OnceCallback<void(bool)>> callback;
@@ -2207,7 +2282,10 @@ TEST_F(PasswordsPrivateDelegateImplTest, DeleteAllData) {
   task_environment()->RunUntilIdle();
   EXPECT_THAT(profile_store_->stored_passwords(), testing::IsEmpty());
   EXPECT_THAT(account_store_->stored_passwords(), testing::IsEmpty());
-  EXPECT_THAT(passkey_model->GetAllPasskeys(), testing::IsEmpty());
+  EXPECT_THAT(passkey_model->GetPasskeys(
+                  webauthn::PasskeyModel::AnyRp(),
+                  webauthn::PasskeyModel::ShadowedCredentials::kInclude),
+              IsEmpty());
 }
 
 TEST_F(PasswordsPrivateDelegateImplTest,
@@ -2259,7 +2337,10 @@ TEST_F(PasswordsPrivateDelegateImplTest, DeleteAllDataWithReauthFailed) {
   task_environment()->RunUntilIdle();
   EXPECT_THAT(profile_store_->stored_passwords(), testing::SizeIs(1));
   EXPECT_THAT(account_store_->stored_passwords(), testing::SizeIs(1));
-  EXPECT_THAT(passkey_model->GetAllPasskeys(), SizeIs(1));
+  EXPECT_THAT(passkey_model->GetPasskeys(
+                  webauthn::PasskeyModel::AnyRp(),
+                  webauthn::PasskeyModel::ShadowedCredentials::kInclude),
+              SizeIs(1));
 }
 #endif
 

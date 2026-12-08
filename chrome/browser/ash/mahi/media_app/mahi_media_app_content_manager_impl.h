@@ -15,7 +15,6 @@
 #include "chromeos/components/mahi/public/cpp/mahi_media_app_content_manager.h"
 #include "chromeos/components/mahi/public/cpp/mahi_media_app_events_proxy.h"
 #include "chromeos/components/mahi/public/cpp/mahi_util.h"
-#include "chromeos/crosapi/mojom/mahi.mojom.h"
 #include "ui/aura/window_observer.h"
 
 namespace ash {
@@ -43,7 +42,7 @@ class MahiMediaAppContentManagerImpl
   std::optional<std::string> GetFileName(
       const base::UnguessableToken client_id) override;
   void GetContent(base::UnguessableToken client_id,
-                  chromeos::GetMediaAppContentCallback callback) override;
+                  chromeos::MahiGetContentCallback callback) override;
   void OnMahiContextMenuClicked(int64_t display_id,
                                 chromeos::mahi::ButtonType button_type,
                                 std::u16string_view question,

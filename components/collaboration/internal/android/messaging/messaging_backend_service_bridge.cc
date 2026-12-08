@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 
 #include "base/android/jni_android.h"
 #include "base/android/jni_array.h"
@@ -14,6 +15,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
 #include "base/notreached.h"
+#include "base/uuid.h"
 #include "components/collaboration/internal/android/messaging/conversion_utils.h"
 #include "components/collaboration/public/messaging/activity_log.h"
 #include "components/collaboration/public/messaging/message.h"
@@ -79,29 +81,22 @@ MessagingBackendServiceBridge::GetJavaObject() {
   return base::android::ScopedJavaLocalRef<jobject>(java_ref_);
 }
 
-bool MessagingBackendServiceBridge::IsInitialized(
-    JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_caller) {
+bool MessagingBackendServiceBridge::IsInitialized(JNIEnv* env) {
   return service_->IsInitialized();
 }
 
 base::android::ScopedJavaLocalRef<jobject>
 MessagingBackendServiceBridge::GetMessagesForTab(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_caller,
-    jint j_local_tab_id,
-    const base::android::JavaParamRef<jstring>& j_sync_tab_id,
-    jint j_type) {
+    int32_t j_local_tab_id,
+    const base::android::JavaRef<jstring>& j_sync_tab_id,
+    int32_t j_type) {
   auto type = static_cast<PersistentNotificationType>(j_type);
-  std::optional<PersistentNotificationType> type_opt = std::make_optional(type);
-  if (type == PersistentNotificationType::UNDEFINED) {
-    type_opt = std::nullopt;
-  }
 
   if (j_local_tab_id != kInvalidTabId) {
     CHECK(!j_sync_tab_id);
     tab_groups::LocalTabID tab_id = tab_groups::FromJavaTabId(j_local_tab_id);
-    auto messages = service_->GetMessagesForTab(tab_id, type_opt);
+    auto messages = service_->GetMessagesForTab(tab_id, type);
     return PersistentMessagesToJava(env, messages);
   }
   if (j_sync_tab_id) {
@@ -109,7 +104,7 @@ MessagingBackendServiceBridge::GetMessagesForTab(
     std::string sync_tab_id_str =
         base::android::ConvertJavaStringToUTF8(env, j_sync_tab_id);
     auto tab_id = base::Uuid::ParseLowercase(sync_tab_id_str);
-    auto messages = service_->GetMessagesForTab(tab_id, type_opt);
+    auto messages = service_->GetMessagesForTab(tab_id, type);
     return PersistentMessagesToJava(env, messages);
   }
 
@@ -119,22 +114,17 @@ MessagingBackendServiceBridge::GetMessagesForTab(
 base::android::ScopedJavaLocalRef<jobject>
 MessagingBackendServiceBridge::GetMessagesForGroup(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_caller,
-    const base::android::JavaParamRef<jobject>& j_local_group_id,
-    const base::android::JavaParamRef<jstring>& j_sync_group_id,
-    jint j_type) {
+    const base::android::JavaRef<jobject>& j_local_group_id,
+    const base::android::JavaRef<jstring>& j_sync_group_id,
+    int32_t j_type) {
   auto type = static_cast<PersistentNotificationType>(j_type);
-  std::optional<PersistentNotificationType> type_opt = std::make_optional(type);
-  if (type == PersistentNotificationType::UNDEFINED) {
-    type_opt = std::nullopt;
-  }
 
   if (j_local_group_id) {
     CHECK(!j_sync_group_id);
     auto group_id =
         tab_groups::TabGroupSyncConversionsBridge::FromJavaTabGroupId(
             env, j_local_group_id);
-    auto messages = service_->GetMessagesForGroup(group_id, type_opt);
+    auto messages = service_->GetMessagesForGroup(group_id, type);
     return PersistentMessagesToJava(env, messages);
   }
   if (j_sync_group_id) {
@@ -142,7 +132,7 @@ MessagingBackendServiceBridge::GetMessagesForGroup(
     std::string sync_group_id_str =
         base::android::ConvertJavaStringToUTF8(env, j_sync_group_id);
     auto group_id = base::Uuid::ParseLowercase(sync_group_id_str);
-    auto messages = service_->GetMessagesForGroup(group_id, type_opt);
+    auto messages = service_->GetMessagesForGroup(group_id, type);
     return PersistentMessagesToJava(env, messages);
   }
 
@@ -150,24 +140,16 @@ MessagingBackendServiceBridge::GetMessagesForGroup(
 }
 
 base::android::ScopedJavaLocalRef<jobject>
-MessagingBackendServiceBridge::GetMessages(
-    JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_caller,
-    jint j_type) {
+MessagingBackendServiceBridge::GetMessages(JNIEnv* env, int32_t j_type) {
   auto type = static_cast<PersistentNotificationType>(j_type);
-  std::optional<PersistentNotificationType> type_opt = std::make_optional(type);
-  if (type == PersistentNotificationType::UNDEFINED) {
-    type_opt = std::nullopt;
-  }
-  auto messages = service_->GetMessages(type_opt);
+  auto messages = service_->GetMessages(type);
   return PersistentMessagesToJava(env, messages);
 }
 
 base::android::ScopedJavaLocalRef<jobject>
 MessagingBackendServiceBridge::GetActivityLog(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_caller,
-    jstring j_collaboration_id) {
+    const base::android::JavaRef<jstring>& j_collaboration_id) {
   ActivityLogQueryParams query_params;
   query_params.collaboration_id = data_sharing::GroupId(
       base::android::ConvertJavaStringToUTF8(env, j_collaboration_id));
@@ -177,8 +159,7 @@ MessagingBackendServiceBridge::GetActivityLog(
 
 void MessagingBackendServiceBridge::ClearDirtyTabMessagesForGroup(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_caller,
-    const base::android::JavaParamRef<jstring>& j_collaboration_id) {
+    const base::android::JavaRef<jstring>& j_collaboration_id) {
   auto collaboration_id = data_sharing::GroupId(
       base::android::ConvertJavaStringToUTF8(env, j_collaboration_id));
   service_->ClearDirtyTabMessagesForGroup(collaboration_id);
@@ -186,26 +167,19 @@ void MessagingBackendServiceBridge::ClearDirtyTabMessagesForGroup(
 
 void MessagingBackendServiceBridge::ClearPersistentMessage(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_caller,
-    const base::android::JavaParamRef<jstring>& j_message_id,
-    jint j_type) {
+    const base::android::JavaRef<jstring>& j_message_id,
+    int32_t j_type) {
   CHECK(j_message_id);
   auto message_id = base::Uuid::ParseLowercase(
       base::android::ConvertJavaStringToUTF8(env, j_message_id));
   auto type = static_cast<PersistentNotificationType>(j_type);
-  std::optional<PersistentNotificationType> type_opt = std::make_optional(type);
-  if (type == PersistentNotificationType::UNDEFINED) {
-    type_opt = std::nullopt;
-  }
-
-  service_->ClearPersistentMessage(message_id, type_opt);
+  service_->ClearPersistentMessage(message_id, type);
 }
 
 void MessagingBackendServiceBridge::RunInstantaneousMessageSuccessCallback(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_caller,
-    jlong j_callback,
-    jboolean j_result) {
+    int64_t j_callback,
+    bool j_result) {
   CHECK(j_callback);
   std::unique_ptr<
       MessagingBackendService::InstantMessageDelegate::SuccessCallback>
@@ -260,7 +234,7 @@ void MessagingBackendServiceBridge::DisplayInstantaneousMessage(
   // Copy |callback| on the heap to pass the pointer through JNI. This callback
   // will be deleted when it's run.
   CHECK(!success_callback.is_null());
-  jlong j_native_ptr = reinterpret_cast<jlong>(
+  int64_t j_native_ptr = reinterpret_cast<int64_t>(
       new MessagingBackendService::InstantMessageDelegate::SuccessCallback(
           std::move(success_callback)));
 
@@ -268,4 +242,17 @@ void MessagingBackendServiceBridge::DisplayInstantaneousMessage(
       env, java_ref_, InstantMessageToJava(env, message), j_native_ptr);
 }
 
+void MessagingBackendServiceBridge::HideInstantaneousMessage(
+    const std::set<base::Uuid>& message_ids) {
+  if (java_ref_.is_null()) {
+    return;
+  }
+
+  JNIEnv* env = base::android::AttachCurrentThread();
+  Java_MessagingBackendServiceBridge_hideInstantaneousMessage(
+      env, java_ref_, UuidSetToJavaStringSet(env, message_ids));
+}
+
 }  // namespace collaboration::messaging::android
+
+DEFINE_JNI(MessagingBackendServiceBridge)

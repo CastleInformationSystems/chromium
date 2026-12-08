@@ -23,10 +23,14 @@ const char kSuffixWasNonSRP[] = ".WasNonSRP";
 
 const char kGwsAFTStartMarkName[] = "SearchAFTStart";
 const char kGwsAFTEndMarkName[] = "trigger:SearchAFTEnd";
-const char kGwsHeaderChunkStartMarkName[] = "SearchHeadStart";
-const char kGwsHeaderChunkEndMarkName[] = "SearchHeadEnd";
+const char kGwsHeadChunkStartMarkName[] = "SearchHeadStart";
+const char kGwsHeadChunkEndMarkName[] = "SearchHeadEnd";
 const char kGwsBodyChunkStartMarkName[] = "SearchBodyStart";
 const char kGwsBodyChunkEndMarkName[] = "SearchBodyEnd";
+const char kGwsSGLMarkName[] = "SearchSGL";
+const char kGwsAIOAsyncStartMarkName[] = "SearchAIOAsyncStart";
+const char kGwsAIOInitialContentTimeMarkName[] = "SearchAIOInitialContentTime";
+const char kGwsAIOViewportEndTimeMarkName[] = "SearchAIOViewportEndTime";
 
 }  // namespace internal
 
@@ -74,9 +78,9 @@ GWSAbandonedPageLoadMetricsObserver::GetCustomUserTimingMarkNames() const {
       mark_names({
           {internal::kGwsAFTStartMarkName, NavigationMilestone::kAFTStart},
           {internal::kGwsAFTEndMarkName, NavigationMilestone::kAFTEnd},
-          {internal::kGwsHeaderChunkStartMarkName,
+          {internal::kGwsHeadChunkStartMarkName,
            NavigationMilestone::kHeaderChunkStart},
-          {internal::kGwsHeaderChunkEndMarkName,
+          {internal::kGwsHeadChunkEndMarkName,
            NavigationMilestone::kHeaderChunkEnd},
           {internal::kGwsBodyChunkStartMarkName,
            NavigationMilestone::kBodyChunkStart},
@@ -94,6 +98,17 @@ bool GWSAbandonedPageLoadMetricsObserver::IsAllowedToLogMetrics() const {
 bool GWSAbandonedPageLoadMetricsObserver::IsAllowedToLogUKM() const {
   // Only log UKMs for navigations that involve SRP.
   return involved_srp_url_;
+}
+
+bool GWSAbandonedPageLoadMetricsObserver::DidLogAllLoadingMilestones() const {
+  // We've logged all loading milestones if the map contains all the loading
+  // milestones. Since the keys are unique in the map, we only need to check if
+  // we have amount of entries is the same as the amount of loading milestones.
+  return loading_milestones().size() ==
+         (static_cast<int>(NavigationMilestone::kLastGwsEssentialLoadingEvent) -
+          static_cast<int>(
+              NavigationMilestone::kFirstGwsEssentialLoadingEvent) +
+          1);
 }
 
 std::string GWSAbandonedPageLoadMetricsObserver::GetHistogramPrefix() const {

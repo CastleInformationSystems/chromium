@@ -27,24 +27,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 @OnlyRunIn(EITHER_PROCESS) // These are unit tests
 @Batch(Batch.UNIT_TESTS)
 public class CleanupReferenceTest {
-    private static AtomicInteger sObjectCount = new AtomicInteger();
+    private static final AtomicInteger sObjectCount = new AtomicInteger();
 
     private static class ReferredObject {
 
-        private CleanupReference mRef;
-
-        // Remember: this MUST be a static class, to avoid an implicit ref back to the
-        // owning ReferredObject instance which would defeat GC of that object.
-        private static class DestroyRunnable implements Runnable {
-            @Override
-            public void run() {
-                sObjectCount.decrementAndGet();
-            }
-        }
+        private final CleanupReference mRef;
 
         public ReferredObject() {
             sObjectCount.incrementAndGet();
-            mRef = new CleanupReference(this, new DestroyRunnable());
+            // This cleanup lambda MUST NOT refer to the ReferredObject instance, as that would
+            // create a reference cycle and defeat GC of this object.
+            mRef = new CleanupReference(this, (e) -> sObjectCount.decrementAndGet());
         }
     }
 

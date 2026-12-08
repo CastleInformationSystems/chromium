@@ -68,7 +68,7 @@ FrameInfo::FrameInfo(const std::string& parent_frame_id,
       frame_id(frame_id),
       chromedriver_frame_id(chromedriver_frame_id) {}
 
-InputCancelListEntry::InputCancelListEntry(base::Value::Dict* input_state,
+InputCancelListEntry::InputCancelListEntry(base::DictValue* input_state,
                                            const MouseEvent* mouse_event,
                                            const TouchEvent* touch_event,
                                            const KeyEvent* key_event)
@@ -111,7 +111,6 @@ const base::TimeDelta Session::kDefaultScriptTimeout = base::Seconds(30);
 const base::TimeDelta Session::kDefaultBrowserStartupTimeout =
     base::Seconds(60);
 const char Session::kChannelSuffix[] = "/chan";
-const char Session::kNoChannelSuffix[] = "/nochan";
 
 Session::Session(const std::string& id)
     : id(id),
@@ -150,13 +149,18 @@ Status Session::GetTargetWindow(WebView** web_view) {
     return Status(kNoSuchWindow, "target window already closed", status);
   }
 
-  Timeout timeout;
-  status = tab->WaitForPendingActivePage(timeout);
-  if (status.IsError()) {
-    return status;
-  }
+  if (tab->IsTab()) {
+    Timeout timeout;
+    status = tab->WaitForPendingActivePage(timeout);
+    if (status.IsError()) {
+      return status;
+    }
 
-  status = tab->GetActivePage(web_view);
+    status = tab->GetActivePage(web_view);
+  } else {
+    // If target window is not a tab (eg. webview), return it as is.
+    *web_view = tab;
+  }
   return status;
 }
 
@@ -210,7 +214,7 @@ void Session::SwitchFrameInternal(bool for_top_frame) {
   }
 }
 
-Status Session::OnBidiResponse(base::Value::Dict payload) {
+Status Session::OnBidiResponse(base::DictValue payload) {
   std::string* channel = payload.FindString("goog:channel");
   if (!channel) {
     return Status{kUnknownError,
@@ -224,7 +228,7 @@ Status Session::OnBidiResponse(base::Value::Dict payload) {
     return status;
   }
 
-  if (suffix == kNoChannelSuffix) {
+  if (channel->empty()) {
     payload.Remove("goog:channel");
   } else if (suffix != kChannelSuffix) {
     return Status{kUnknownError,
@@ -304,12 +308,12 @@ Status Session::SendBidiSessionEnd() {
   if (status.IsError()) {
     return status;
   }
-  base::Value::Dict bidi_cmd;
+  base::DictValue bidi_cmd;
   bidi_cmd.Set("goog:channel", "/before-session-shutdown");
   bidi_cmd.Set("id", 1);
   bidi_cmd.Set("method", "session.end");
-  bidi_cmd.Set("params", base::Value::Dict());
-  base::Value::Dict response;
+  bidi_cmd.Set("params", base::DictValue());
+  base::DictValue response;
   Timeout timeout(base::Seconds(20));
   return web_view->SendBidiCommand(std::move(bidi_cmd), timeout, response);
 }
@@ -320,13 +324,26 @@ void Session::HandleMessagesAndTerminateIfNecessary() {
   }
 
   Status status = session->chrome->Client()->HandleReceivedEvents();
+
+  if (session->chrome->GetWebViewCount() <= 1) {
+    // There can be web views created by BiDi Mapper. Update ChromeDriver web
+    // views.
+    std::list<std::string> tab_view_ids;
+    status = session->chrome->GetTopLevelWebViewIds(&tab_view_ids,
+                                                    session->w3c_compliant);
+    if (status.IsError()) {
+      VLOG(0) << "error while updating top level web views: "
+              << status.message();
+    }
+  }
+
   if (status.IsOk() && session->chrome->GetWebViewCount() > 1) {
     return;
   }
 
   // Either is true:
   // * status.IsError()
-  // * web view count <= 0
+  // * web view count <= 1
 
   if (status.code() != kDisconnected) {
     VLOG(0) << "error while processing messages from the browser: "

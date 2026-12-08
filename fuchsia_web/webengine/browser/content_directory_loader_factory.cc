@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "fuchsia_web/webengine/browser/content_directory_loader_factory.h"
 
 #include <fuchsia/io/cpp/fidl.h>
@@ -19,6 +14,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/files/memory_mapped_file.h"
 #include "base/fuchsia/fuchsia_logging.h"
 #include "base/json/json_reader.h"
@@ -27,6 +23,7 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "fuchsia_web/common/fuchsia_dir_scheme.h"
@@ -185,9 +182,9 @@ class ContentDirectoryURLLoader final : public network::mojom::URLLoader {
     std::optional<std::string> mime_type;
     base::MemoryMappedFile metadata_mmap;
     if (MapFile(std::move(metadata_channel), &metadata_mmap)) {
-      std::optional<base::Value> metadata_parsed = base::JSONReader::Read(
-          std::string_view(reinterpret_cast<char*>(metadata_mmap.data()),
-                           metadata_mmap.length()));
+      std::optional<base::Value> metadata_parsed =
+          base::JSONReader::Read(base::as_string_view(metadata_mmap.bytes()),
+                                 base::JSON_PARSE_CHROMIUM_EXTENSIONS);
 
       if (metadata_parsed && metadata_parsed->is_dict()) {
         const auto& dict = metadata_parsed->GetDict();
@@ -205,9 +202,9 @@ class ContentDirectoryURLLoader final : public network::mojom::URLLoader {
     // from the file's contents.
     if (!mime_type) {
       if (!net::SniffMimeType(
-              std::string_view(reinterpret_cast<char*>(mmap_.data()),
-                               std::min(mmap_.length(), kMaxBytesToSniff)),
-              request.url, {} /* type_hint */,
+              base::as_string_view(mmap_.bytes().first(std::min(
+                  mmap_.length(), static_cast<size_t>(kMaxBytesToSniff)))),
+              request.url, /*type_hint=*/{},
               net::ForceSniffFileUrlsForHtml::kDisabled,
               &mime_type.emplace())) {
         if (!mime_type) {
@@ -250,9 +247,8 @@ class ContentDirectoryURLLoader final : public network::mojom::URLLoader {
         std::make_unique<mojo::DataPipeProducer>(std::move(producer_handle));
     body_writer_->Write(
         std::make_unique<mojo::StringDataSource>(
-            std::string_view(
-                reinterpret_cast<char*>(mmap_.data() + start_offset),
-                content_length),
+            base::as_string_view(
+                mmap_.bytes().subspan(start_offset, content_length)),
             mojo::StringDataSource::AsyncWritingMode::
                 STRING_STAYS_VALID_UNTIL_COMPLETION),
         base::BindOnce(&ContentDirectoryURLLoader::OnWriteComplete,
@@ -371,13 +367,13 @@ void ContentDirectoryLoaderFactory::CreateLoaderAndStart(
 
   // Fuchsia paths do not support the notion of absolute paths, so strip the
   // leading slash from the URL's path fragment.
-  std::string_view requested_path = request.url.path_piece();
+  std::string_view requested_path = request.url.path();
   DCHECK(base::StartsWith(requested_path, "/"));
   requested_path.remove_prefix(1);
 
   fidl::InterfaceHandle<fuchsia::io::Node> file_handle;
   net::Error open_result = OpenFileFromDirectory(
-      request.url.DeprecatedGetOriginAsURL().host(),
+      request.url.DeprecatedGetOriginAsURL().GetHost(),
       base::FilePath(requested_path), file_handle.NewRequest());
   if (open_result != net::OK) {
     mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
@@ -391,7 +387,7 @@ void ContentDirectoryLoaderFactory::CreateLoaderAndStart(
   // ContentDirectoryURLLoader::Start().
   fidl::InterfaceHandle<fuchsia::io::Node> metadata_handle;
   open_result = OpenFileFromDirectory(
-      request.url.DeprecatedGetOriginAsURL().host(),
+      request.url.DeprecatedGetOriginAsURL().GetHost(),
       base::FilePath(base::StrCat({requested_path, "._metadata"})),
       metadata_handle.NewRequest());
   if (open_result != net::OK) {

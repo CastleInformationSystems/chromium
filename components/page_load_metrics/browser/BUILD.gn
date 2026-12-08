@@ -8,6 +8,8 @@ source_set("browser") {
   sources = [
     "features.cc",
     "features.h",
+    "interaction_to_next_paint_calculator.cc",
+    "interaction_to_next_paint_calculator.h",
     "layout_shift_normalization.cc",
     "layout_shift_normalization.h",
     "metrics_lifecycle_observer.cc",
@@ -38,6 +40,8 @@ source_set("browser") {
     "observers/early_hints_page_load_metrics_observer.h",
     "observers/fenced_frames_page_load_metrics_observer.cc",
     "observers/fenced_frames_page_load_metrics_observer.h",
+    "observers/paid_content_page_load_metrics_observer.cc",
+    "observers/paid_content_page_load_metrics_observer.h",
     "observers/performance_manager_metrics_observer.cc",
     "observers/performance_manager_metrics_observer.h",
     "observers/prerender_page_load_metrics_observer.cc",
@@ -46,6 +50,8 @@ source_set("browser") {
     "observers/privacy_sandbox_ads_page_load_metrics_observer.h",
     "observers/same_origin_page_load_metrics_observer.cc",
     "observers/same_origin_page_load_metrics_observer.h",
+    "observers/service_worker_page_load_metrics_observer.cc",
+    "observers/service_worker_page_load_metrics_observer.h",
     "observers/shared_storage_page_load_metrics_observer.cc",
     "observers/shared_storage_page_load_metrics_observer.h",
     "observers/third_party_metrics_observer.cc",
@@ -55,7 +61,6 @@ source_set("browser") {
     "observers/use_counter/at_most_once_enum_uma_deferrer.cc",
     "observers/use_counter/at_most_once_enum_uma_deferrer.h",
     "observers/use_counter/ukm_features.cc",
-    "observers/use_counter/webdx_feature_maps.cc",
     "observers/use_counter_page_load_metrics_observer.cc",
     "observers/use_counter_page_load_metrics_observer.h",
     "observers/zstd_page_load_metrics_observer.cc",
@@ -65,8 +70,6 @@ source_set("browser") {
     "page_load_metrics_embedder_interface.h",
     "page_load_metrics_forward_observer.cc",
     "page_load_metrics_forward_observer.h",
-    "page_load_metrics_memory_tracker.cc",
-    "page_load_metrics_memory_tracker.h",
     "page_load_metrics_observer.cc",
     "page_load_metrics_observer.h",
     "page_load_metrics_observer_delegate.cc",
@@ -83,21 +86,27 @@ source_set("browser") {
     "protocol_util.h",
     "resource_tracker.cc",
     "resource_tracker.h",
-    "responsiveness_metrics_normalization.cc",
-    "responsiveness_metrics_normalization.h",
+    "soft_navigation_tracker.cc",
+    "soft_navigation_tracker.h",
+  ]
+  configs += [
+    "//build/config/compiler:wexit_time_destructors",
+    "//build/config/compiler:wglobal_constructors",
   ]
   deps = [
     "//base",
-    "//components/keyed_service/content:content",
-    "//components/keyed_service/core:core",
+    "//components/keyed_service/content",
+    "//components/keyed_service/core",
     "//components/metrics",
     "//components/page_load_metrics/common",
     "//components/page_load_metrics/common:page_load_metrics_mojom",
-    "//components/performance_manager:performance_manager",
+    "//components/performance_manager",
     "//content/public/browser",
     "//content/public/common",
     "//net",
     "//services/metrics/public/cpp:ukm_builders",
+    "//services/service_manager/public/cpp",
+    "//third_party/blink/public/common",
     "//ui/base",
   ]
 }
@@ -122,7 +131,7 @@ source_set("test_support") {
     ":browser",
     "//base",
     "//base/test:test_support",
-    "//components/page_load_metrics/common:common",
+    "//components/page_load_metrics/common",
     "//components/page_load_metrics/common:page_load_metrics_mojom",
     "//components/page_load_metrics/common:test_support",
     "//components/ukm:test_support",
@@ -137,6 +146,7 @@ source_set("test_support") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "interaction_to_next_paint_calculator_unittest.cc",
     "layout_shift_normalization_unittest.cc",
     "metrics_web_contents_observer_unittest.cc",
     "observers/back_forward_cache_page_load_metrics_observer_unittest.cc",
@@ -148,27 +158,28 @@ source_set("unit_tests") {
     "observers/page_load_metrics_observer_content_test_harness.cc",
     "observers/page_load_metrics_observer_content_test_harness.h",
     "observers/privacy_sandbox_ads_page_load_metrics_observer_unittest.cc",
+    "observers/service_worker_page_load_metrics_observer_unittest.cc",
     "observers/third_party_metrics_observer_unittest.cc",
     "observers/uma_file_and_data_page_load_metrics_observer_unittest.cc",
     "observers/use_counter/at_most_once_enum_uma_deferrer_unittest.cc",
     "observers/use_counter_page_load_metrics_observer_unittest.cc",
     "observers/zstd_page_load_metrics_observer_unittest.cc",
     "page_load_metrics_forward_observer_unittest.cc",
-    "page_load_metrics_memory_tracker_unittest.cc",
     "page_load_metrics_util_unittest.cc",
     "page_load_tracker_unittest.cc",
     "resource_tracker_unittest.cc",
-    "responsiveness_metrics_normalization_unittest.cc",
+    "soft_navigation_tracker_unittest.cc",
   ]
   deps = [
     ":browser",
     ":test_support",
     "//base/test:test_support",
     "//components/keyed_service/content",
-    "//components/page_load_metrics/common:common",
+    "//components/page_load_metrics/common",
     "//components/page_load_metrics/common:page_load_metrics_mojom",
     "//components/page_load_metrics/common:test_support",
     "//components/performance_manager",
+    "//components/performance_manager/test_support",
     "//components/ukm:test_support",
     "//components/ukm/content",
     "//content/public/browser",
@@ -177,4 +188,8 @@ source_set("unit_tests") {
     "//testing/gtest",
     "//url",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }

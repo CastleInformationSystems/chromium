@@ -12,17 +12,17 @@
 #include <string>
 #include <string_view>
 
-#include "base/callback_list.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "components/omnibox/browser/omnibox_popup_view.h"
-#include "components/omnibox/browser/omnibox_view.h"
+#include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_service_observer.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/window_open_disposition.h"
@@ -41,7 +41,7 @@
 #endif
 
 class LocationBarView;
-class OmniboxClient;
+class IconLabelBubbleView;
 
 namespace content {
 class WebContents;
@@ -64,15 +64,27 @@ class OmniboxViewViews
 #endif
       public views::TextfieldController,
       public ui::CompositorObserver,
-      public TemplateURLServiceObserver {
+      public TemplateURLServiceObserver,
+      public content::WebContentsObserver {
+  // TODO(crbug.com/392015004): Remove this macro once it gets fixed.
+  //
+  // Both `OmniboxView` and `views::Textfield` (*1) have the
+  // `ADVANCED_MEMORY_SAFETY_CHECKS` macro, hence there is ambiguity about which
+  // `operator new` should be used (although the two `operator new` are
+  // eventually equivalent). Choose `OmniboxView` with no deep reason.
+  //
+  // (*1) Note that `views::Textfield` inherits from `views::View`, which has
+  // the `ADVANCED_MEMORY_SAFETY_CHECKS` macro.
+  INHERIT_MEMORY_SAFETY_CHECKS(OmniboxView);
+
   METADATA_HEADER(OmniboxViewViews, views::Textfield)
 
  public:
   // Max width of the gradient mask used to smooth ElideAnimation edges.
   static const int kSmoothingGradientMaxWidth = 15;
 
-  OmniboxViewViews(std::unique_ptr<OmniboxClient> client,
-                   bool popup_window_mode,
+  OmniboxViewViews(bool popup_window_mode,
+                   OmniboxController* controller,
                    LocationBarView* location_bar_view,
                    const gfx::FontList& font_list);
   OmniboxViewViews(const OmniboxViewViews&) = delete;
@@ -128,14 +140,12 @@ class OmniboxViewViews
   void SetAdditionalText(const std::u16string& additional_text) override;
   void EnterKeywordModeForDefaultSearchProvider() override;
   bool IsSelectAll() const override;
-  void GetSelectionBounds(std::u16string::size_type* start,
-                          std::u16string::size_type* end) const override;
-  size_t GetAllSelectionsLength() const override;
+  gfx::Range GetSelectionBounds() const override;
   void SelectAll(bool reversed) override;
   void RevertAll() override;
   void SetFocus(bool is_user_initiated) override;
-  bool IsImeComposing() const override;
-  gfx::NativeView GetRelativeWindowForPopup() const override;
+  void ApplyFocusRingToAimButton(bool focus_aim) override;
+  bool AimButtonVisible() const override;
   bool IsImeShowingPopup() const override;
 
   // views::Textfield:
@@ -146,13 +156,18 @@ class OmniboxViewViews
   void OnPaint(gfx::Canvas* canvas) override;
   void ExecuteCommand(int command_id, int event_flags) override;
   void OnInputMethodChanged() override;
+  void ShowContextMenuForViewImpl(
+      views::View* source,
+      const gfx::Point& point,
+      ui::mojom::MenuSourceType source_type) override;
+  void ShowContextMenuForViewImplComplete(views::View* source,
+                                          const gfx::Point& point,
+                                          ui::mojom::MenuSourceType source_type,
+                                          std::u16string text);
   void AddedToWidget() override;
   void RemovedFromWidget() override;
   std::u16string GetLabelForCommandId(int command_id) const override;
   bool IsCommandIdEnabled(int command_id) const override;
-
-  // For testing only.
-  OmniboxPopupView* GetPopupViewForTesting() const;
 
  protected:
   // OmniboxView:
@@ -178,20 +193,28 @@ class OmniboxViewViews
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsTest, DoNotNavigateOnDrop);
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsTest, AyncDropCallback);
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsTest, AccessibleTextSelectBoundTest);
+  FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsAIMButtonPreferenceTest,
+                           ButtonVisibilityTogglesWithPref_OmniboxFocused);
+  FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsPlaceholderTest,
+                           ContextualTasksPlaceholderForContextualTasksPage);
+  FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsPlaceholderTest,
+                           DefaultSearchEnginePlaceholderForNewTabPage);
+  FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsPlaceholderTest,
+                           NavigationToAndFromContextualTasks);
+  FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsPlaceholderTest,
+                           TitleChangeUpdatesPlaceholder);
 
   enum class UnelisionGesture {
-    HOME_KEY_PRESSED,
-    MOUSE_RELEASE,
-    OTHER,
+    kHomeKeyPressed,
+    kMouseRelease,
+    kOther,
   };
 
   // Update the field with |text| and set the selection. |ranges| should not be
   // empty; even text with no selections must have at least 1 empty range in
   // |ranges| to indicate the cursor position.
-  void SetTextAndSelectedRanges(const std::u16string& text,
-                                const std::vector<gfx::Range>& ranges);
-
-  void SetSelectedRanges(const std::vector<gfx::Range>& ranges);
+  void SetTextAndSelectedRange(const std::u16string& text,
+                               const gfx::Range& selection);
 
   // Returns the selected text.
   std::u16string_view GetSelectedText() const;
@@ -203,6 +226,10 @@ class OmniboxViewViews
   // for details). The function invokes OnBefore/AfterPossibleChange() as
   // necessary.
   void OnOmniboxPaste();
+  void OnOmniboxPasteComplete(std::u16string text);
+
+  void HandleCutOrCopyAdjustments(ui::ClipboardBuffer clipboard_buffer,
+                                  std::u16string* text);
 
   // Handle keyword hint tab-to-search and tabbing through dropdown results.
   bool HandleEarlyTabActions(const ui::KeyEvent& event);
@@ -233,9 +260,7 @@ class OmniboxViewViews
                                    bool save_original_selection,
                                    bool notify_text_changed) override;
   void OnInlineAutocompleteTextMaybeChanged(
-      const std::u16string& display_text,
-      std::vector<gfx::Range> selections,
-      const std::u16string& prefix_autocompletion,
+      const std::u16string& user_text,
       const std::u16string& inline_autocompletion) override;
   void OnInlineAutocompleteTextCleared() override;
   void OnRevertTemporaryText(const std::u16string& display_text,
@@ -260,7 +285,11 @@ class OmniboxViewViews
   bool HandleAccessibleAction(const ui::AXActionData& action_data) override;
   void OnFocus() override;
   void OnBlur() override;
-  std::u16string GetSelectionClipboardText() const override;
+  void PasteSelectionClipboard(
+      base::OnceCallback<void(bool)> callback) override;
+  void OnTextReadForPasteSelectionClipboard(
+      base::OnceCallback<void(bool)> callback,
+      std::u16string text);
   void DoInsertChar(char16_t ch) override;
   bool IsTextEditCommandEnabled(ui::TextEditCommand command) const override;
   void ExecuteTextEditCommand(ui::TextEditCommand command) override;
@@ -283,6 +312,8 @@ class OmniboxViewViews
                       const ui::KeyEvent& key_event) override;
   void OnBeforeUserAction(views::Textfield* sender) override;
   void OnAfterUserAction(views::Textfield* sender) override;
+  bool OnBeforeCutOrCopy(views::Textfield* sender,
+                         std::u16string* copy_contents) override;
   void OnAfterCutOrCopy(ui::ClipboardBuffer clipboard_buffer) override;
   void OnWriteDragData(ui::OSExchangeData* data) override;
   void OnGetDragOperationsForTextfield(int* drag_operations) override;
@@ -293,6 +324,8 @@ class OmniboxViewViews
   views::View::DropCallback CreateDropCallback(
       const ui::DropTargetEvent& event) override;
   void UpdateContextMenu(ui::SimpleMenuModel* menu_contents) override;
+  std::unique_ptr<ui::ScopedClipboardWriter> CreateClipboardWriter() override;
+  void UpdateSelectionClipboard() override;
 
   // ui::SimpleMenuModel::Delegate:
   bool IsCommandIdChecked(int id) const override;
@@ -302,12 +335,18 @@ class OmniboxViewViews
   void OnCompositingStarted(ui::Compositor* compositor,
                             base::TimeTicks start_time) override;
   void OnDidPresentCompositorFrame(
+      ui::Compositor* compositor,
       uint32_t frame_token,
       const gfx::PresentationFeedback& feedback) override;
   void OnCompositingShuttingDown(ui::Compositor* compositor) override;
 
   // TemplateURLServiceObserver:
   void OnTemplateURLServiceChanged() override;
+
+  // content::WebContentsObserver:
+  void DidFinishNavigation(
+      content::NavigationHandle* navigation_handle) override;
+  void TitleWasSet(content::NavigationEntry* entry) override;
 
   // Permits launch of the external protocol handler after user actions in
   // the omnibox. The handler needs to be informed that omnibox input should
@@ -322,27 +361,42 @@ class OmniboxViewViews
   // Helper method to construct part of the context menu.
   void MaybeAddSendTabToSelfItem(ui::SimpleMenuModel* menu_contents);
 
-  // Called when the popup view becomes visible.
-  void OnPopupOpened();
-
   // Helper for updating placeholder color depending on whether its a keyword or
   // DSE placeholder.
   void UpdatePlaceholderTextColor();
+
+  // Returns true if the AIM hint impression limits have been reached.
+  bool AreAimHintImpressionLimitsReached() const;
+
+  // Returns true if the AIM placeholder text should be installed instead of the
+  // DSE placeholder text.
+  bool ShouldInstallAimPlaceholderText() const;
+
+  // Returns true if the Contextual Tasks placeholder text should be installed
+  // instead of the DSE placeholder text.
+  bool ShouldInstallContextualTasksPlaceholderText() const;
+
+  // Records an impression of the AIM hint text.
+  void RecordAimHintImpression();
+
+  // Returns the AI Mode page action icon view, if present, or nullptr if the
+  // view doesn't exist.
+  IconLabelBubbleView* GetAiModePageActionIconView() const;
+
+  // Helper for updating the text in the Omnibox based on current focus state
+  // and whether the user is currently on a "contextual tasks" page.
+  void UpdateTextForContextualTasksPage();
 
   // When true, the location bar view is read only and also is has a slightly
   // different presentation (smaller font size). This is used for popups.
   bool popup_window_mode_;
 
-  // Owns either an OmniboxPopupViewViews or an OmniboxPopupViewWebUI.
-  std::unique_ptr<OmniboxPopupView> popup_view_;
-  base::CallbackListSubscription popup_view_opened_subscription_;
-
   // Selection persisted across temporary text changes, like popup suggestions.
-  std::vector<gfx::Range> saved_temporary_selection_ = {{}};
+  gfx::Range saved_temporary_selection_;
 
   // Holds the user's selection across focus changes.  There is only a saved
   // selection if this range IsValid().
-  std::vector<gfx::Range> saved_selection_for_focus_change_;
+  gfx::Range saved_selection_for_focus_change_;
 
   // Tracking state before and after a possible change.
   State state_before_change_;
@@ -370,6 +424,10 @@ class OmniboxViewViews
   // We select in response to a click that focuses the omnibox, but we defer
   // until release, setting this variable back to false if we saw a drag, to
   // allow the user to select just a portion of the text.
+  //
+  // This also controls whether we trigger zero-prefix suggestions on mouse
+  // release, potentially presenting the popup, which we don't want to do if the
+  // user made a selection via a click-drag gesture.
   bool select_all_on_mouse_release_ = false;
 
   // Indicates if we want to select all text in the omnibox when we get a
@@ -396,12 +454,12 @@ class OmniboxViewViews
 
   // The state machine for logging the Omnibox.CharTypedToRepaintLatency
   // histogram.
-  enum {
-    NOT_ACTIVE,           // Not currently tracking a char typed event.
-    CHAR_TYPED,           // Character was typed.
-    ON_PAINT_CALLED,      // Character was typed and OnPaint() called.
-    COMPOSITING_COMMIT,   // Compositing was committed after OnPaint().
-    COMPOSITING_STARTED,  // Compositing was started.
+  enum class LatencyHistogramState {
+    kNotActive,           // Not currently tracking a char typed event.
+    kCharTyped,           // Character was typed.
+    kOnPaintCalled,       // Character was typed and OnPaint() called.
+    kCompositingCommit,   // Compositing was committed after OnPaint().
+    kCompositingStarted,  // Compositing was started.
   } latency_histogram_state_;
 
   // The currently selected match, if any, with additional labelling text
@@ -410,10 +468,22 @@ class OmniboxViewViews
   // "cats are liquid search suggestion".
   std::u16string friendly_suggestion_text_;
 
+  // Cached clipboard text for paste-and-go.
+  std::u16string clipboard_text_;
+
   // The number of added labelling characters before editable text begins.
   // For example,  "Google https://google.com location from history",
   // this is set to 7 (the length of "Google ").
   int friendly_suggestion_text_prefix_length_;
+
+  // Used to track whether focus indicators have been changed to show the AI
+  // mode page action icon as focused. Only used when keyboard accessibility is
+  // disabled (which currently only happens on Mac).
+  bool aim_page_action_icon_has_fake_focus_ = false;
+
+  // Used to track whether the AIM hint has been shown during a single focus
+  // session (omnibox focused -> omnibox blurred).
+  bool aim_hint_shown_ = false;
 
   base::ScopedObservation<ui::Compositor, ui::CompositorObserver>
       scoped_compositor_observation_{this};

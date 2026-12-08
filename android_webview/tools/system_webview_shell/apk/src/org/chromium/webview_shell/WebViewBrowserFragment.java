@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Browser;
+import android.text.TextUtils;
 import android.util.SparseArray;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -48,7 +49,10 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.fragment.app.Fragment;
+import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewClientCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.Log;
@@ -114,7 +118,8 @@ public class WebViewBrowserFragment extends Fragment {
 
     // Each time we make a request, store it here with an int key. onRequestPermissionsResult will
     // look up the request in order to grant the approprate permissions.
-    private SparseArray<PermissionRequest> mPendingRequests = new SparseArray<PermissionRequest>();
+    private final SparseArray<PermissionRequest> mPendingRequests =
+            new SparseArray<PermissionRequest>();
     private int mNextRequestKey;
 
     // Permit any number of slashes, since chromium seems to canonicalize bad values.
@@ -140,8 +145,8 @@ public class WebViewBrowserFragment extends Fragment {
     // Work around our wonky API by wrapping a geo permission prompt inside a regular
     // PermissionRequest.
     private static class GeoPermissionRequest extends PermissionRequest {
-        private String mOrigin;
-        private GeolocationPermissions.Callback mCallback;
+        private final String mOrigin;
+        private final GeolocationPermissions.Callback mCallback;
 
         public GeoPermissionRequest(String origin, GeolocationPermissions.Callback callback) {
             mOrigin = origin;
@@ -174,7 +179,7 @@ public class WebViewBrowserFragment extends Fragment {
     // For simplicity, also treat the read access needed for file:// URLs as a regular
     // PermissionRequest.
     private class FilePermissionRequest extends PermissionRequest {
-        private String mOrigin;
+        private final String mOrigin;
 
         public FilePermissionRequest(String origin) {
             mOrigin = origin;
@@ -207,7 +212,7 @@ public class WebViewBrowserFragment extends Fragment {
 
     /** Background Async Task to download file */
     static class DownloadFileFromURL extends AsyncTask<String> {
-        private String mFileUrl;
+        private final String mFileUrl;
         private String mNameOfFile;
         private static final String DEFAULT_FILE_NAME = "default-filename";
         private static final int BUFFER_SIZE = 8 * 1024; // 8 KB
@@ -238,28 +243,29 @@ public class WebViewBrowserFragment extends Fragment {
                         NetworkTrafficAnnotationTag.createComplete(
                                 "android_webview_shell",
                                 """
-                    semantics {
-                      sender: "WebViewBrowserFragment (Android)"
-                      description:
-                        "Downloads files as specified by the shell browser."
-                      trigger: "User interations within the browser, causing a download"
-                      data: "No additional data."
-                      destination: LOCAL
-                      internal {
-                        contacts {
-                          email: "avvall@chromium.org"
-                        }
-                      }
-                      user_data {
-                        type: NONE
-                      }
-                      last_reviewed: "2024-07-25"
-                    }
-                    policy {
-                      cookies_allowed: NO
-                      setting: "This feature can not be disabled."
-                      policy_exception_justification: "Not implemented."
-                    }""");
+                                semantics {
+                                  sender: "WebViewBrowserFragment (Android)"
+                                  description:
+                                    "Downloads files as specified by the shell browser."
+                                  trigger: "User interations within the browser, causing a download"
+                                  data: "No additional data."
+                                  destination: LOCAL
+                                  internal {
+                                    contacts {
+                                      email: "avvall@chromium.org"
+                                    }
+                                  }
+                                  user_data {
+                                    type: NONE
+                                  }
+                                  last_reviewed: "2024-07-25"
+                                }
+                                policy {
+                                  cookies_allowed: NO
+                                  setting: "This feature can not be disabled."
+                                  policy_exception_justification: "Not implemented."
+                                }\
+                                """);
                 URL url = new URL(mFileUrl);
                 URLConnection connection = ChromiumNetworkAdapter.openConnection(url, annotation);
                 connection.connect();
@@ -364,21 +370,30 @@ public class WebViewBrowserFragment extends Fragment {
     @Override
     public void onSaveInstanceState(Bundle savedInstanceState) {
         super.onSaveInstanceState(savedInstanceState);
-        // Deliberately don't catch TransactionTooLargeException here.
-        mWebView.saveState(savedInstanceState);
 
-        // TODO(timav): Remove this hack after http://crbug.com/626202 is fixed.
-        // Drop the saved state of it is too long since Android N and above
-        // can't handle large states without a crash.
-        byte[] webViewState = savedInstanceState.getByteArray(SAVE_RESTORE_STATE_KEY);
-        if (webViewState != null && webViewState.length > MAX_STATE_LENGTH) {
-            savedInstanceState.remove(SAVE_RESTORE_STATE_KEY);
-            String message =
-                    String.format(
-                            Locale.US,
-                            "Can't save state: %dkb is too long",
-                            webViewState.length / 1024);
-            Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show();
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SAVE_STATE)) {
+            WebViewCompat.saveState(
+                    mWebView,
+                    savedInstanceState,
+                    MAX_STATE_LENGTH,
+                    /* includeForwardState= */ true);
+        } else {
+            // Deliberately don't catch TransactionTooLargeException here.
+            mWebView.saveState(savedInstanceState);
+
+            // TODO(timav): Remove this hack after http://crbug.com/626202 is fixed.
+            // Drop the saved state of it is too long since Android N and above
+            // can't handle large states without a crash.
+            byte[] webViewState = savedInstanceState.getByteArray(SAVE_RESTORE_STATE_KEY);
+            if (webViewState != null && webViewState.length > MAX_STATE_LENGTH) {
+                savedInstanceState.remove(SAVE_RESTORE_STATE_KEY);
+                String message =
+                        String.format(
+                                Locale.US,
+                                "Can't save state: %dkb is too long",
+                                webViewState.length / 1024);
+                Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -406,7 +421,7 @@ public class WebViewBrowserFragment extends Fragment {
                     }
                 };
         WebSettings settings = webview.getSettings();
-        initializeSettings(settings);
+        initializeSettings(settings, requireContext());
         // Third party cookies are off by default on L+;
         // turn them on for consistency with normal browsers.
         CookieManager.getInstance().setAcceptThirdPartyCookies(webview, true);
@@ -642,6 +657,14 @@ public class WebViewBrowserFragment extends Fragment {
         hideKeyboard(mUrlBar);
     }
 
+    @Nullable
+    public String getUrlFromUrlBar() {
+        String url = mUrlBar.getText().toString();
+
+        if (TextUtils.isEmpty(url)) return null;
+        return url;
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -650,10 +673,11 @@ public class WebViewBrowserFragment extends Fragment {
     // setGeolocationDatabasePath deprecated in api level 24,
     // but we still use it because we support api level 19 and up.
     @SuppressWarnings("deprecation")
-    private void initializeSettings(WebSettings settings) {
+    // This is public and static so it can be reused between activities for consistent settings.
+    public static void initializeSettings(WebSettings settings, Context context) {
         File geolocation = null;
         try (StrictModeContext ignored = StrictModeContext.allowDiskWrites()) {
-            geolocation = requireContext().getDir("geolocation", 0);
+            geolocation = context.getDir("geolocation", 0);
         }
 
         settings.setJavaScriptEnabled(true);
@@ -673,6 +697,10 @@ public class WebViewBrowserFragment extends Fragment {
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING);
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PAYMENT_REQUEST)) {
+            WebSettingsCompat.setPaymentRequestEnabled(settings, true);
+        }
     }
 
     private void loadUrl(String url) {

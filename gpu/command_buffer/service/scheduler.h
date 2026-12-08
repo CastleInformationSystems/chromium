@@ -16,9 +16,9 @@
 #include "base/time/time.h"
 #include "gpu/command_buffer/common/scheduling_priority.h"
 #include "gpu/command_buffer/common/sync_token.h"
+#include "gpu/command_buffer/service/gpu_command_buffer_service_export.h"
 #include "gpu/command_buffer/service/sequence_id.h"
 #include "gpu/command_buffer/service/task_graph.h"
-#include "gpu/gpu_export.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
 
 namespace base {
@@ -27,9 +27,9 @@ class SingleThreadTaskRunner;
 
 namespace gpu {
 
-class GPU_EXPORT Scheduler {
+class GPU_COMMAND_BUFFER_SERVICE_EXPORT Scheduler {
  public:
-  struct GPU_EXPORT Task {
+  struct GPU_COMMAND_BUFFER_SERVICE_EXPORT Task {
     // Use the signature with TaskCallback if the task needs to determine when
     // to release fence sync during task execution. Please also see comments of
     // TaskCallback.
@@ -71,7 +71,7 @@ class GPU_EXPORT Scheduler {
     ReportingCallback report_callback;
   };
 
-  struct GPU_EXPORT ScopedSetSequencePriority {
+  struct GPU_COMMAND_BUFFER_SERVICE_EXPORT ScopedSetSequencePriority {
    public:
     ScopedSetSequencePriority(Scheduler* scheduler,
                               SequenceId sequence_id,
@@ -181,7 +181,8 @@ class GPU_EXPORT Scheduler {
 
   // All public methods except constructor must be accessed under TaskGraph's
   // lock. Please see locking annotation of individual methods.
-  class GPU_EXPORT Sequence : public TaskGraph::Sequence {
+  class GPU_COMMAND_BUFFER_SERVICE_EXPORT Sequence
+      : public TaskGraph::Sequence {
    public:
     Sequence(
         Scheduler* scheduler,
@@ -285,11 +286,38 @@ class GPU_EXPORT Scheduler {
     SchedulingPriority current_priority_ GUARDED_BY(lock());
   };
 
+  // Each thread will have its own priority queue to schedule sequences
+  // created on that thread.
+  struct PerThreadState {
+    PerThreadState();
+    PerThreadState(PerThreadState&&);
+    ~PerThreadState();
+    PerThreadState& operator=(PerThreadState&&);
+
+    // Keep track of the number of sequences that post tasks to this thread, to
+    // determine when map entries can be pruned.
+    int num_sequences = 0;
+
+    // Sorted list of SchedulingState that contains sequences that Runnable. Is
+    // only used so that GetSortedRunnableSequences does not have to re-allocate
+    // a vector. It is rebuilt at each call to GetSortedRunnableSequences.
+    std::vector<SchedulingState> sorted_sequences;
+
+    // Indicates if the scheduler is actively running tasks on this thread.
+    bool running = false;
+
+    // Indicates when the next task run was scheduled
+    base::TimeTicks run_next_task_scheduled;
+  };
+
   base::Lock& lock() const LOCK_RETURNED(task_graph_.lock()) {
     return task_graph_.lock();
   }
 
   Sequence* GetSequence(SequenceId sequence_id)
+      EXCLUSIVE_LOCKS_REQUIRED(lock());
+
+  PerThreadState& GetThreadState(base::SingleThreadTaskRunner* task_runner)
       EXCLUSIVE_LOCKS_REQUIRED(lock());
 
   void ScheduleTaskHelper(Scheduler::Task task)
@@ -299,8 +327,7 @@ class GPU_EXPORT Scheduler {
 
   // Returns a sorted list of runnable sequences.
   const std::vector<SchedulingState>& GetSortedRunnableSequences(
-      base::SingleThreadTaskRunner* task_runner)
-      EXCLUSIVE_LOCKS_REQUIRED(lock());
+      PerThreadState& thread_state) EXCLUSIVE_LOCKS_REQUIRED(lock());
 
   // Returns true if there are *any* unblocked tasks in sequences assigned to
   // |task_runner|. This is used to decide if RunNextTask needs to be
@@ -342,25 +369,6 @@ class GPU_EXPORT Scheduler {
 
   base::MetricsSubSampler metrics_subsampler_ GUARDED_BY(lock());
 
-  // Each thread will have its own priority queue to schedule sequences
-  // created on that thread.
-  struct PerThreadState {
-    PerThreadState();
-    PerThreadState(PerThreadState&&);
-    ~PerThreadState();
-    PerThreadState& operator=(PerThreadState&&);
-
-    // Sorted list of SchedulingState that contains sequences that Runnable. Is
-    // only used so that GetSortedRunnableSequences does not have to re-allocate
-    // a vector. It is rebuilt at each call to GetSortedRunnableSequences.
-    std::vector<SchedulingState> sorted_sequences;
-
-    // Indicates if the scheduler is actively running tasks on this thread.
-    bool running = false;
-
-    // Indicates when the next task run was scheduled
-    base::TimeTicks run_next_task_scheduled;
-  };
   base::flat_map<base::SingleThreadTaskRunner*, PerThreadState>
       per_thread_state_map_ GUARDED_BY(lock());
 

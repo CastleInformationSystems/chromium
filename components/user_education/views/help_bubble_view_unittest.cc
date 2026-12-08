@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/mock_callback.h"
@@ -34,6 +33,7 @@
 #include "ui/views/interaction/interaction_test_util_views.h"
 #include "ui/views/layout/flex_layout_view.h"
 #include "ui/views/layout/layout_types.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/views/test/widget_test.h"
@@ -44,7 +44,8 @@ namespace user_education {
 
 namespace {
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kTestElementId);
-const ui::ElementContext kTestElementContext{1};
+constexpr ui::ElementContext kTestElementContext =
+    ui::ElementContext::CreateFakeContextForTesting(1);
 constexpr gfx::Rect kWidgetBounds{400, 200, 200, 200};
 }  // namespace
 
@@ -350,7 +351,7 @@ class HelpBubbleViewsTest : public HelpBubbleViewTest {
     help_bubble_ = CreateHelpBubble(std::move(params), test_element_.get());
 
     // CreateHelpBubble() will trigger an asynchronous autosize task.
-    views::test::RunScheduledLayout(help_bubble_->bubble_view());
+    views::test::RunScheduledLayout(help_bubble_->bubble_view_for_testing());
   }
 
   void TearDown() override {
@@ -360,7 +361,7 @@ class HelpBubbleViewsTest : public HelpBubbleViewTest {
 
  protected:
   gfx::Rect GetHelpBubbleAnchorRect() const {
-    return help_bubble_->bubble_view()->GetAnchorRect();
+    return help_bubble_->bubble_view_for_testing()->GetAnchorRect();
   }
 
   std::unique_ptr<ui::test::TestElement> test_element_;
@@ -426,7 +427,9 @@ TEST_F(HelpBubbleViewsTest, AnchorRectOverlapsEdge) {
 
   // Bubble may have mirrored horizontally. Check which orientation it's in and
   // verify the position is appropriate to the new anchor region.
-  switch (help_bubble_->bubble_view()->GetBubbleFrameView()->GetArrow()) {
+  switch (help_bubble_->bubble_view_for_testing()
+              ->GetBubbleFrameView()
+              ->GetArrow()) {
     case views::BubbleBorder::RIGHT_CENTER:
       EXPECT_LT(help_bubble_bounds.x(), old_bounds.x());
       EXPECT_LT(help_bubble_bounds.right(), kNewAnchorBounds.x());
@@ -503,20 +506,20 @@ TEST_F(HelpBubbleViewsTest, MoveAnchorWidget) {
 
 TEST_F(HelpBubbleViewsTest, RootViewAccessibleName) {
   ui::AXNodeData root_view_data;
-  help_bubble_->bubble_view()
+  help_bubble_->bubble_view_for_testing()
       ->GetWidget()
       ->GetRootView()
       ->GetViewAccessibility()
       .GetAccessibleNodeData(&root_view_data);
   EXPECT_EQ(
       root_view_data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-      help_bubble_->bubble_view()->GetAccessibleWindowTitle());
+      help_bubble_->bubble_view_for_testing()->GetAccessibleWindowTitle());
 }
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
 TEST_F(HelpBubbleViewsTest, MinimizeAnchorWidget) {
   views::test::WidgetDestroyedWaiter waiter(
-      help_bubble_->bubble_view()->GetWidget());
+      help_bubble_->bubble_view_for_testing()->GetWidget());
   widget_->Minimize();
   waiter.Wait();
 }

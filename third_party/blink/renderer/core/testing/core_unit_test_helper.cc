@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 
 #include "services/network/public/cpp/web_sandbox_flags.h"
+#include "skia/ext/font_utils.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -64,10 +65,18 @@ LocalFrame* SingleChildLocalFrameClient::CreateFrame(
   auto policy_container = std::make_unique<PolicyContainer>(
       dummy_host.Unbind(), std::move(policy_container_data));
 
+  std::unique_ptr<base::UnguessableToken> sandbox_origin_token;
+  if ((policy_container->GetPolicies().sandbox_flags &
+       network::mojom::blink::WebSandboxFlags::kOrigin) !=
+      network::mojom::blink::WebSandboxFlags::kNone) {
+    sandbox_origin_token = std::make_unique<base::UnguessableToken>(
+        base::UnguessableToken::Create());
+  }
+
   child->Init(/*opener=*/nullptr, DocumentToken(), std::move(policy_container),
               parent_frame->DomWindow()->GetStorageKey(),
               /*document_ukm_source_id=*/ukm::kInvalidSourceId,
-              /*creator_base_url=*/KURL());
+              /*creator_base_url=*/KURL(), std::move(sandbox_origin_token));
 
   return child;
 }
@@ -119,7 +128,7 @@ const Node* RenderingTest::HitTest(int x, int y) {
   return result.InnerNode();
 }
 
-HitTestResult::NodeSet RenderingTest::RectBasedHitTest(
+const HitTestResult::NodeSet& RenderingTest::RectBasedHitTest(
     const PhysicalRect& rect) {
   HitTestLocation location(rect);
   HitTestResult result(
@@ -133,6 +142,7 @@ HitTestResult::NodeSet RenderingTest::RectBasedHitTest(
 
 void RenderingTest::SetUp() {
   GetChromeClient().SetUp();
+  skia::InitializeFontRendering();
   SetupPageWithClients(&GetChromeClient(), local_frame_client_,
                        SettingOverrider());
   EXPECT_TRUE(
@@ -161,7 +171,7 @@ void RenderingTest::TearDown() {
 
 void RenderingTest::SetChildFrameHTML(const String& html) {
   ChildDocument().SetBaseURLOverride(KURL("http://test.com"));
-  ChildDocument().body()->setInnerHTML(html, ASSERT_NO_EXCEPTION);
+  ChildDocument().body()->SetInnerHTMLWithoutTrustedTypes(html);
 
   // Setting HTML implies the frame loads contents, so we need to advance the
   // state machine to leave the initial empty document state.

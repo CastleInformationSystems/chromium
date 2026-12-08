@@ -9,6 +9,7 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "base/functional/callback_forward.h"
@@ -20,7 +21,7 @@
 #include "ui/accessibility/platform/ax_unique_id.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/views_export.h"
 
@@ -90,7 +91,9 @@ class VIEWS_EXPORT AXVirtualView : public ViewAccessibility,
   // The virtual views are deleted.
   void RemoveAllChildViews();
 
-  const AXVirtualViews& children() const { return children_; }
+  // Stored in ViewAccessibility because both real views and virtual views can
+  // own virtual children, so the storage is shared in the base class.
+  const AXVirtualViews& children() const { return virtual_children_; }
 
   // Returns the parent ViewAccessibility if the parent is a real View and not
   // an AXVirtualView. Returns nullptr otherwise.
@@ -122,6 +125,13 @@ class VIEWS_EXPORT AXVirtualView : public ViewAccessibility,
   const char* GetViewClassName() const;
   gfx::NativeViewAccessible GetNativeObject() const override;
 
+  Widget* GetWidget() const override;
+  // TODO(crbug.com/40672441): Rename to GetParent once ViewsAX is completed and
+  // AXVirtualView no longer needs to extend AXPlatformNodeDelegate.
+  ViewAccessibility* GetViewAccessibilityParent() const override;
+
+  std::string GetDebugString() const override;
+
   // ui::AXPlatformNodeDelegate. Note that
   // - Some of these functions have Mac-specific implementations in
   //   ax_virtual_view_mac.mm.
@@ -148,6 +158,7 @@ class VIEWS_EXPORT AXVirtualView : public ViewAccessibility,
   bool AccessibilityPerformAction(const ui::AXActionData& data) override;
   bool ShouldIgnoreHoveredStateForTesting() override;
   bool IsOffscreen() const override;
+  ui::AXPlatformNodeId GetUniqueId() const override;
   gfx::AcceleratedWidget GetTargetForNativeAccessibilityEvent() override;
   std::vector<int32_t> GetColHeaderNodeIds() const override;
   std::vector<int32_t> GetColHeaderNodeIds(int col_index) const override;
@@ -162,7 +173,7 @@ class VIEWS_EXPORT AXVirtualView : public ViewAccessibility,
   ViewAXPlatformNodeDelegate* GetDelegate() const;
 
   // Gets or creates a wrapper suitable for use with tree sources.
-  AXVirtualViewWrapper* GetOrCreateWrapper(views::AXAuraObjCache* cache);
+  AXAuraObjWrapper* GetOrCreateWrapper(AXAuraObjCache* cache) override;
 
   // Handle a request from assistive technology to perform an action on this
   // virtual view. Returns true on success, but note that the success/failure is
@@ -203,9 +214,6 @@ class VIEWS_EXPORT AXVirtualView : public ViewAccessibility,
   void NotifyDataChanged() override;
   void UpdateFocusableState() override;
   void UpdateInvisibleState() override;
-  void OnWidgetClosing(Widget* widget) override;
-  void OnWidgetDestroyed(Widget* widget) override;
-  void OnWidgetUpdated(Widget* widget, Widget* old_widget) override;
   void UpdateReadyToNotifyEvents() override;
   void UpdateIgnoredState() override;
   void SetIsEnabled(bool enabled) override;
@@ -258,9 +266,6 @@ class VIEWS_EXPORT AXVirtualView : public ViewAccessibility,
   // Weak. Owns us if not nullptr.
   // Either |parent_view_| or |virtual_parent_view_| should be set but not both.
   raw_ptr<AXVirtualView> virtual_parent_view_ = nullptr;
-
-  // We own our children.
-  AXVirtualViews children_;
 
   // The AXAuraObjCache that owns the AXVirtualViewWrapper associated with
   // this object, if any.

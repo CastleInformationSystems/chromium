@@ -3,22 +3,23 @@
 // found in the LICENSE file.
 
 // clang-format off
-import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import type {SettingsSecurityPageElement} from 'chrome://settings/lazy_load.js';
+import {ContentSetting, ContentSettingsTypes, DefaultSettingSource, SiteSettingsBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
 import {HttpsFirstModeSetting, SafeBrowsingSetting} from 'chrome://settings/lazy_load.js';
-import type {SettingsPrefsElement, SettingsToggleButtonElement} from 'chrome://settings/settings.js';
-import {HatsBrowserProxyImpl, CrSettingsPrefs, MetricsBrowserProxyImpl, OpenWindowProxyImpl, PrivacyElementInteractions, PrivacyPageBrowserProxyImpl, resetRouterForTesting, Router, routes, SafeBrowsingInteractions, SecureDnsMode, SecurityPageInteraction} from 'chrome://settings/settings.js';
+import type {CrLinkRowElement, SettingsToggleButtonElement} from 'chrome://settings/settings.js';
+import {loadTimeData, MetricsBrowserProxyImpl, OpenWindowProxyImpl, PrivacyElementInteractions, PrivacyPageBrowserProxyImpl, resetRouterForTesting, Router, routes, SafeBrowsingInteractions, SecureDnsMode} from 'chrome://settings/settings.js';
 import {assertEquals, assertFalse, assertTrue, assertNotEquals} from 'chrome://webui-test/chai_assert.js';
 import {isChildVisible, eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 
-import {TestHatsBrowserProxy} from './test_hats_browser_proxy.js';
 import {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
+import {createContentSettingTypeToValuePair, createDefaultContentSetting, createSiteSettingsPrefs} from './test_util.js';
 
 import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
 
 import {TestPrivacyPageBrowserProxy} from './test_privacy_page_browser_proxy.js';
+import {TestSiteSettingsBrowserProxy} from './test_site_settings_browser_proxy.js';
 
 // clang-format on
 
@@ -86,17 +87,6 @@ suite('Main', function() {
     Router.getInstance().navigateTo(routes.BASIC);
   });
 
-  test('ChromeRootStorePage', function() {
-    // Chrome Root Store Help link should not be present since
-    // kEnableCertManagementUIV2 feature flag is enabled by
-    // SettingsSecurityPageTest constructor.
-    // TODO(crbug.com/40928765): remove this comment once the feature flag is
-    // set to default enabled.
-    const row =
-        page.shadowRoot!.querySelector<HTMLElement>('#chromeCertificates');
-    assertFalse(!!row, 'Chrome Root Store Help Center link unexpectedly found');
-  });
-
   test('ManageCertificatesClick', async function() {
     page.shadowRoot!.querySelector<HTMLElement>(
                         '#manageCertificatesLinkRow')!.click();
@@ -109,11 +99,11 @@ suite('Main', function() {
   });
 
   test('ManageSecurityKeysSubpageVisible', function() {
-    assertTrue(isChildVisible(page, '#security-keys-subpage-trigger'));
+    assertTrue(isChildVisible(page, '#securityKeysSubpageTrigger'));
   });
 
   test('ManageSecurityKeysPhonesSubpageHidden', function() {
-    assertFalse(isChildVisible(page, '#security-keys-phones-subpage-trigger'));
+    assertFalse(isChildVisible(page, '#securityKeysPhonesSubpageTrigger'));
   });
 
   // Tests that changing the HTTPS-First Mode setting sets the associated pref,
@@ -158,7 +148,7 @@ suite('Main', function() {
         '#httpsFirstModeEnabledStrict');
     assertTrue(!!radioButton);
     radioButton.click();
-    await eventToPromise('selected-changed', radioGroup);
+    await eventToPromise('change', radioGroup);
     assertEquals(
         HttpsFirstModeSetting.ENABLED_FULL,
         page.getPref('generated.https_first_mode_enabled').value);
@@ -168,7 +158,7 @@ suite('Main', function() {
         '#httpsFirstModeEnabledBalanced');
     assertTrue(!!radioButton);
     radioButton.click();
-    await eventToPromise('selected-changed', radioGroup);
+    await eventToPromise('change', radioGroup);
     assertEquals(
         HttpsFirstModeSetting.ENABLED_BALANCED,
         page.getPref('generated.https_first_mode_enabled').value);
@@ -181,17 +171,6 @@ suite('Main', function() {
     assertEquals(
         HttpsFirstModeSetting.DISABLED,
         page.getPref('generated.https_first_mode_enabled').value);
-  });
-
-  // Test that clicking the V8 security row navigates to the setting page.
-  test('NavigateToV8Setting', function() {
-    const link =
-        page.shadowRoot!.querySelector<HTMLElement>('#v8-setting-link');
-    assertTrue(!!link);
-    link.click();
-    assertEquals(
-        routes.SITE_SETTINGS_JAVASCRIPT_OPTIMIZER,
-        Router.getInstance().getCurrentRoute());
   });
 
   // Tests that the correct Advanced Protection sublabel is used when the
@@ -237,95 +216,6 @@ suite('Main', function() {
   // </if>
 });
 
-suite('SecurityPageHappinessTrackingSurveys', function() {
-  let testHatsBrowserProxy: TestHatsBrowserProxy;
-  let settingsPrefs: SettingsPrefsElement;
-  let page: SettingsSecurityPageElement;
-
-  suiteSetup(function() {
-    settingsPrefs = document.createElement('settings-prefs');
-    return CrSettingsPrefs.initialized;
-  });
-
-  setup(function() {
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-
-    testHatsBrowserProxy = new TestHatsBrowserProxy();
-    HatsBrowserProxyImpl.setInstance(testHatsBrowserProxy);
-
-    page = document.createElement('settings-security-page');
-    page.prefs = settingsPrefs.prefs;
-    document.body.appendChild(page);
-    testHatsBrowserProxy.reset();
-    Router.getInstance().navigateTo(routes.SECURITY);
-    return flushTasks();
-  });
-
-  teardown(function() {
-    page.remove();
-    Router.getInstance().navigateTo(routes.BASIC);
-  });
-
-  test('SecurityPageSwitchRouteCallsHatsProxy', async function() {
-    const t1 = 10000;
-    testHatsBrowserProxy.setNow(t1);
-    window.dispatchEvent(new Event('focus'));
-
-    const t2 = 20000;
-    testHatsBrowserProxy.setNow(t2);
-    window.dispatchEvent(new Event('blur'));
-
-    // Switch tabs within the settings page.
-    Router.getInstance().navigateTo(routes.PRIVACY);
-
-    const args =
-        await testHatsBrowserProxy.whenCalled('securityPageHatsRequest');
-
-    // Verify that the method securityPageHatsRequest was called and the time
-    // the user spent on the security page was logged correctly.
-    const expectedTotalTimeInFocus = t2 - t1;
-    assertEquals(expectedTotalTimeInFocus, args[2]);
-  });
-
-  test('SecurityPageBeforeUnloadCallsHatsProxy', async function() {
-    // Interact with the security page.
-    page.$.safeBrowsingEnhanced.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
-
-    const t1 = 10000;
-    testHatsBrowserProxy.setNow(t1);
-    window.dispatchEvent(new Event('focus'));
-
-    const t2 = 20000;
-    testHatsBrowserProxy.setNow(t2);
-    window.dispatchEvent(new Event('blur'));
-
-    const t3 = 60000;
-    testHatsBrowserProxy.setNow(t3);
-    window.dispatchEvent(new Event('focus'));
-
-    const t4 = 80000;
-    testHatsBrowserProxy.setNow(t4);
-    window.dispatchEvent(new Event('blur'));
-
-    // Fire the beforeunload event to simulate closing the page.
-    window.dispatchEvent(new Event('beforeunload'));
-
-    const args =
-        await testHatsBrowserProxy.whenCalled('securityPageHatsRequest');
-
-    // Verify the latest interaction type.
-    assertEquals(SecurityPageInteraction.RADIO_BUTTON_ENHANCED_CLICK, args[0]);
-
-    // Verify the safe browsing state on open.
-    assertEquals(SafeBrowsingSetting.STANDARD, args[1]);
-
-    // Verify the time the user spend on the security page.
-    const expectedTotalTimeInFocus = t2 - t1 + t4 - t3;
-    assertEquals(expectedTotalTimeInFocus, args[2]);
-  });
-});
-
 suite('FlagsDisabled', function() {
   let page: SettingsSecurityPageElement;
   let testMetricsBrowserProxy: TestMetricsBrowserProxy;
@@ -337,9 +227,6 @@ suite('FlagsDisabled', function() {
       enableSecurityKeysSubpage: false,
       enableHashPrefixRealTimeLookups: false,
       enableHttpsFirstModeNewSettings: false,
-      enableCertManagementUIV2: false,
-      enableEsbAiStringUpdate: false,
-      enablePasswordLeakToggleMove: false,
       extendedReportingRemovePrefDependency: false,
       hashPrefixRealTimeLookupsSamplePing: false,
     });
@@ -371,23 +258,6 @@ suite('FlagsDisabled', function() {
     page.remove();
   });
 
-  // <if expr="is_macosx or is_win">
-  test('NativeCertificateManager', function() {
-    page.shadowRoot!.querySelector<HTMLElement>(
-                        '#manageCertificatesLinkRow')!.click();
-    return testPrivacyBrowserProxy.whenCalled('showManageSslCertificates');
-  });
-  // </if>
-
-  test('ChromeRootStorePage', async function() {
-    const row =
-        page.shadowRoot!.querySelector<HTMLElement>('#chromeCertificates');
-    assertTrue(!!row);
-    row.click();
-    const url = await openWindowProxy.whenCalled('openUrl');
-    assertEquals(url, loadTimeData.getString('chromeRootStoreHelpCenterURL'));
-  });
-
   test('LogManageCertificatesClick', async function() {
     page.shadowRoot!.querySelector<HTMLElement>(
                         '#manageCertificatesLinkRow')!.click();
@@ -397,42 +267,8 @@ suite('FlagsDisabled', function() {
   });
 
   test('ManageSecurityKeysSubpageHidden', function() {
-    assertFalse(isChildVisible(page, '#security-keys-subpage-trigger'));
+    assertFalse(isChildVisible(page, '#securityKeysSubpageTrigger'));
   });
-
-  // On modern versions of Windows the security keys subpage will be disabled
-  // because Windows manages that itself, but a link to the subpage for
-  // managing phones as security keys will be included when hybrid linking is
-  // enabled.
-  // TODO(crbug.com/372493822): remove these tests when hybrid linking flag is
-  // removed.
-  // <if expr="is_win">
-  test(
-      'ManageSecurityKeysPhonesSubpage_HybridLinkingEnabled', async function() {
-        loadTimeData.overrideValues({enableSecurityKeysManagePhones: true});
-        await createPage();
-        resetRouterForTesting();
-
-        const triggerId = '#security-keys-phones-subpage-trigger';
-        assertTrue(isChildVisible(page, triggerId));
-        page.shadowRoot!.querySelector<HTMLElement>(triggerId)!.click();
-        flush();
-        assertEquals(
-            routes.SECURITY_KEYS_PHONES,
-            Router.getInstance().getCurrentRoute());
-      });
-
-  test(
-      'ManageSecurityKeysPhonesSubpage_HybridLinkingDisabled',
-      async function() {
-        loadTimeData.overrideValues({enableSecurityKeysManagePhones: false});
-        await createPage();
-        resetRouterForTesting();
-
-        const triggerId = '#security-keys-phones-subpage-trigger';
-        assertFalse(isChildVisible(page, triggerId));
-      });
-  // </if>
 
   // Tests the old HTTPS-Only Mode toggle UI.
   // TODO(crbug.com/349860796): Remove this test once HttpsFirstBalancedMode is
@@ -562,7 +398,7 @@ suite('FlagsDisabled', function() {
     page.$.safeBrowsingStandard.click();
     assertFalse(safeBrowsingReportingToggle.disabled);
     page.$.safeBrowsingEnhanced.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
+    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
 
     assertTrue(safeBrowsingReportingToggle.disabled);
   });
@@ -603,59 +439,6 @@ suite('FlagsDisabled', function() {
         assertTrue(page.$.safeBrowsingStandard.expanded);
         assertTrue(isChildVisible(page, '#safeBrowsingReportingToggle'));
       });
-
-  // TODO(crbug.com/372743989): Remove the test once the EsbAiStringUpdate is
-  // fully launched. This tests the old string before the AI addition to the
-  // description.
-  test('EnhancedProtectionTextIsRendered', async () => {
-    const enhancedProtection = page.$.safeBrowsingEnhanced;
-    const epSubLabel = loadTimeData.getString('safeBrowsingEnhancedDesc');
-    assertEquals(epSubLabel, enhancedProtection.subLabel);
-
-    page.$.safeBrowsingEnhanced.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
-  });
-
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove is
-  // launched.
-  test(
-      'OldLearnMoreLinkPositionWithoutPasswordLeakToggleEnabled',
-      async function() {
-        assertFalse(loadTimeData.getBoolean('enablePasswordLeakToggleMove'));
-
-        // Make sure ESB Description is visible.
-        page.$.safeBrowsingEnhanced.$.expandButton.click();
-        await microtasksFinished();
-        assertTrue(page.$.safeBrowsingEnhanced.expanded);
-
-        assertFalse(isChildVisible(page, '#learnMoreLabelContainer'));
-        assertTrue(isChildVisible(page, '#learnMoreLabelContainerOld'));
-      });
-
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove is
-  // launched.
-  test('PasswordLeakToggleNotMoved', function() {
-    assertFalse(loadTimeData.getBoolean('enablePasswordLeakToggleMove'));
-    // Check that the password leak toggle is still under the safe browsing
-    // radio group.
-    assertTrue(isChildVisible(page, '#passwordsLeakToggleOld'));
-    // Check that the password leak toggle is not visible in the new section.
-    assertFalse(isChildVisible(page, '#passwordsLeakToggle'));
-  });
-
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove is
-  // launched.
-  test('ESBBulletExistsWithoutPasswordLeakToggle', async () => {
-    assertFalse(loadTimeData.getBoolean('enablePasswordLeakToggleMove'));
-
-    // Make sure ESB description is visible.
-    page.$.safeBrowsingEnhanced.$.expandButton.click();
-    await microtasksFinished();
-    assertTrue(page.$.safeBrowsingEnhanced.expanded);
-
-    // Password Leak bullet point should be visible.
-    assertTrue(isChildVisible(page, '#whenOnBulFive'));
-  });
 
 });
 
@@ -702,18 +485,6 @@ suite('SafeBrowsing', function() {
   test('SafeBrowsingRadio_InitialPrefOptionIsExpanded', function() {
     assertFalse(page.$.safeBrowsingEnhanced.expanded);
     assertTrue(page.$.safeBrowsingStandard.expanded);
-  });
-
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove is
-  // launched.
-  test('PasswordLeakToggleMoved', function() {
-    assertTrue(loadTimeData.getBoolean('enablePasswordLeakToggleMove'));
-    // Check that the password leak toggle is no longer under the safebrowsing
-    // radio group.
-    assertFalse(isChildVisible(page, '#passwordsLeakToggleOld'));
-    // Check that the password leak toggle is still visible on the page but now
-    // in the new section.
-    assertTrue(isChildVisible(page, '#passwordsLeakToggle'));
   });
 
   test('PasswordsLeakDetectionText', function() {
@@ -871,7 +642,7 @@ suite('SafeBrowsing', function() {
     const previous = page.prefs.safebrowsing.scout_reporting_enabled.value;
 
     page.$.safeBrowsingEnhanced.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
+    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
 
     assertTrue(
         page.prefs.safebrowsing.scout_reporting_enabled.value === previous);
@@ -882,7 +653,7 @@ suite('SafeBrowsing', function() {
     const previous = page.prefs.safebrowsing.scout_reporting_enabled.value;
 
     page.$.safeBrowsingDisabled.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
+    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
 
     // Previously selected option must remain opened.
     assertTrue(page.$.safeBrowsingStandard.expanded);
@@ -899,7 +670,7 @@ suite('SafeBrowsing', function() {
     const previous = page.prefs.profile.password_manager_leak_detection.value;
 
     page.$.safeBrowsingEnhanced.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
+    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
 
     assertTrue(
         page.prefs.profile.password_manager_leak_detection.value === previous);
@@ -941,7 +712,7 @@ suite('SafeBrowsing', function() {
         'recordSafeBrowsingInteractionHistogram');
     testMetricsBrowserProxy.resetResolver('recordAction');
     page.$.safeBrowsingEnhanced.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
+    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
     const [enhancedClickedResult, enhancedClickedAction] = await Promise.all([
       testMetricsBrowserProxy.whenCalled(
           'recordSafeBrowsingInteractionHistogram'),
@@ -994,7 +765,7 @@ suite('SafeBrowsing', function() {
         'recordSafeBrowsingInteractionHistogram');
     testMetricsBrowserProxy.resetResolver('recordAction');
     page.$.safeBrowsingDisabled.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
+    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
     const [disableClickedResult, disableClickedAction] = await Promise.all([
       testMetricsBrowserProxy.whenCalled(
           'recordSafeBrowsingInteractionHistogram'),
@@ -1029,7 +800,7 @@ suite('SafeBrowsing', function() {
     await flushTasks();
 
     page.$.safeBrowsingDisabled.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
+    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
     testMetricsBrowserProxy.resetResolver(
         'recordSafeBrowsingInteractionHistogram');
     testMetricsBrowserProxy.resetResolver('recordAction');
@@ -1093,32 +864,16 @@ suite('SafeBrowsing', function() {
     assertEquals(spSubLabel, standardProtection.subLabel);
   });
 
-  // TODO(crbug.com/372743989): Update test when EsbAiStringUpdate is fully
-  // launched.
-  test('EnhancedProtectionTextWithAI', async () => {
+  test('EnhancedProtectionText', async () => {
     const enhancedProtection = page.$.safeBrowsingEnhanced;
     const epSubLabel =
         loadTimeData.getString('safeBrowsingEnhancedDescUpdated');
     assertEquals(epSubLabel, enhancedProtection.subLabel);
 
     page.$.safeBrowsingEnhanced.click();
-    await eventToPromise('selected-changed', page.$.safeBrowsingRadioGroup);
+    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
     // Learn more label should be visible.
     assertTrue(isChildVisible(page, '#learnMoreLabelContainer'));
-  });
-
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove is
-  // launched.
-  test('ESBBulletRemovedWithPasswordLeakToggle', async () => {
-    assertTrue(loadTimeData.getBoolean('enablePasswordLeakToggleMove'));
-
-    // Make sure ESB description is visible.
-    page.$.safeBrowsingEnhanced.$.expandButton.click();
-    await microtasksFinished();
-    assertTrue(page.$.safeBrowsingEnhanced.expanded);
-
-    // Password Leak bullet point should be gone.
-    assertFalse(isChildVisible(page, '#whenOnBulFive'));
   });
 
   test('NoProtectionText', () => {
@@ -1156,22 +911,6 @@ suite('SafeBrowsing', function() {
     assertEquals(
         url, loadTimeData.getString('enhancedProtectionHelpCenterURL'));
   });
-
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove is
-  // launched.
-  test(
-      'NewLearnMoreLinkPositionWithPasswordLeakToggleEnabled',
-      async function() {
-        assertTrue(loadTimeData.getBoolean('enablePasswordLeakToggleMove'));
-
-        // Make sure ESB Description is visible.
-        page.$.safeBrowsingEnhanced.$.expandButton.click();
-        await microtasksFinished();
-        assertTrue(page.$.safeBrowsingEnhanced.expanded);
-
-        assertTrue(isChildVisible(page, '#learnMoreLabelContainer'));
-        assertFalse(isChildVisible(page, '#learnMoreLabelContainerOld'));
-      });
 
   // <if expr="_google_chrome">
   test('StandardProtectionDropdownWithProxyString', async () => {
@@ -1258,67 +997,78 @@ suite('SafeBrowsing', function() {
 
         assertTrue(isChildVisible(page, '#safeBrowsingReportingToggle'));
       });
+});
 
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove
-  // and SBER deprecation is launched.
-  test('StandardProtectionNoCollapse', async function() {
-    // The Standard Protection radio button should not have a dropdown when
-    // these two flags are BOTH enabled and when the PasswordLeakToggleMove
-    // feature is enabled.
-    loadTimeData.overrideValues({
-      extendedReportingRemovePrefDependency: true,
-      hashPrefixRealTimeLookupsSamplePing: true,
-    });
-    resetRouterForTesting();
+suite('JavascriptOptimizer', function() {
+  let page: SettingsSecurityPageElement;
+  let siteSettingsBrowserProxy: TestSiteSettingsBrowserProxy;
 
-    await resetPage();
-    assertTrue(page.$.safeBrowsingStandard.noCollapse);
+  setup(function() {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    siteSettingsBrowserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(siteSettingsBrowserProxy);
   });
 
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove
-  // and SBER deprecation is launched.
-  test('StandardProtectionCollapseVisibleCase1', async function() {
-    // The Standard Protection radio button should have a dropdown if any
-    // one of these flags are disabled.
-    loadTimeData.overrideValues({
-      extendedReportingRemovePrefDependency: false,
-      hashPrefixRealTimeLookupsSamplePing: true,
-    });
-    resetRouterForTesting();
-
-    await resetPage();
-    assertFalse(page.$.safeBrowsingStandard.noCollapse);
+  teardown(function() {
+    Router.getInstance().navigateTo(routes.BASIC);
   });
 
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove
-  // and SBER deprecation is launched.
-  test('StandardProtectionCollapseVisibleCase2', async function() {
-    // The Standard Protection radio button should have a dropdown if any
-    // one of these flags are disabled.
-    loadTimeData.overrideValues({
-      extendedReportingRemovePrefDependency: true,
-      hashPrefixRealTimeLookupsSamplePing: false,
-    });
-    resetRouterForTesting();
+  function createPage() {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
 
-    await resetPage();
-    assertFalse(page.$.safeBrowsingStandard.noCollapse);
+    page = document.createElement('settings-security-page');
+    page.prefs = pagePrefs();
+    document.body.appendChild(page);
+    return flushTasks();
+  }
+
+  function setDefaultJavascriptOptimizerContentSetting(value: ContentSetting) {
+    const contentSettingPref = createSiteSettingsPrefs(
+        [
+          createContentSettingTypeToValuePair(
+              ContentSettingsTypes.JAVASCRIPT_OPTIMIZER,
+              createDefaultContentSetting({
+                setting: value,
+                source: DefaultSettingSource.DEFAULT,
+              })),
+        ],
+        []);
+    siteSettingsBrowserProxy.setPrefs(contentSettingPref);
+  }
+
+  // Test that clicking the javascript-optimizer security row navigates to the
+  // setting page.
+  test('NavigateToJavascriptOptimizerSetting', async () => {
+    await createPage();
+    const link = page.shadowRoot!.querySelector<HTMLElement>(
+        '#javascriptOptimizerSettingLink');
+    assertTrue(!!link);
+    link.click();
+    assertEquals(
+        routes.SITE_SETTINGS_JAVASCRIPT_OPTIMIZER,
+        Router.getInstance().getCurrentRoute());
   });
 
-  // TODO(crbug.com/372671916): Remove test once the passwordLeakToggleMove
-  // and SBER deprecation is launched.
-  test('StandardProtectionCollapseVisibleCase3', async function() {
-    // The Standard Protection radio button should have a dropdown if the
-    // PasswordLeakToggleMove is disabled.
-    loadTimeData.overrideValues({
-      extendedReportingRemovePrefDependency: true,
-      hashPrefixRealTimeLookupsSamplePing: true,
-      enablePasswordLeakToggleMove: false,
-    });
-    resetRouterForTesting();
+  test('JavascriptOptimizerSubLabelAllow', async () => {
+    setDefaultJavascriptOptimizerContentSetting(ContentSetting.ALLOW);
+    await createPage();
+    const link = page.shadowRoot!.querySelector<CrLinkRowElement>(
+        '#javascriptOptimizerSettingLink');
+    assertTrue(!!link);
+    const expectedSubLabel = loadTimeData.getString(
+        'securityJavascriptOptimizerLinkRowLabelEnabled');
+    assertEquals(expectedSubLabel, link.subLabel);
+  });
 
-    await resetPage();
-    assertFalse(page.$.safeBrowsingStandard.noCollapse);
+  test('JavascriptOptimizerSubLabelBlock', async () => {
+    setDefaultJavascriptOptimizerContentSetting(ContentSetting.BLOCK);
+    await createPage();
+    const link = page.shadowRoot!.querySelector<CrLinkRowElement>(
+        '#javascriptOptimizerSettingLink');
+    assertTrue(!!link);
+    const expectedSubLabel = loadTimeData.getString(
+        'securityJavascriptOptimizerLinkRowLabelDisabled');
+    assertEquals(expectedSubLabel, link.subLabel);
   });
 });
 

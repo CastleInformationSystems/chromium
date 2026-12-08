@@ -9,6 +9,9 @@
 
 #import "ios/chrome/browser/share_kit/model/sharing_state.h"
 
+@protocol FacePileProviding;
+@class TabGroupColorPalette;
+
 // Consumer to allow the tab group model to send information to the tab group
 // UI.
 @protocol TabGroupConsumer
@@ -19,15 +22,17 @@
 // Sets the group color.
 - (void)setGroupColor:(UIColor*)color;
 
+// Sets the TabGroupColorPalette.
+- (void)setTabGroupColorPalette:(TabGroupColorPalette*)tabGroupColorPalette;
+
 // Sets whether the group can be shared or not.
 - (void)setShareAvailable:(BOOL)shareAvailable;
 
 // Sets the sharing state of a group.
 - (void)setSharingState:(tab_groups::SharingState)state;
 
-// Sets the face pile view controller to display the share button or the face
-// pile.
-- (void)setFacePileViewController:(UIViewController*)facePileViewController;
+// Sets the face pile provider to display the share button or the face pile.
+- (void)setFacePileProvider:(id<FacePileProviding>)facePileProvider;
 
 // Sets the text to the activity summary cell.
 - (void)setActivitySummaryCellText:(NSString*)text;

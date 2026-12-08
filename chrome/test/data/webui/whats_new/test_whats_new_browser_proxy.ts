@@ -34,9 +34,16 @@ class TestWhatsNewPageHandler extends TestBrowserProxy implements
       'recordModulePauseClicked',
       'recordModuleRestartClicked',
       'recordBrowserCommandExecuted',
+      'recordQrCodeToggled',
+      'recordNavClick',
+      'recordFeatureTileNavigation',
+      'recordCarouselScrollButtonClick',
+      'recordExpandMediaToggled',
+      'recordCtaClick',
+      'recordNextButtonClick',
     ]);
 
-    this.url_ = {url};
+    this.url_ = url;
   }
 
   getServerUrl() {
@@ -68,8 +75,8 @@ class TestWhatsNewPageHandler extends TestBrowserProxy implements
     this.methodCalled('recordScrollDepth', percent);
   }
 
-  recordTimeOnPage(time: TimeDelta) {
-    this.methodCalled('recordTimeOnPage', time);
+  recordTimeOnPage(time: TimeDelta, isHeartbeat: boolean) {
+    this.methodCalled('recordTimeOnPage', time, isHeartbeat);
   }
 
   recordModuleLinkClicked(moduleName: string, position: ModulePosition) {
@@ -98,6 +105,34 @@ class TestWhatsNewPageHandler extends TestBrowserProxy implements
 
   recordBrowserCommandExecuted() {
     this.methodCalled('recordBrowserCommandExecuted');
+  }
+
+  recordQrCodeToggled(expanded: boolean) {
+    this.methodCalled('recordQrCodeToggled', expanded);
+  }
+
+  recordNavClick() {
+    this.methodCalled('recordNavClick');
+  }
+
+  recordFeatureTileNavigation() {
+    this.methodCalled('recordFeatureTileNavigation');
+  }
+
+  recordCarouselScrollButtonClick() {
+    this.methodCalled('recordCarouselScrollButtonClick');
+  }
+
+  recordExpandMediaToggled(moduleName: string, expanded: boolean) {
+    this.methodCalled('recordExpandMediaToggled', moduleName, expanded);
+  }
+
+  recordCtaClick() {
+    this.methodCalled('recordCtaClick');
+  }
+
+  recordNextButtonClick() {
+    this.methodCalled('recordNextButtonClick');
   }
 }
 

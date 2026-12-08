@@ -19,7 +19,6 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
-#include "base/hash/md5.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/ref_counted.h"
@@ -31,9 +30,8 @@
 #include "base/types/pass_key.h"
 #include "base/unguessable_token.h"
 #include "build/build_config.h"
+#include "crypto/hash.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
-#include "gpu/command_buffer/common/mailbox_holder.h"
-#include "gpu/ipc/common/vulkan_ycbcr_info.h"
 #include "media/base/video_frame_layout.h"
 #include "media/base/video_frame_metadata.h"
 #include "media/base/video_types.h"
@@ -46,8 +44,14 @@
 #include "base/files/scoped_file.h"
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
+#if BUILDFLAG(IS_ANDROID)
+#include "gpu/vulkan/vulkan_ycbcr_info.h"
+#endif
+
+class SkPixmap;
+class SkYUVAInfo;
+
 namespace gfx {
-class GpuMemoryBuffer;
 struct GpuMemoryBufferHandle;
 }
 
@@ -57,11 +61,10 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
  public:
   REQUIRE_ADOPTION_FOR_REFCOUNTED_TYPE();
 
-  static constexpr size_t kFrameSizeAlignment = 16;
-  static constexpr size_t kFrameSizePadding = 16;
-
+  // This serves as both the alignment for each plane's address as well as the
+  // alignment for each plane's stride when allocating video frames.
   static constexpr size_t kFrameAddressAlignment =
-      VideoFrameLayout::kBufferAddressAlignment;
+      limits::kFFmpegBufferAddressAlignment;
 
   static constexpr size_t kMaxPlanes = 4;
 
@@ -91,16 +94,13 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
     STORAGE_DMABUFS = 5,  // Each plane is stored into a DmaBuf.
 #endif
-    STORAGE_GPU_MEMORY_BUFFER = 6,
-    STORAGE_MAX = STORAGE_GPU_MEMORY_BUFFER,
+    STORAGE_MAPPABLE_SHARED_IMAGE = 6,
+    STORAGE_MAX = STORAGE_MAPPABLE_SHARED_IMAGE,
   };
 
-  // CB to be called on the mailbox backing this frame and its GpuMemoryBuffers
-  // (if they exist) when the frame is destroyed.
+  // CB to be called on the mailbox backing this frame when the frame is
+  // destroyed.
   using ReleaseMailboxCB = base::OnceCallback<void(const gpu::SyncToken&)>;
-  using ReleaseMailboxAndGpuMemoryBufferCB =
-      base::OnceCallback<void(const gpu::SyncToken&,
-                              std::unique_ptr<gfx::GpuMemoryBuffer>)>;
 
   // Interface representing client operations on a SyncToken, i.e. insert one in
   // the GPU Command Buffer and wait for it.
@@ -115,36 +115,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 
    protected:
     virtual ~SyncTokenClient() = default;
-  };
-
-  // This class will allow VF clients to be able to get CPU mapped memory and
-  // other metadata either from GMB or MappableSI backing the VF. Note that this
-  // class will go away once GMB is removed. Clients can directly called a new
-  // method like VideoFrame::MapSharedImage() to get a
-  // ClientSharedImage::ScopedMapping object.
-  class MEDIA_EXPORT ScopedMapping {
-   public:
-    ~ScopedMapping();
-
-    // Returns a pointer to the beginning of the plane.
-    uint8_t* Memory(uint32_t plane_index);
-
-    // Returns plane stride.
-    size_t Stride(uint32_t plane_index);
-
-    // Returns the size of the buffer.
-    gfx::Size Size();
-
-   private:
-    friend class VideoFrame;
-
-    ScopedMapping(
-        gfx::GpuMemoryBuffer* gpu_memory_buffer,
-        std::unique_ptr<gpu::ClientSharedImage::ScopedMapping> scoped_mapping);
-
-    // RAW_PTR_EXCLUSION: Performance reasons (based on analysis of MotionMark).
-    RAW_PTR_EXCLUSION gfx::GpuMemoryBuffer* gpu_memory_buffer_ = nullptr;
-    std::unique_ptr<gpu::ClientSharedImage::ScopedMapping> scoped_mapping_;
   };
 
   enum class FrameControlType {
@@ -242,13 +212,13 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
       bool zero_initialize_memory);
 
   // Wraps a native texture shared image with a VideoFrame.
-  // |mailbox_holder_release_cb| will be called with a sync token as the
+  // |shared_image_release_cb| will be called with a sync token as the
   // argument when the VideoFrame is to be destroyed.
   static scoped_refptr<VideoFrame> WrapSharedImage(
       VideoPixelFormat format,
       scoped_refptr<gpu::ClientSharedImage> shared_image,
       gpu::SyncToken sync_token,
-      ReleaseMailboxCB mailbox_holder_release_cb,
+      ReleaseMailboxCB shared_image_release_cb,
       const gfx::Size& coded_size,
       const gfx::Rect& visible_rect,
       const gfx::Size& natural_size,
@@ -258,12 +228,12 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   // backed by CPU mappable gpu buffers or shared memory buffers.
   // TODO(crbug.com/40263579): Once all VideoFrame clients are fully converted
   // to use MappableSI, look into refactoring this method and
-  // ::WrapSharedImage() into one. |mailbox_holder_release_cb| will be called
+  // ::WrapSharedImage() into one. |shared_image_release_cb| will be called
   // with a sync token as the argument when the VideoFrame is to be destroyed.
   static scoped_refptr<VideoFrame> WrapMappableSharedImage(
       scoped_refptr<gpu::ClientSharedImage> shared_image,
       gpu::SyncToken sync_token,
-      ReleaseMailboxAndGpuMemoryBufferCB mailbox_holder_and_gmb_release_cb,
+      ReleaseMailboxCB shared_image_release_cb,
       const gfx::Rect& visible_rect,
       const gfx::Size& natural_size,
       base::TimeDelta timestamp);
@@ -277,24 +247,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
       const gfx::Size& coded_size,
       const gfx::Rect& visible_rect,
       const gfx::Size& natural_size,
-      const uint8_t* data,
-      size_t data_size,
-      base::TimeDelta timestamp);
-
-  static scoped_refptr<VideoFrame> WrapExternalData(
-      VideoPixelFormat format,
-      const gfx::Size& coded_size,
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
       base::span<const uint8_t> data,
-      base::TimeDelta timestamp);
-
-  static scoped_refptr<VideoFrame> WrapExternalDataWithLayout(
-      const VideoFrameLayout& layout,
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
-      const uint8_t* data,
-      size_t data_size,
       base::TimeDelta timestamp);
 
   static scoped_refptr<VideoFrame> WrapExternalDataWithLayout(
@@ -314,33 +267,9 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
       size_t y_stride,
       size_t u_stride,
       size_t v_stride,
-      const uint8_t* y_data,
-      const uint8_t* u_data,
-      const uint8_t* v_data,
-      base::TimeDelta timestamp);
-
-  static scoped_refptr<VideoFrame> WrapExternalYuvData(
-      VideoPixelFormat format,
-      const gfx::Size& coded_size,
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
-      size_t y_stride,
-      size_t u_stride,
-      size_t v_stride,
       base::span<const uint8_t> y_data,
       base::span<const uint8_t> u_data,
       base::span<const uint8_t> v_data,
-      base::TimeDelta timestamp);
-
-  // Wraps external YUV data with VideoFrameLayout. The returned VideoFrame does
-  // not own the data passed in.
-  static scoped_refptr<VideoFrame> WrapExternalYuvDataWithLayout(
-      const VideoFrameLayout& layout,
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
-      const uint8_t* y_data,
-      const uint8_t* u_data,
-      const uint8_t* v_data,
       base::TimeDelta timestamp);
 
   static scoped_refptr<VideoFrame> WrapExternalYuvDataWithLayout(
@@ -354,21 +283,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 
   // Wraps external YUVA data of the given parameters with a VideoFrame.
   // The returned VideoFrame does not own the data passed in.
-  static scoped_refptr<VideoFrame> WrapExternalYuvaData(
-      VideoPixelFormat format,
-      const gfx::Size& coded_size,
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
-      size_t y_stride,
-      size_t u_stride,
-      size_t v_stride,
-      size_t a_stride,
-      const uint8_t* y_data,
-      const uint8_t* u_data,
-      const uint8_t* v_data,
-      const uint8_t* a_data,
-      base::TimeDelta timestamp);
-
   static scoped_refptr<VideoFrame> WrapExternalYuvaData(
       VideoPixelFormat format,
       const gfx::Size& coded_size,
@@ -393,35 +307,8 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
       const gfx::Size& natural_size,
       size_t y_stride,
       size_t uv_stride,
-      const uint8_t* y_data,
-      const uint8_t* uv_data,
-      base::TimeDelta timestamp);
-
-  // Wraps |gpu_memory_buffer|. This will transfer ownership of
-  // |gpu_memory_buffer| to the returned VideoFrame.
-  // For use in contexts where the GPUMemoryBuffer has no SharedImage
-  // associated with it.
-  // NOTE: Clients who want to set a callback on the VideoFrame being destroyed
-  // should call SetReleaseMailboxAndGpuMemoryBufferCB() after creating the
-  // VideoFrame via this entrypoint.
-  static scoped_refptr<VideoFrame> WrapExternalGpuMemoryBuffer(
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
-      std::unique_ptr<gfx::GpuMemoryBuffer> gpu_memory_buffer,
-      base::TimeDelta timestamp);
-
-  // Wraps |gpu_memory_buffer| along with the shared image created from
-  // |gpu_memory_buffer|. This will transfer ownership of |gpu_memory_buffer|
-  // to the returned VideoFrame. |mailbox_holder_and_gmb_release_cb| will be
-  // called with a sync token and with |gpu_memory_buffer| as arguments when the
-  // VideoFrame is to be destroyed.
-  static scoped_refptr<VideoFrame> WrapExternalGpuMemoryBuffer(
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
-      std::unique_ptr<gfx::GpuMemoryBuffer> gpu_memory_buffer,
-      scoped_refptr<gpu::ClientSharedImage> shared_image,
-      const gpu::SyncToken& sync_token,
-      ReleaseMailboxAndGpuMemoryBufferCB mailbox_holder_and_gmb_release_cb,
+      base::span<const uint8_t> y_data,
+      base::span<const uint8_t> uv_data,
       base::TimeDelta timestamp);
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -531,15 +418,22 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   // The width may be aligned to format requirements.
   static size_t Columns(size_t plane, VideoPixelFormat format, int width);
 
-  // Used to keep a running hash of seen frames.  Expects an initialized MD5
-  // context.  Calls MD5Update with the context and the contents of the frame.
-  static void HashFrameForTesting(base::MD5Context* context,
-                                  const VideoFrame& frame);
+  // Given a crypto/hash Hasher, hash in the pixels from a single VideoFrame.
+  // If `visible_data_only` is true only the frame's visible area will be
+  // hashed, if false then the entire coded frame area will be hashed.
+  static void UpdateHashWithFrameForTesting(crypto::hash::Hasher& hasher,
+                                            const VideoFrame& frame,
+                                            bool visible_data_only = true);
 
-  // Returns true if |frame| is accessible mapped in the VideoFrame memory
-  // space.
-  // static
-  static bool IsStorageTypeMappable(VideoFrame::StorageType storage_type);
+  // Convenience wrapper around UpdateHashWithFrameForTesting(): produces the
+  // SHA-256 hash of a single video frame's pixels, as a lowercase hex string.
+  static std::string HexHashOfFrameForTesting(const VideoFrame& frame,
+                                              bool visible_data_only = true);
+
+  // Returns true if a VideoFrame backed by `storage_type` would allow direct
+  // CPU access to the backing data in the VideoFrame memory space.
+  static bool StorageTypeAllowsDirectCpuAccess(
+      VideoFrame::StorageType storage_type);
 
   // Returns true if |plane| is a valid plane index for the given |format|.
   static bool IsValidPlane(VideoPixelFormat format, size_t plane);
@@ -573,56 +467,26 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
     return shm_region_;
   }
 
-  // Returns true if |frame| is accessible and mapped in the VideoFrame memory
-  // space. If false, clients should refrain from accessing data(),
-  // visible_data() etc.
-  bool IsMappable() const;
+  // Returns true if |frame|'s backing storage is directly CPU-accessible (as
+  // opposed to either needing to be mapped in some fashion, be asynchronously
+  // read back from GPU memory, etc). If false, clients should refrain from
+  // accessing data(), visible_data(), and other similar accessors.
+  bool HasDirectCpuAccess() const;
 
   // Returns true if the video frame uses ClientSharedImage.
   bool HasSharedImage() const;
 
-  // Returns true if the |storage_type_| is STOAGE_GPU_MEMORY_BUFFER which
-  // indicates that the VideoFrame is backed by GMB or a MappableSharedImage
-  // when its enabled.
-  bool HasMappableGpuBuffer() const;
+  // Returns true if the VideoFrame is backed by a MappableSharedImage.
+  bool HasMappableSharedImage() const;
 
-  // Returns true if the GpuMemoruBuffer backing the video frame is native
-  // buffer and not shared memory buffer. A native GPU memory buffer is a
-  // block of memory that is allocated and managed directly on the GPU's
-  // memory which allows for hardware acceleration.
-  bool HasNativeGpuMemoryBuffer() const;
+  // Returns true if the MappableSharedImage backing the video frame is native,
+  // i.e., a block of memory that is allocated and managed directly on the GPU's
+  // memory (rather than being shared memory).
+  bool HasNativeMappableSharedImage() const;
 
-  // Gets the GpuMemoryBuffer backing the VideoFrame. Meant to be only used by
-  // the tests until they are converted to use MappableSI.
-  gfx::GpuMemoryBuffer* GetGpuMemoryBufferForTesting() const;
-
-  // Gets the ScopedMapping object which clients can use to access the CPU
-  // visible memory and other metadata for the gpu buffer backing this
-  // VideoFrame(via GpuMemoryBuffer or MappableSI).
-  // TODO(crbug.com/40263579): Note that once MappableSI is fully launched and
-  // enabled for VideoFrame, rename this method to MapSharedImage(). It can
-  // then directly return ClientSharedImage::ScopedMapping object instead.
-  std::unique_ptr<VideoFrame::ScopedMapping> MapGMBOrSharedImage() const;
-
-  // Gets the ScopedMapping object which clients can use to access the CPU
-  // visible memory and other metadata for the gpu buffer backing this
-  // VideoFrame(via GpuMemoryBuffer or MappableSI).
-  // This isn't guaranteed to be always async.
-  // If 'AsyncMappingIsNonBlocking()' is 'false', this will run the callback
-  // in the current sequence. Otherwise, the callback will be invoked in the
-  // GpuMemoryThread.
-  // Note: the frame must not be destroyed before the result callback is
-  // executed.
-  // TODO(crbug.com/40263579): Note that once MappableSI is fully launched and
-  // enabled for VideoFrame, rename this method to MapSharedImageAsync(). It can
-  // then directly return ClientSharedImage::ScopedMapping object instead.
-  void MapGMBOrSharedImageAsync(
-      base::OnceCallback<void(std::unique_ptr<VideoFrame::ScopedMapping>)>
-          result_cb) const;
-
-  // Returns true if the underlying SharedImage or GMB can be mapped truly
+  // Returns true if the underlying SharedImage can be mapped truly
   // asynchronously: with an unblocking request to the GPU process.
-  // Only call if `HasMappableGpuBuffer() == true`.
+  // Only call if `HasMappableSharedImage() == true`.
   bool AsyncMappingIsNonBlocking() const;
 
   // Gets the GpuMemoryBufferHandle backing the VideoFrame.
@@ -636,20 +500,16 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 
   // Returns the color space of this frame's content.
   gfx::ColorSpace ColorSpace() const;
-  void set_color_space(const gfx::ColorSpace& color_space) {
-    color_space_ = color_space;
-  }
+  void set_color_space(const gfx::ColorSpace& color_space);
 
   // Return the full-range RGB component of the color space of this frame's
   // content. This will replace several color spaces (Rec601, Rec709, and
   // Apple's Rec709) with sRGB, for compatibility with existing behavior.
   gfx::ColorSpace CompatRGBColorSpace() const;
 
-  const std::optional<gfx::HDRMetadata>& hdr_metadata() const {
-    return hdr_metadata_;
-  }
+  const gfx::HDRMetadata& hdr_metadata() const { return hdr_metadata_; }
 
-  void set_hdr_metadata(const std::optional<gfx::HDRMetadata>& hdr_metadata) {
+  void set_hdr_metadata(const gfx::HDRMetadata& hdr_metadata) {
     hdr_metadata_ = hdr_metadata;
   }
 
@@ -682,12 +542,16 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   int row_bytes(size_t plane) const;
   int rows(size_t plane) const;
 
+  // Similar to row_bytes() and rows(), but instead refers to the visible area.
+  int GetVisibleRowBytes(size_t plane) const;
+  int GetVisibleRows(size_t plane) const;
+
   // Returns the number of columns for a given plane.
   int columns(size_t plane) const;
 
-  // Returns pointer to the buffer for a given plane, if this is an
-  // IsMappable() frame type. The memory is owned by VideoFrame object and must
-  // not be freed by the caller.
+  // Returns pointer to the buffer for a given plane, if HasDirectCpuAccess() is
+  // true. The memory is owned by VideoFrame object and must not be freed by the
+  // caller.
   const uint8_t* data(size_t plane) const {
     auto span = data_span(plane);
     if (span.empty()) [[unlikely]] {
@@ -698,8 +562,19 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 
   base::span<const uint8_t> data_span(size_t plane) const {
     CHECK(IsValidPlane(format(), plane));
-    CHECK(IsMappable());
+    CHECK(HasDirectCpuAccess());
     return data_[plane];
+  }
+
+  base::span<uint8_t> writable_span(size_t plane) {
+    // TODO(crbug.com/40265179): Also CHECK that the storage type isn't
+    // STORAGE_UNOWNED_MEMORY once non-compliant usages are fixed.
+    CHECK_NE(storage_type_, STORAGE_SHMEM);
+    auto const_span = data_span(plane);
+    // SAFETY: We take data() and size() from another span, which supposedly
+    // refers to a valid range in memory.
+    return UNSAFE_BUFFERS(
+        base::span(const_cast<uint8_t*>(const_span.data()), const_span.size()));
   }
 
   uint8_t* writable_data(size_t plane) {
@@ -709,24 +584,40 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
     return const_cast<uint8_t*>(data(plane));
   }
 
-  bool is_mappable_si_enabled() const { return is_mappable_si_enabled_; }
-
+#if BUILDFLAG(IS_ANDROID)
   const std::optional<gpu::VulkanYCbCrInfo>& ycbcr_info() const {
     return wrapped_frame_ ? wrapped_frame_->ycbcr_info() : ycbcr_info_;
   }
 
-  // Returns pointer to the data in the visible region of the frame, for
-  // IsMappable() storage types. The returned pointer is offset into the
-  // plane buffer specified by visible_rect().origin(). Memory is owned by
-  // VideoFrame object and must not be freed by the caller.
+  // Provide the sampler conversion information for the frame.
+  void set_ycbcr_info(const std::optional<gpu::VulkanYCbCrInfo>& ycbcr_info) {
+    ycbcr_info_ = ycbcr_info;
+  }
+#endif
+
+  // Returns pointer to the data in the visible region of the frame, if
+  // HasDirectCpuAccess() is true. The returned pointer is offset into the plane
+  // buffer specified by visible_rect().origin(). Memory is owned by VideoFrame
+  // object and must not be freed by the caller.
   const uint8_t* visible_data(size_t plane) const;
   uint8_t* GetWritableVisibleData(size_t plane);
 
-  // Returns spans of data in the visible region of the frame, for
-  // IsMappable() storage types. The returned span is offset into the
-  // plane buffer specified by visible_rect().origin().
+  // Returns spans of data in the visible region of the frame, if
+  // HasDirectCpuAccess() is true. The returned span is offset into the plane
+  // buffer specified by visible_rect().origin().
   base::span<const uint8_t> GetVisiblePlaneData(size_t plane) const;
   base::span<uint8_t> GetWritableVisiblePlaneData(size_t plane);
+
+  // Return the SkYUVAInfo that can be used to create an SkYUVAPixmaps from
+  // the SkPixmaps returned by GetSkPixmapsForPlanes. On failure, or when
+  // this is a single-plane RGBA-like frame, the returned object's isValid
+  // method will return false.
+  SkYUVAInfo GetVisibleSkYUVAInfo() const;
+
+  // Return SkPixmaps that reference the visible data for this. On failure,
+  // the result will be empty. The SkColorSpace for all SkPixmaps will be
+  // set to ColorSpace().GetAsFullRangeRGB().ToSkColorSpace().
+  std::vector<SkPixmap> GetVisiblePlanesSkPixmaps() const;
 
   // Returns the `acquire_sync_token_`
   gpu::SyncToken acquire_sync_token() const;
@@ -752,7 +643,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   int GetDmabufFd(size_t i) const;
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
-  // Sets the mailbox (and GpuMemoryBuffer, if desired) release callback.
+  // Sets the mailbox release callback.
   //
   // The callback may be run from ANY THREAD, and so it is up to the client to
   // ensure thread safety.
@@ -760,8 +651,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   // WARNING: This method is not thread safe; it should only be called if you
   // are still the only owner of this VideoFrame.
   void SetReleaseMailboxCB(ReleaseMailboxCB release_mailbox_cb);
-  void SetReleaseMailboxAndGpuMemoryBufferCB(
-      ReleaseMailboxAndGpuMemoryBufferCB release_mailbox_cb);
 
   // Tests whether a mailbox release callback is configured.
   bool HasReleaseMailboxCB() const;
@@ -818,23 +707,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   // Returns the number of bits per channel.
   size_t BitDepth() const;
 
-  // Provide the sampler conversion information for the frame.
-  void set_ycbcr_info(const std::optional<gpu::VulkanYCbCrInfo>& ycbcr_info) {
-    ycbcr_info_ = ycbcr_info;
-  }
-
-  // Tests can use this method to mark a VF as non-texturable. This is required
-  // when tests creates a VF with a mappable shared image but does not want to
-  // render it. In those cases only looking for ::HasSharedImage() does not
-  // provide enough info to make a decision if VF is texturable or not since VF
-  // will always have a shared image for MappableSI case.
-  void DisableTexturingForTesting() {
-    CHECK(is_mappable_si_enabled_);
-    is_texturable_for_testing_ = false;
-  }
-
-  bool IsTexturableForTesting() const { return is_texturable_for_testing_; }
-
  protected:
   friend class base::RefCountedThreadSafe<VideoFrame>;
   virtual ~VideoFrame();
@@ -870,30 +742,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
       const gfx::Rect& visible_rect,
       const gfx::Size& natural_size,
       base::TimeDelta timestamp);
-
-  // This method is used by ::WrapExternalGpuMemoryBuffer() as well as future
-  // apis added for MappableSI. ::WrapExternalGpuMemoryBuffer() can just pass
-  // |shared_image| param as nullptr here whereas MappableSharedImage apis will
-  // pass |gpu_memory_buffer| as nullptr. There are additional checks inside to
-  // ensure the correctness.
-  static scoped_refptr<VideoFrame>
-  CreateFrameForGpuMemoryBufferOrMappableSIInternal(
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
-      std::unique_ptr<gfx::GpuMemoryBuffer> gpu_memory_buffer,
-      scoped_refptr<gpu::ClientSharedImage> shared_image,
-      const bool enable_mappable_si,
-      ReleaseMailboxAndGpuMemoryBufferCB mailbox_holder_and_gmb_release_cb,
-      base::TimeDelta timestamp);
-
-  void MakeScopedMappingForGpuMemoryBuffer(
-      base::OnceCallback<void(std::unique_ptr<VideoFrame::ScopedMapping>)>
-          result_cb,
-      bool success) const;
-  void WrapScopedSharedImageMapping(
-      base::OnceCallback<void(std::unique_ptr<VideoFrame::ScopedMapping>)>
-          result_cb,
-      std::unique_ptr<gpu::ClientSharedImage::ScopedMapping> mapping) const;
 
   // Return the alignment for the whole frame, calculated as the max of the
   // alignment for each individual plane.
@@ -955,7 +803,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 
   // Sync token associated with the `shared_image_`.
   gpu::SyncToken acquire_sync_token_;
-  ReleaseMailboxAndGpuMemoryBufferCB mailbox_holder_and_gmb_release_cb_;
+  ReleaseMailboxCB shared_image_release_cb_;
 
   // Native texture shared image that is only set when the VideoFrame is
   // created via VideoFrame::WrapSharedImage().
@@ -969,13 +817,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   // In that case, shm_region_ will refer to this region.
   base::ReadOnlySharedMemoryRegion owned_shm_region_;
   base::ReadOnlySharedMemoryMapping owned_shm_mapping_;
-
-  // GPU memory buffer, if this frame is STORAGE_GPU_MEMORY_BUFFER.
-  std::unique_ptr<gfx::GpuMemoryBuffer> gpu_memory_buffer_;
-
-  // This field will be set by clients when using MappableSI instead of
-  // GpuMemoryBuffers. Clients will set this flag while creating a VideoFrame.
-  bool is_mappable_si_enabled_ = false;
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   // Dmabufs for the frame, used when storage is STORAGE_DMABUFS. Size is either
@@ -999,24 +840,15 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   const ID unique_id_;
 
   gfx::ColorSpace color_space_;
-  std::optional<gfx::HDRMetadata> hdr_metadata_;
+  gfx::HDRMetadata hdr_metadata_;
 
+#if BUILDFLAG(IS_ANDROID)
   // Sampler conversion information which is used in vulkan context for android.
   std::optional<gpu::VulkanYCbCrInfo> ycbcr_info_;
+#endif
 
   // Allocation which makes up |data_| planes for self-allocated frames.
   std::unique_ptr<uint8_t, base::UncheckedFreeDeleter> private_data_;
-
-  // Only used by tests.
-  // Some tests creates VideoFrame with a Mappable shared image which it does
-  // not intend to render. Tests generally uses ::IsSharedImage() to identify
-  // if a frame is texture backed and can be rendered. This is not enough when
-  // MappableSI is used since a Mappable shared image can be created by tests
-  // only for mapping the underlying buffer to CPU visible memory for
-  // read/write and not necessarily for rendering. Tests which intends to do so
-  // must explicitly mark the VideoFrame as non texturable via
-  // ::DisableTexturingForTesting().
-  bool is_texturable_for_testing_ = true;
 };
 
 }  // namespace media

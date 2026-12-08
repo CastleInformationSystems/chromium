@@ -54,6 +54,7 @@
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
+#include "third_party/blink/renderer/core/html/forms/html_text_area_element.h"
 #include "third_party/blink/renderer/core/html/html_base_element.h"
 #include "third_party/blink/renderer/core/html/html_body_element.h"
 #include "third_party/blink/renderer/core/html/html_br_element.h"
@@ -95,6 +96,9 @@ class ReplacementFragment final {
   Node* FirstChild() const;
   Node* LastChild() const;
 
+  String TrivialReplacementText() const { return trivial_text_; }
+  bool IsTrivialTextOnlyFragment() const;
+
   bool IsEmpty() const;
 
   bool HasInterchangeNewlineAtStart() const {
@@ -104,10 +108,14 @@ class ReplacementFragment final {
     return has_interchange_newline_at_end_;
   }
 
+  bool HasBlockLevelContent() const;
+
   void RemoveNode(Node*);
   void RemoveNodePreservingChildren(ContainerNode*);
 
  private:
+  void UpdateFragmentForTextArea();
+  void UpdateTrivialReplacementText();
   HTMLElement* InsertFragmentForTestRendering(Element* root_editable_element);
   void RemoveUnrenderedNodes(ContainerNode*);
   void RestoreAndRemoveTestRenderingNodesToFragment(Element*);
@@ -117,6 +125,7 @@ class ReplacementFragment final {
 
   Document* document_;
   DocumentFragment* fragment_;
+  String trivial_text_;
   bool has_interchange_newline_at_start_;
   bool has_interchange_newline_at_end_;
 };
@@ -226,9 +235,14 @@ ReplacementFragment::ReplacementFragment(Document* document,
             selection.ToNormalizedEphemeralRange(), event->GetText());
         RemoveInterchangeNodes(fragment_);
       }
+      UpdateTrivialReplacementText();
+      if (IsA<HTMLTextAreaElement>(EnclosingTextControl(editable_root))) {
+        UpdateFragmentForTextArea();
+      }
       return;
     }
   }
+  UpdateTrivialReplacementText();
 
   HTMLElement* holder = InsertFragmentForTestRendering(editable_root);
   if (!holder) {
@@ -262,6 +276,13 @@ ReplacementFragment::ReplacementFragment(Document* document,
 
     fragment_ = CreateFragmentFromText(selection.ToNormalizedEphemeralRange(),
                                        evt->GetText());
+
+    // Fragment may have become trivial after recreation from text
+    if (RuntimeEnabledFeatures::
+            UpdateTrivalTextAfterFragmentCreationFromTextEnabled()) {
+      UpdateTrivialReplacementText();
+    }
+
     if (!fragment_->HasChildren())
       return;
 
@@ -270,6 +291,54 @@ ReplacementFragment::ReplacementFragment(Document* document,
     RemoveUnrenderedNodes(holder);
     RestoreAndRemoveTestRenderingNodesToFragment(holder);
   }
+}
+
+void ReplacementFragment::UpdateFragmentForTextArea() {
+  DocumentFragment* new_fragment = nullptr;
+  Node* next = nullptr;
+  for (Node* node = fragment_->firstChild(); node; node = next) {
+    // We need to get nextSibling before moving `node`.
+    next = node->nextSibling();
+    if (!node->IsTextNode()) {
+      if (new_fragment) {
+        new_fragment->AppendChild(node);
+      }
+      continue;
+    }
+    String value = node->textContent();
+    if (!value.contains('\n')) {
+      if (new_fragment) {
+        new_fragment->AppendChild(node);
+      }
+      continue;
+    }
+    if (!new_fragment) {
+      new_fragment = document_->createDocumentFragment();
+      Node* inner_next = nullptr;
+      for (Node* inner_node = fragment_->firstChild(); inner_node != node;
+           inner_node = inner_next) {
+        inner_next = inner_node->nextSibling();
+        new_fragment->AppendChild(inner_node);
+      }
+    }
+    TextControlElement::AppendTextOrBr(value, *new_fragment);
+  }
+  if (new_fragment) {
+    fragment_ = new_fragment;
+  }
+}
+
+void ReplacementFragment::UpdateTrivialReplacementText() {
+  if (!IsTrivialTextOnlyFragment()) {
+    return;
+  }
+
+  trivial_text_ = To<Text>(FirstChild())->data();
+}
+
+bool ReplacementFragment::IsTrivialTextOnlyFragment() const {
+  return FirstChild() && FirstChild() == LastChild() &&
+         FirstChild()->IsTextNode();
 }
 
 bool ReplacementFragment::IsEmpty() const {
@@ -439,14 +508,17 @@ ReplaceSelectionCommand::ReplaceSelectionCommand(
     Document& document,
     DocumentFragment* fragment,
     CommandOptions options,
-    InputEvent::InputType input_type)
-    : CompositeEditCommand(document),
+    PasswordEchoBehavior password_echo_behavior,
+    InputEvent::InputType input_type,
+    DataTransfer* data_transfer)
+    : CompositeEditCommand(document, data_transfer),
       select_replacement_(options & kSelectReplacement),
       smart_replace_(options & kSmartReplace),
       match_style_(options & kMatchStyle),
       document_fragment_(fragment),
       prevent_nesting_(options & kPreventNesting),
       moving_paragraph_(options & kMovingParagraph),
+      password_echo_behavior_(password_echo_behavior),
       input_type_(input_type),
       sanitize_fragment_(options & kSanitizeFragment),
       should_merge_end_(false) {}
@@ -733,6 +805,21 @@ static bool IsProhibitedParagraphChild(const AtomicString& name) {
           html_names::kXmpTag.LocalName(),
       }));
   return elements.Contains(name);
+}
+
+bool ReplacementFragment::HasBlockLevelContent() const {
+  if (!fragment_) {
+    return false;
+  }
+  for (const Node* node = fragment_->firstChild(); node;
+       node = NodeTraversal::Next(*node, fragment_)) {
+    const auto* element = DynamicTo<Element>(node);
+    if (element &&
+        IsProhibitedParagraphChild(element->TagQName().LocalName())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void ReplaceSelectionCommand::
@@ -1201,11 +1288,23 @@ void ReplaceSelectionCommand::InsertParagraphSeparatorIfNeeds(
     // not
     //   <div>xbar<div>bar</div><div>bazx</div></div>
     // Don't do this if the selection started in a Mail blockquote.
+    //
+    // When SkipParagraphSplitForInlineInsertHTML is enabled, skip the
+    // paragraph split for insertHTML commands (InputType::kNone) whose
+    // fragment contains only inline content, since splitting incorrectly
+    // pushes inline elements outside their containing block.
+    // See https://crbug.com/41024699.
     const VisiblePosition visible_start_position =
         EndingVisibleSelection().VisibleStart();
     if (prevent_nesting_ && !start_is_inside_mail_blockquote &&
         !IsEndOfParagraph(visible_start_position) &&
-        !IsStartOfParagraph(visible_start_position)) {
+        !IsStartOfParagraph(visible_start_position) &&
+        (!RuntimeEnabledFeatures::
+             SkipParagraphSplitForInlineInsertHTMLEnabled() ||
+         fragment.HasBlockLevelContent() ||
+         input_type_ == InputEvent::InputType::kInsertFromPaste ||
+         input_type_ == InputEvent::InputType::kInsertFromDrop ||
+         input_type_ == InputEvent::InputType::kInsertReplacementText)) {
       InsertParagraphSeparator(editing_state);
       if (editing_state->IsAborted())
         return;
@@ -1234,7 +1333,9 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
 
   ReplacementFragment fragment(&GetDocument(), document_fragment_.Get(),
                                selection);
-  bool trivial_replace_result = PerformTrivialReplace(fragment, editing_state);
+
+  bool trivial_replace_result =
+      PerformTrivialReplace(fragment, editing_state, password_echo_behavior_);
   if (editing_state->IsAborted())
     return;
   if (trivial_replace_result)
@@ -1288,7 +1389,16 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
 
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
 
-  Position placeholder = ComputePlaceholderToCollapseAt(insertion_pos);
+  Position placeholder;
+  if (RuntimeEnabledFeatures::
+          RemoveCollapsedPlaceholderForContentEditableEnabled()) {
+    placeholder = IsEditablePosition(insertion_pos) &&
+                          IsRichlyEditablePosition(insertion_pos)
+                      ? ComputePlaceholderToCollapseAt(insertion_pos)
+                      : Position();
+  } else {
+    placeholder = ComputePlaceholderToCollapseAt(insertion_pos);
+  }
 
   // If the downstream node has been removed there's no point in continuing.
   if (!MostForwardCaretPosition(insertion_pos).AnchorNode())
@@ -1301,6 +1411,10 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
   // visible position as [br, 0]).
   auto* end_br = DynamicTo<HTMLBRElement>(
       *MostForwardCaretPosition(insertion_pos).AnchorNode());
+  if (end_br && EnclosingTextControl(end_br) &&
+      !TextControlElement::IsPlaceholderBreakElement(end_br)) {
+    end_br = nullptr;
+  }
   VisiblePosition original_vis_pos_before_end_br;
   if (end_br) {
     original_vis_pos_before_end_br =
@@ -1385,10 +1499,7 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
           split_start = insertion_pos.ComputeContainerNode();
         Node* node_to_split_to =
             SplitTreeToNode(split_start, element_to_split_to->parentNode());
-        if (RuntimeEnabledFeatures::
-                ComputeInsertionPositionBasedOnAnchorTypeEnabled() &&
-            (insertion_pos.IsAfterChildren() ||
-             insertion_pos.IsAfterAnchor())) {
+        if (insertion_pos.IsAfterChildren() || insertion_pos.IsAfterAnchor()) {
           insertion_pos = Position::InParentAfterNode(*node_to_split_to);
         } else {
           insertion_pos = Position::InParentBeforeNode(*node_to_split_to);
@@ -1422,18 +1533,15 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
 
   Element* block_start = EnclosingBlock(insertion_pos.AnchorNode());
   if ((IsHTMLListElement(inserted_nodes.RefNode()) ||
-       (RuntimeEnabledFeatures::PasteListItemOutsidePreviousListItemEnabled() &&
-        IsListItemTag(inserted_nodes.RefNode())) ||
+       IsListItemTag(inserted_nodes.RefNode()) ||
        (IsHTMLListElement(inserted_nodes.RefNode()->firstChild()))) &&
       block_start && block_start->GetLayoutObject()->IsListItem() &&
       IsEditable(*block_start->parentNode())) {
     inserted_nodes.SetRefNode(InsertAsListItems(
         To<HTMLElement>(inserted_nodes.RefNode()), block_start, insertion_pos,
         inserted_nodes, editing_state));
-    if (RuntimeEnabledFeatures::PasteListItemOutsidePreviousListItemEnabled()) {
-      if (IsListItemTag(block_start) && !block_start->firstChild()) {
-        RemoveNode(block_start, editing_state);
-      }
+    if (IsListItemTag(block_start) && !block_start->firstChild()) {
+      RemoveNode(block_start, editing_state);
     }
     if (editing_state->IsAborted()) {
       return;
@@ -1446,28 +1554,28 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
     inserted_nodes.RespondToNodeInsertion(*inserted_nodes.RefNode());
   }
 
-  // Mutation events (bug 22634) may have already removed the inserted content
+  // Synchronous events (bug 22634) may have already removed the inserted
+  // content
   if (!inserted_nodes.RefNode()->isConnected())
     return;
 
   bool plain_text_fragment = IsPlainTextMarkup(inserted_nodes.RefNode());
 
-  while (node) {
-    Node* next = node->nextSibling();
-    fragment.RemoveNode(node);
-    InsertNodeAfter(node, inserted_nodes.RefNode(), editing_state);
-    if (editing_state->IsAborted())
+  for (Node* plain_node = node; plain_text_fragment && plain_node;
+       plain_node = plain_node->nextSibling()) {
+    plain_text_fragment = IsPlainTextMarkup(plain_node);
+  }
+  Node* ref_node = inserted_nodes.RefNode();
+  if (Node* last_node = fragment.LastChild()) {
+    DCHECK(node);
+    InsertNodeListAfter(*node, *ref_node, editing_state);
+    if (editing_state->IsAborted()) {
       return;
+    }
+    DCHECK(!fragment.FirstChild()) << fragment.FirstChild();
     inserted_nodes.RespondToNodeInsertion(*node);
-
-    // Mutation events (bug 22634) may have already removed the inserted content
-    if (!node->isConnected())
-      return;
-
-    inserted_nodes.SetRefNode(node);
-    if (node && plain_text_fragment)
-      plain_text_fragment = IsPlainTextMarkup(node);
-    node = next;
+    inserted_nodes.RespondToNodeInsertion(*last_node);
+    inserted_nodes.SetRefNode(last_node);
   }
 
   if (IsRichlyEditablePosition(insertion_pos)) {
@@ -1477,7 +1585,8 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
 
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
 
-  // Mutation events (bug 20161) may have already removed the inserted content
+  // Synchronous events (bug 20161) may have already removed the inserted
+  // content
   if (!inserted_nodes.FirstNodeInserted() ||
       !inserted_nodes.FirstNodeInserted()->isConnected())
     return;
@@ -1510,12 +1619,10 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
 
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
 
-  bool is_root_display_inline = false;
-  if (RuntimeEnabledFeatures::RemovePlaceholderBRForDisplayInlineEnabled()) {
-    is_root_display_inline =
-        current_root && current_root->GetComputedStyle() &&
-        current_root->GetComputedStyle()->IsDisplayInlineType();
-  }
+  bool is_root_display_inline =
+      current_root && current_root->GetComputedStyle() &&
+      current_root->GetComputedStyle()->IsDisplayInlineType();
+
   if (end_br &&
       (plain_text_fragment || is_root_display_inline ||
        (ShouldRemoveEndBR(end_br, original_vis_pos_before_end_br) &&
@@ -1625,8 +1732,8 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
                    end_of_inserted_content.DeepEquivalent(), editing_state);
       if (editing_state->IsAborted())
         return;
-      // Mutation events (bug 22634) triggered by inserting the <br> might have
-      // removed the content we're about to move
+      // Synchronous events (bug 22634) triggered by inserting the <br> might
+      // have removed the content we're about to move
       if (!start_of_paragraph_to_move_position.IsConnected())
         return;
     }
@@ -1794,8 +1901,7 @@ static bool IsCharacterSmartReplaceExemptConsideringNonBreakingSpace(
     UChar32 character,
     bool previous_character) {
   return IsCharacterSmartReplaceExempt(
-      character == kNoBreakSpaceCharacter ? ' ' : character,
-      previous_character);
+      character == uchar::kNoBreakSpace ? ' ' : character, previous_character);
 }
 
 void ReplaceSelectionCommand::AddSpacesForSmartReplace(
@@ -1822,7 +1928,8 @@ void ReplaceSelectionCommand::AddSpacesForSmartReplace(
     end_text_node = DynamicTo<Text>(end_node);
     if (end_text_node) {
       InsertTextIntoNode(end_text_node, end_offset,
-                         collapse_white_space ? NonBreakingSpaceString() : " ");
+                         collapse_white_space ? NonBreakingSpaceString() : " ",
+                         password_echo_behavior_);
       if (end_of_inserted_content_.ComputeContainerNode() == end_node)
         end_of_inserted_content_ = Position(
             end_node, end_of_inserted_content_.OffsetInContainerNode() + 1);
@@ -1862,7 +1969,8 @@ void ReplaceSelectionCommand::AddSpacesForSmartReplace(
         start_node->GetLayoutObject()->Style()->ShouldCollapseWhiteSpaces();
     if (auto* start_text_node = DynamicTo<Text>(start_node)) {
       InsertTextIntoNode(start_text_node, start_offset,
-                         collapse_white_space ? NonBreakingSpaceString() : " ");
+                         collapse_white_space ? NonBreakingSpaceString() : " ",
+                         password_echo_behavior_);
       if (end_of_inserted_content_.ComputeContainerNode() == start_node &&
           end_of_inserted_content_.OffsetInContainerNode())
         end_of_inserted_content_ = Position(
@@ -1887,7 +1995,7 @@ void ReplaceSelectionCommand::CompleteHTMLReplacement(
   Position start = PositionAtStartOfInsertedContent().DeepEquivalent();
   Position end = PositionAtEndOfInsertedContent().DeepEquivalent();
 
-  // Mutation events may have deleted start or end
+  // Synchronous events may have deleted start or end
   if (start.IsNotNull() && !start.IsOrphan() && end.IsNotNull() &&
       !end.IsOrphan()) {
     // FIXME (11475): Remove this and require that the creator of the fragment
@@ -1977,7 +2085,7 @@ void ReplaceSelectionCommand::MergeTextNodesAroundPosition(
   if (auto* previous = DynamicTo<Text>(text->previousSibling())) {
     if (has_incomplete_surrogate ||
         previous->data().length() <= kMergeSizeLimit) {
-      InsertTextIntoNode(text, 0, previous->data());
+      InsertTextIntoNode(text, 0, previous->data(), password_echo_behavior_);
 
       if (position_is_offset_in_anchor) {
         position =
@@ -2009,7 +2117,8 @@ void ReplaceSelectionCommand::MergeTextNodesAroundPosition(
     if (!has_incomplete_surrogate && next->data().length() > kMergeSizeLimit)
       return;
     unsigned original_length = text->length();
-    InsertTextIntoNode(text, original_length, next->data());
+    InsertTextIntoNode(text, original_length, next->data(),
+                       password_echo_behavior_);
 
     if (!position_is_offset_in_anchor)
       position = ComputePositionForNodeRemoval(position, *next);
@@ -2047,9 +2156,7 @@ Node* ReplaceSelectionCommand::InsertAsListItems(HTMLElement* list_element,
                                                  InsertedNodes& inserted_nodes,
                                                  EditingState* editing_state) {
   Node* list_item;
-  bool list_element_is_list_item_type =
-      RuntimeEnabledFeatures::PasteListItemOutsidePreviousListItemEnabled() &&
-      IsListItemTag(list_element);
+  bool list_element_is_list_item_type = IsListItemTag(list_element);
   if (list_element_is_list_item_type) {
     list_item = list_element;
   } else {
@@ -2125,13 +2232,14 @@ void ReplaceSelectionCommand::UpdateNodesInserted(Node* node) {
 // nodes.
 bool ReplaceSelectionCommand::PerformTrivialReplace(
     const ReplacementFragment& fragment,
-    EditingState* editing_state) {
-  if (!fragment.FirstChild() || fragment.FirstChild() != fragment.LastChild() ||
-      !fragment.FirstChild()->IsTextNode())
-    return false;
-
+    EditingState* editing_state,
+    PasswordEchoBehavior password_echo_behavior) {
   // Save the text to set event data for input events.
-  input_event_data_ = To<Text>(fragment.FirstChild())->data();
+  input_event_data_ = fragment.TrivialReplacementText();
+
+  if (!fragment.IsTrivialTextOnlyFragment()) {
+    return false;
+  }
 
   // FIXME: Would be nice to handle smart replace in the fast path.
   if (smart_replace_ || fragment.HasInterchangeNewlineAtStart() ||
@@ -2155,7 +2263,8 @@ bool ReplaceSelectionCommand::PerformTrivialReplace(
   // have to worry about those here.
 
   Position start = EndingVisibleSelection().Start();
-  Position end = ReplaceSelectedTextInNode(text_node->data());
+  Position end =
+      ReplaceSelectedTextInNode(text_node->data(), password_echo_behavior);
   if (end.IsNull())
     return false;
 
@@ -2170,7 +2279,6 @@ bool ReplaceSelectionCommand::PerformTrivialReplace(
     if (editing_state->IsAborted())
       return false;
   }
-
 
   start_of_inserted_range_ = start;
   end_of_inserted_range_ = end;

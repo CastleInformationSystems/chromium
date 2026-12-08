@@ -52,8 +52,7 @@ std::unique_ptr<sync_preferences::PrefServiceSyncable> CreatePrefService() {
   return prefs;
 }
 
-std::unique_ptr<KeyedService> CreateNiceMockSyncService(
-    web::BrowserState* context) {
+std::unique_ptr<KeyedService> CreateNiceMockSyncService(ProfileIOS* profile) {
   return std::make_unique<NiceMock<syncer::MockSyncService>>();
 }
 
@@ -109,7 +108,7 @@ void PassphraseTableViewControllerTest::SetUp() {
   AuthenticationService* auth_service =
       AuthenticationServiceFactory::GetForProfile(profile_.get());
   auth_service->SignIn(account_manager_service->GetDefaultIdentity(),
-                       signin_metrics::AccessPoint::kUnknown);
+                       signin_metrics::AccessPoint::kStartPage);
 }
 
 void PassphraseTableViewControllerTest::TearDown() {

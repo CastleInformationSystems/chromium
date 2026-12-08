@@ -21,12 +21,12 @@
 
 namespace autofill::autofill_metrics {
 
+struct FormInteractionCounts;
+
 // To reduce traffic, only a random sample of browser sessions upload UKM data.
 // This function returns whether we should record autofill UKM events for the
 // current session.
 bool ShouldRecordUkm();
-
-class UkmTimestampPin;
 
 // Utility to log URL keyed form interaction events.
 // Owned by AutofillClient. Therefore, it must not have page-specific state. In
@@ -85,14 +85,6 @@ class FormInteractionsUkmLogger {
 
   explicit FormInteractionsUkmLogger(AutofillClient* autofill_client);
 
-  bool has_pinned_timestamp(base::PassKey<UkmTimestampPin> pass_key) const {
-    return !pinned_timestamp_.is_null();
-  }
-  void set_pinned_timestamp(base::TimeTicks t,
-                            base::PassKey<UkmTimestampPin> pass_key) {
-    pinned_timestamp_ = t;
-  }
-
   void LogInteractedWithForm(ukm::SourceId ukm_source_id,
                              bool is_for_credit_card,
                              size_t local_record_type_count,
@@ -104,11 +96,10 @@ class FormInteractionsUkmLogger {
                            base::TimeTicks form_parsed_timestamp,
                            bool off_the_record);
   // For address suggestions, the `record_type` is irrelevant.
-  void LogDidFillSuggestion(
-      ukm::SourceId ukm_source_id,
-      const FormStructure& form,
-      const AutofillField& field,
-      std::optional<CreditCard::RecordType> record_type = std::nullopt);
+  void LogDidFillSuggestion(ukm::SourceId ukm_source_id,
+                            const FormStructure& form,
+                            const AutofillField& field,
+                            std::optional<CreditCard::RecordType> record_type);
   void LogTextFieldValueChanged(ukm::SourceId ukm_source_id,
                                 const FormStructure& form,
                                 const AutofillField& field);
@@ -118,7 +109,8 @@ class FormInteractionsUkmLogger {
   void LogFieldFillStatus(ukm::SourceId ukm_source_id,
                           const FormStructure& form,
                           const AutofillField& field,
-                          QualityMetricType metric_type);
+                          QualityMetricType metric_type,
+                          base::TimeTicks now);
   void LogFieldType(ukm::SourceId ukm_source_id,
                     base::TimeTicks form_parsed_timestamp,
                     FormSignature form_signature,
@@ -126,7 +118,8 @@ class FormInteractionsUkmLogger {
                     QualityMetricPredictionSource prediction_source,
                     QualityMetricType metric_type,
                     FieldType predicted_type,
-                    FieldType actual_type);
+                    FieldType actual_type,
+                    base::TimeTicks now);
   void LogAutofillFieldInfoAtFormRemove(
       ukm::SourceId ukm_source_id,
       const FormStructure& form,
@@ -138,24 +131,20 @@ class FormInteractionsUkmLogger {
       FormEventSet form_events,
       base::TimeTicks initial_interaction_timestamp,
       base::TimeTicks form_submitted_timestamp);
-  void LogAutofillFormWithExperimentalFieldsCountAtFormRemove(
-      ukm::SourceId ukm_source_id,
-      const FormStructure& form_structure);
   void LogFocusedComplexFormAtFormRemove(
       ukm::SourceId ukm_source_id,
       const FormStructure& form_structure,
       FormEventSet form_events,
       base::TimeTicks initial_interaction_timestamp,
-      base::TimeTicks form_submitted_timestamp);
+      base::TimeTicks form_submitted_timestamp,
+      AutocompleteUnrecognizedBehavior ac_unrecognized_behavior);
   void LogKeyMetrics(ukm::SourceId ukm_source_id,
                      const DenseSet<FormTypeNameForLogging>& form_types,
                      bool data_to_fill_available,
                      bool suggestions_shown,
                      bool edited_autofilled_field,
                      bool suggestion_filled,
-                     const FormInteractionCounts& form_interaction_counts,
-                     const FormInteractionsFlowId& flow_id,
-                     std::optional<int64_t> fast_checkout_run_id);
+                     const FormInteractionCounts& form_interaction_counts);
   void LogFormEvent(ukm::SourceId ukm_source_id,
                     FormEvent form_event,
                     const DenseSet<FormTypeNameForLogging>& form_types,
@@ -170,38 +159,10 @@ class FormInteractionsUkmLogger {
 
  private:
   bool CanLog(ukm::SourceId ukm_source_id) const;
-  int64_t MillisecondsSinceFormParsed(
-      base::TimeTicks form_parsed_timestamp) const;
+  int64_t MillisecondsSinceFormParsed(base::TimeTicks form_parsed_timestamp,
+                                      base::TimeTicks now) const;
 
   const raw_ref<AutofillClient> autofill_client_;
-
-  // The pinned timestamp is used to that metrics logged sequentially refer to
-  // the same timestamp to determine MillisecondsSinceFormParsed().
-  //
-  // For example, in
-  //   UkmTimestampPin timestamp_pin(&logger);
-  //   LogFoo(&logger);
-  //   LogBar(&logger);
-  // all logged metrics use the same value for MillisecondsSinceFormParsed().
-  base::TimeTicks pinned_timestamp_;
-};
-
-// Utility class to pin the timestamp used by the FormInteractionsUkmLogger
-// while an instance of this class is in scope. Pinned timestamps cannot be
-// nested.
-class UkmTimestampPin {
- public:
-  UkmTimestampPin() = delete;
-
-  explicit UkmTimestampPin(FormInteractionsUkmLogger* logger);
-
-  UkmTimestampPin(const UkmTimestampPin&) = delete;
-  UkmTimestampPin& operator=(const UkmTimestampPin&) = delete;
-
-  ~UkmTimestampPin();
-
- private:
-  const raw_ref<FormInteractionsUkmLogger> logger_;
 };
 
 // This defines a second-to-minute-scale prioritized set of buckets for

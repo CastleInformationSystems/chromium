@@ -59,49 +59,7 @@ namespace {
 using NullReportBehavior = PrivateAggregationHost::NullReportBehavior;
 
 using testing::_;
-using testing::Invoke;
 using testing::Property;
-
-AggregatableReportRequest GenerateReportRequest(
-    PrivateAggregationHost::ReportRequestGenerator generator,
-    PrivateAggregationPendingContributions::Wrapper contributions) {
-  if (!base::FeatureList::IsEnabled(kPrivateAggregationApiErrorReporting)) {
-    return std::move(generator).Run(
-        std::move(contributions.GetContributionsVector()));
-  }
-
-  EXPECT_TRUE(
-      contributions.GetPendingContributions().are_contributions_finalized());
-
-  // This function should only be used for flows that don't call
-  // `ContributeToHistogramOnEvent()`.
-  EXPECT_TRUE(contributions.GetPendingContributions()
-                  .GetConditionalContributionsForTesting()
-                  .empty());
-
-  std::vector<PrivateAggregationPendingContributions::BudgeterResult>
-      all_approved(
-          /*n=*/contributions.GetPendingContributions()
-              .unconditional_contributions()
-              .size(),
-          PrivateAggregationPendingContributions::BudgeterResult::kApproved);
-
-  const std::vector<blink::mojom::AggregatableReportHistogramContribution>&
-      final_unmerged_contributions =
-          contributions.GetPendingContributions()
-              .CompileFinalUnmergedContributions(
-                  /*test_budgeter_results=*/all_approved,
-                  PrivateAggregationPendingContributions::
-                      PendingReportLimitResult::kNotAtLimit,
-                  PrivateAggregationPendingContributions::NullReportBehavior::
-                      kSendNullReport);
-
-  all_approved.resize(final_unmerged_contributions.size());
-
-  return std::move(generator).Run(
-      std::move(contributions.GetPendingContributions())
-          .TakeFinalContributions(all_approved));
-}
 
 auto GenerateAndSaveReportRequest(
     std::optional<AggregatableReportRequest>* out) {
@@ -126,8 +84,8 @@ auto SaveGeneratorAndPendingContributions(
              auto&&...) {
     ASSERT_TRUE(out_generator);
     ASSERT_TRUE(out_contributions);
-    ASSERT_TRUE(
-        base::FeatureList::IsEnabled(kPrivateAggregationApiErrorReporting));
+    ASSERT_TRUE(base::FeatureList::IsEnabled(
+        blink::features::kPrivateAggregationApiErrorReporting));
     *out_generator = std::move(generator);
     *out_contributions = std::move(contributions.GetPendingContributions());
   };
@@ -189,7 +147,8 @@ void ExpectNumberOfContributionMergeKeysHistogram(
       "PrivacySandbox.PrivateAggregation.NumContributionMergeKeys";
 
   const std::string_view base_histogram =
-      base::FeatureList::IsEnabled(kPrivateAggregationApiErrorReporting)
+      base::FeatureList::IsEnabled(
+          blink::features::kPrivateAggregationApiErrorReporting)
           ? kBaseHistogramWithErrorReportingFeature
           : kBaseHistogram;
 
@@ -202,7 +161,8 @@ void ExpectNumberOfFinalUnmergedContributionsHistogram(
     size_t value,
     PrivateAggregationCallerApi caller_api,
     bool is_reduced_delay) {
-  if (!base::FeatureList::IsEnabled(kPrivateAggregationApiErrorReporting)) {
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kPrivateAggregationApiErrorReporting)) {
     return;
   }
 
@@ -215,7 +175,8 @@ void ExpectNumberOfFinalUnmergedContributionsHistogram(
 void ExpectTruncationResultHistogram(
     const base::HistogramTester& tester,
     PrivateAggregationPendingContributions::TruncationResult value) {
-  if (!base::FeatureList::IsEnabled(kPrivateAggregationApiErrorReporting)) {
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kPrivateAggregationApiErrorReporting)) {
     return;
   }
 
@@ -271,7 +232,8 @@ class PrivateAggregationHostTest : public PrivateAggregationHostTestBase,
 
   void SetUp() override {
     scoped_feature_list_.InitWithFeatureState(
-        kPrivateAggregationApiErrorReporting, GetErrorReportingEnabledParam());
+        blink::features::kPrivateAggregationApiErrorReporting,
+        GetErrorReportingEnabledParam());
     PrivateAggregationHostTestBase::SetUp();
   }
 
@@ -290,7 +252,7 @@ class PrivateAggregationHostErrorReportingEnabledTest
     : public PrivateAggregationHostTestBase {
  private:
   base::test::ScopedFeatureList scoped_feature_list_{
-      kPrivateAggregationApiErrorReporting};
+      blink::features::kPrivateAggregationApiErrorReporting};
 };
 TEST_P(PrivateAggregationHostTest,
        ContributeToHistogram_ReportRequestHasCorrectMembers) {
@@ -358,7 +320,6 @@ TEST_P(PrivateAggregationHostTest,
               {blink::mojom::AggregatableReportHistogramContribution(
                   /*bucket=*/123, /*value=*/456,
                   /*filtering_id=*/std::nullopt)},
-              blink::mojom::AggregationServiceMode::kDefault,
               /*aggregation_coordinator_origin=*/std::nullopt,
               /*max_contributions_allowed=*/20u,
               PrivateAggregationHost::kDefaultFilteringIdMaxBytes),
@@ -367,7 +328,7 @@ TEST_P(PrivateAggregationHostTest,
               validated_request->shared_info().report_id,
               /*reporting_origin=*/kExampleOrigin,
               AggregatableReportSharedInfo::DebugMode::kDisabled,
-              /*additional_fields=*/base::Value::Dict(),
+              /*additional_fields=*/base::DictValue(),
               /*api_version=*/"1.0",
               /*api_identifier=*/"protected-audience"),
           AggregatableReportRequest::DelayType::ScheduledWithFullDelay,
@@ -572,7 +533,7 @@ TEST_P(PrivateAggregationHostTest,
                   Property(&PrivateAggregationBudgetKey::caller_api,
                            PrivateAggregationCallerApi::kProtectedAudience),
                   NullReportBehavior::kDontSendReport))
-      .WillOnce(Invoke(
+      .WillOnce(
           [&kExampleOriginB](
               PrivateAggregationHost::ReportRequestGenerator generator,
               PrivateAggregationPendingContributions::Wrapper contributions,
@@ -584,14 +545,14 @@ TEST_P(PrivateAggregationHostTest,
             EXPECT_EQ(request.payload_contents().contributions[0].bucket, 1);
             EXPECT_EQ(budget_key.origin(), kExampleOriginB);
             EXPECT_EQ(request.shared_info().reporting_origin, kExampleOriginB);
-          }));
+          });
 
   EXPECT_CALL(mock_callback_,
               Run(_, _,
                   Property(&PrivateAggregationBudgetKey::caller_api,
                            PrivateAggregationCallerApi::kSharedStorage),
                   NullReportBehavior::kDontSendReport))
-      .WillOnce(Invoke(
+      .WillOnce(
           [&kExampleOriginA](
               PrivateAggregationHost::ReportRequestGenerator generator,
               PrivateAggregationPendingContributions::Wrapper contributions,
@@ -603,7 +564,7 @@ TEST_P(PrivateAggregationHostTest,
             EXPECT_EQ(request.payload_contents().contributions[0].bucket, 2);
             EXPECT_EQ(request.shared_info().reporting_origin, kExampleOriginA);
             EXPECT_EQ(budget_key.origin(), kExampleOriginA);
-          }));
+          });
 
   {
     std::vector<blink::mojom::AggregatableReportHistogramContributionPtr>
@@ -2382,7 +2343,7 @@ TEST_P(PrivateAggregationHostTest, TimeoutBeforeDisconnect) {
 
   bool received_request = false;
   EXPECT_CALL(mock_callback_, Run)
-      .WillOnce(Invoke(
+      .WillOnce(
           [&](PrivateAggregationHost::ReportRequestGenerator generator,
               PrivateAggregationPendingContributions::Wrapper contributions,
               PrivateAggregationBudgetKey budget_key,
@@ -2413,7 +2374,7 @@ TEST_P(PrivateAggregationHostTest, TimeoutBeforeDisconnect) {
                           PrivateAggregationHost::kTimeForLocalProcessing);
             EXPECT_EQ(budget_key.time_window().start_time(),
                       on_the_minute_start_time + base::Minutes(1));
-          }));
+          });
 
   mojo::Remote<blink::mojom::PrivateAggregationHost> remote;
   EXPECT_TRUE(host_->BindNewReceiver(
@@ -2460,7 +2421,7 @@ TEST_P(PrivateAggregationHostTest, TimeoutAfterDisconnect) {
 
   bool received_request = false;
   EXPECT_CALL(mock_callback_, Run)
-      .WillOnce(Invoke(
+      .WillOnce(
           [&](PrivateAggregationHost::ReportRequestGenerator generator,
               PrivateAggregationPendingContributions::Wrapper contributions,
               PrivateAggregationBudgetKey budget_key,
@@ -2497,7 +2458,7 @@ TEST_P(PrivateAggregationHostTest, TimeoutAfterDisconnect) {
             // time, instead of the desired timeout time.
             EXPECT_EQ(budget_key.time_window().start_time(),
                       on_the_minute_start_time);
-          }));
+          });
 
   mojo::Remote<blink::mojom::PrivateAggregationHost> remote;
   EXPECT_TRUE(host_->BindNewReceiver(
@@ -2551,7 +2512,7 @@ TEST_P(PrivateAggregationHostTest,
 
   bool received_request = false;
   EXPECT_CALL(mock_callback_, Run)
-      .WillOnce(Invoke(
+      .WillOnce(
           [&](PrivateAggregationHost::ReportRequestGenerator generator,
               PrivateAggregationPendingContributions::Wrapper contributions,
               PrivateAggregationBudgetKey budget_key,
@@ -2580,7 +2541,7 @@ TEST_P(PrivateAggregationHostTest,
             // time, instead of the desired timeout time.
             EXPECT_EQ(budget_key.time_window().start_time(),
                       base::Time::Now() - base::Seconds(1));
-          }));
+          });
 
   mojo::Remote<blink::mojom::PrivateAggregationHost> remote;
   EXPECT_TRUE(host_->BindNewReceiver(
@@ -3117,7 +3078,6 @@ TEST_F(PrivateAggregationHostErrorReportingEnabledTest,
               {blink::mojom::AggregatableReportHistogramContribution(
                   /*bucket=*/123, /*value=*/456,
                   /*filtering_id=*/std::nullopt)},
-              blink::mojom::AggregationServiceMode::kDefault,
               /*aggregation_coordinator_origin=*/std::nullopt,
               /*max_contributions_allowed=*/20u,
               PrivateAggregationHost::kDefaultFilteringIdMaxBytes),
@@ -3126,7 +3086,7 @@ TEST_F(PrivateAggregationHostErrorReportingEnabledTest,
               report_request.shared_info().report_id,
               /*reporting_origin=*/kExampleOrigin,
               AggregatableReportSharedInfo::DebugMode::kDisabled,
-              /*additional_fields=*/base::Value::Dict(),
+              /*additional_fields=*/base::DictValue(),
               /*api_version=*/"1.0",
               /*api_identifier=*/"protected-audience"),
           AggregatableReportRequest::DelayType::ScheduledWithFullDelay,
@@ -3216,7 +3176,7 @@ TEST_F(
           /*bucket=*/9, /*value=*/10, /*filtering_id=*/11));
   remote->ContributeToHistogramOnEvent(
       blink::mojom::PrivateAggregationErrorEvent::
-          kAlreadyTriggeredNonInternalError,
+          kAlreadyTriggeredExternalError,
       std::move(already_triggered_contributions));
 
   // Should not get a PrivateAggregationPendingContributions until after the
@@ -3252,7 +3212,7 @@ TEST_F(
                       /*bucket=*/3, /*value=*/4, /*filtering_id=*/5))),
           testing::Pair(
               blink::mojom::PrivateAggregationErrorEvent::
-                  kAlreadyTriggeredNonInternalError,
+                  kAlreadyTriggeredExternalError,
               testing::UnorderedElementsAre(
                   blink::mojom::AggregatableReportHistogramContribution(
                       /*bucket=*/9, /*value=*/10, /*filtering_id=*/11)))));
@@ -3307,7 +3267,6 @@ TEST_F(
                       /*bucket=*/6, /*value=*/7,
                       /*filtering_id=*/8),
               },
-              blink::mojom::AggregationServiceMode::kDefault,
               /*aggregation_coordinator_origin=*/std::nullopt,
               /*max_contributions_allowed=*/20u,
               PrivateAggregationHost::kDefaultFilteringIdMaxBytes),
@@ -3316,7 +3275,7 @@ TEST_F(
               report_request.shared_info().report_id,
               /*reporting_origin=*/kExampleOrigin,
               AggregatableReportSharedInfo::DebugMode::kDisabled,
-              /*additional_fields=*/base::Value::Dict(),
+              /*additional_fields=*/base::DictValue(),
               /*api_version=*/"1.0",
               /*api_identifier=*/"protected-audience"),
           AggregatableReportRequest::DelayType::ScheduledWithFullDelay,

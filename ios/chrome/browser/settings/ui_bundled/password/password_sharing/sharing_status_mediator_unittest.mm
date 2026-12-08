@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/settings/ui_bundled/password/password_sharing/sharing_status_mediator.h"
 
+#import "base/strings/string_number_conversions.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/password_manager/core/browser/sharing/recipients_fetcher.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_constants.h"
@@ -16,6 +17,7 @@
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
+#import "ios/chrome/browser/signin/model/avatar/avatar_provider.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
 #import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
@@ -55,8 +57,8 @@ NSArray<RecipientInfoForIOSDisplay*>* CreateRecipients(int amount) {
 
 @property(nonatomic, strong) UIImage* senderImage;
 @property(nonatomic, strong) UIImage* recipientImage;
-@property(nonatomic, strong) NSString* subtitleString;
-@property(nonatomic, strong) NSString* footerString;
+@property(nonatomic, copy) NSString* subtitleString;
+@property(nonatomic, copy) NSString* footerString;
 @property(nonatomic, readonly) GURL URL;
 
 @end
@@ -72,11 +74,11 @@ NSArray<RecipientInfoForIOSDisplay*>* CreateRecipients(int amount) {
 }
 
 - (void)setSubtitleString:(NSString*)subtitleString {
-  _subtitleString = subtitleString;
+  _subtitleString = [subtitleString copy];
 }
 
 - (void)setFooterString:(NSString*)footerString {
-  _footerString = footerString;
+  _footerString = [footerString copy];
 }
 
 - (void)setURL:(const GURL&)URL {
@@ -126,7 +128,7 @@ class SharingStatusMediatorTest : public PlatformTest {
 
 TEST_F(SharingStatusMediatorTest, NotifiesSignedInConsumerAboutTheirAvatar) {
   GetAuthenticationService()->SignIn(fake_identity(),
-                                     signin_metrics::AccessPoint::kUnknown);
+                                     signin_metrics::AccessPoint::kStartPage);
 
   auto* consumer = [[FakeSharingStatusConsumer alloc] init];
   auto* mediator = [[SharingStatusMediator alloc]
@@ -139,11 +141,13 @@ TEST_F(SharingStatusMediatorTest, NotifiesSignedInConsumerAboutTheirAvatar) {
           changePasswordURL:std::nullopt];
   mediator.consumer = consumer;
 
-  EXPECT_NSEQ(UIImagePNGRepresentation(CircularImageFromImage(
-                  GetAccountManagerService()->GetIdentityAvatarWithIdentity(
-                      fake_identity(), IdentityAvatarSize::Large),
-                  kProfileImageSize)),
-              UIImagePNGRepresentation(consumer.senderImage));
+  EXPECT_NSEQ(
+      UIImagePNGRepresentation(CircularImageFromImage(
+          GetApplicationContext()
+              ->GetIdentityAvatarProvider()
+              ->GetIdentityAvatar(fake_identity(), IdentityAvatarSize::Large),
+          kProfileImageSize)),
+      UIImagePNGRepresentation(consumer.senderImage));
 }
 
 TEST_F(SharingStatusMediatorTest, NotifiesSignedOutConsumerWithDefaultAvatar) {

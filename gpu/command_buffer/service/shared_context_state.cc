@@ -2,16 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "gpu/command_buffer/service/shared_context_state.h"
 
+#include "base/compiler_specific.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/immediate_crash.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/observer_list.h"
 #include "base/strings/string_split.h"
@@ -31,6 +28,7 @@
 #include "gpu/command_buffer/service/gr_shader_cache.h"
 #include "gpu/command_buffer/service/graphite_cache_controller.h"
 #include "gpu/command_buffer/service/graphite_image_provider.h"
+#include "gpu/command_buffer/service/graphite_precompile.h"
 #include "gpu/command_buffer/service/service_transfer_cache.h"
 #include "gpu/command_buffer/service/service_utils.h"
 #include "gpu/command_buffer/service/skia_utils.h"
@@ -48,8 +46,6 @@
 #include "third_party/skia/include/gpu/ganesh/mock/GrMockTypes.h"
 #include "third_party/skia/include/gpu/graphite/Context.h"
 #include "third_party/skia/include/gpu/graphite/PrecompileContext.h"
-#include "third_party/skia/include/gpu/graphite/precompile/PaintOptions.h"
-#include "third_party/skia/include/gpu/graphite/precompile/Precompile.h"
 #include "ui/gl/gl_bindings.h"
 #include "ui/gl/gl_context.h"
 #include "ui/gl/gl_share_group.h"
@@ -73,10 +69,6 @@
 
 #if BUILDFLAG(IS_FUCHSIA)
 #include "gpu/vulkan/fuchsia/vulkan_fuchsia_ext.h"
-#endif
-
-#if BUILDFLAG(SKIA_USE_METAL)
-#include "components/viz/common/gpu/metal_context_provider.h"
 #endif
 
 #if BUILDFLAG(SKIA_USE_DAWN)
@@ -106,55 +98,70 @@ size_t MaxNumSkSurface() {
 #endif
 }
 
-void PerformPrecompilation(
-    std::unique_ptr<skgpu::graphite::PrecompileContext> precompileContext) {
-  const skgpu::graphite::RenderPassProperties kProps = {
-      skgpu::graphite::DepthStencilFlags::kDepth, kBGRA_8888_SkColorType,
-      /* dstColorSpace= */ nullptr, /* requiresMSAA= */ false};
-
-  // TODO: crbug.com/358074434 - add actually relevant precompilation
-  skgpu::graphite::PaintOptions paintOptions;
-  paintOptions.setBlendModes({SkBlendMode::kSrcOver});
-
-  Precompile(precompileContext.get(), paintOptions,
-             skgpu::graphite::DrawTypeFlags::kBitmapText_Mask, {&kProps, 1});
+void ReportPipelineCacheStats(
+    skgpu::graphite::PrecompileContext* precompileContext) {
+  precompileContext->reportPipelineStats(
+      skgpu::graphite::PrecompileContext::StatOptions::kPipelineCache);
 }
 
-void InitiatePrecompilation(skgpu::graphite::Context* context) {
+void ReportPrecompilationStats(
+    std::unique_ptr<skgpu::graphite::PrecompileContext> precompileContext) {
+  precompileContext->reportPipelineStats(
+      skgpu::graphite::PrecompileContext::StatOptions::kPrecompile);
+}
+
+void InitiatePrecompilation(gpu::GraphiteSharedContext* context) {
   constexpr base::TaskTraits precompile_traits = {
       base::TaskPriority::BEST_EFFORT,
       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN};
 
-  std::unique_ptr<skgpu::graphite::PrecompileContext> precompileContext =
-      context->makePrecompileContext();
+  {
+    std::unique_ptr<skgpu::graphite::PrecompileContext> precompileContext =
+        context->makePrecompileContext();
 
-  // TODO: crbug.com/358074434 - need to determine the actual delay or initiate
-  // precompilation at first idle
-  constexpr base::TimeDelta precompile_wait = base::Seconds(1);
+    // TODO: crbug.com/358074434 - need to determine the actual delay or
+    // initiate precompilation at first idle
+    constexpr base::TimeDelta precompile_wait = base::Seconds(1);
 
-  base::ThreadPool::PostDelayedTask(
-      FROM_HERE, precompile_traits,
-      base::BindOnce(&PerformPrecompilation, std::move(precompileContext)),
-      precompile_wait);
+    base::ThreadPool::PostDelayedTask(
+        FROM_HERE, precompile_traits,
+        base::BindOnce(&GraphitePerformPrecompilation,
+                       std::move(precompileContext)),
+        precompile_wait);
+  }
+
+  {
+    std::unique_ptr<skgpu::graphite::PrecompileContext> precompileContext =
+        context->makePrecompileContext();
+
+    // After thirty minutes, report UMA statistics re Precompile Pipeline usage
+    base::ThreadPool::PostDelayedTask(
+        FROM_HERE, precompile_traits,
+        base::BindOnce(&ReportPrecompilationStats,
+                       std::move(precompileContext)),
+        base::Minutes(30));
+  }
 }
 
 // Creates a Graphite recorder, supplying it with a GraphiteImageProvider.
 std::unique_ptr<skgpu::graphite::Recorder> MakeGraphiteRecorder(
-    skgpu::graphite::Context* context,
+    gpu::GraphiteSharedContext* context,
     size_t max_resource_cache_bytes,
-    size_t max_image_provider_cache_bytes) {
+    size_t max_image_provider_cache_bytes,
+    std::optional<bool> require_ordered_recordings = {}) {
   skgpu::graphite::RecorderOptions options;
   options.fGpuBudgetInBytes = max_resource_cache_bytes;
   options.fImageProvider =
       sk_make_sp<gpu::GraphiteImageProvider>(max_image_provider_cache_bytes);
+  options.fRequireOrderedRecordings = require_ordered_recordings;
   return context->makeRecorder(options);
 }
 
-GLsizeiptr APIENTRY GLBlobCacheGetCallback(const void* key,
-                                           GLsizeiptr key_size,
-                                           void* value,
-                                           GLsizeiptr value_size,
-                                           const void* user_param) {
+GLsizeiptr GL_APIENTRY GLBlobCacheGetCallback(const void* key,
+                                              GLsizeiptr key_size,
+                                              void* value,
+                                              GLsizeiptr value_size,
+                                              const void* user_param) {
   DCHECK(user_param != nullptr);
   raster::GrShaderCache* cache =
       static_cast<raster::GrShaderCache*>(const_cast<void*>(user_param));
@@ -166,7 +173,7 @@ GLsizeiptr APIENTRY GLBlobCacheGetCallback(const void* key,
   }
 
   if (value_size > 0 && static_cast<size_t>(value_size) >= sk_data->size()) {
-    memcpy(value, sk_data->data(), sk_data->size());
+    UNSAFE_TODO(memcpy(value, sk_data->data(), sk_data->size()));
   }
 
   // We didn't copy the original key data. Make sure it wasn't stored in the
@@ -176,11 +183,11 @@ GLsizeiptr APIENTRY GLBlobCacheGetCallback(const void* key,
   return sk_data->size();
 }
 
-void APIENTRY GLBlobCacheSetCallback(const void* key,
-                                     GLsizeiptr key_size,
-                                     const void* value,
-                                     GLsizeiptr value_size,
-                                     const void* user_param) {
+void GL_APIENTRY GLBlobCacheSetCallback(const void* key,
+                                        GLsizeiptr key_size,
+                                        const void* value,
+                                        GLsizeiptr value_size,
+                                        const void* user_param) {
   DCHECK(user_param != nullptr);
   raster::GrShaderCache* cache =
       static_cast<raster::GrShaderCache*>(const_cast<void*>(user_param));
@@ -208,6 +215,8 @@ void UnbindGLContextFromShaderCache(
 
   glBlobCacheCallbacksANGLE(nullptr, nullptr, nullptr);
 }
+
+base::AtomicSequenceNumber g_next_command_buffer_id;
 
 }  // anonymous namespace
 
@@ -242,67 +251,6 @@ void SharedContextState::compileError(const char* shader,
   }
 }
 
-SharedContextState::MemoryTrackerObserver::MemoryTrackerObserver(
-    base::WeakPtr<gpu::MemoryTracker::Observer> peak_memory_monitor)
-    : peak_memory_monitor_(peak_memory_monitor) {}
-
-SharedContextState::MemoryTrackerObserver::~MemoryTrackerObserver() {
-  DCHECK(!size_);
-}
-
-void SharedContextState::MemoryTrackerObserver::OnMemoryAllocatedChange(
-    CommandBufferId id,
-    uint64_t old_size,
-    uint64_t new_size,
-    GpuPeakMemoryAllocationSource source) {
-  size_ += new_size - old_size;
-  if (source == GpuPeakMemoryAllocationSource::UNKNOWN)
-    source = GpuPeakMemoryAllocationSource::SHARED_CONTEXT_STATE;
-  if (peak_memory_monitor_) {
-    peak_memory_monitor_->OnMemoryAllocatedChange(id, old_size, new_size,
-                                                  source);
-  }
-}
-
-base::AtomicSequenceNumber g_next_command_buffer_id;
-
-SharedContextState::MemoryTracker::MemoryTracker(Observer* observer)
-    : command_buffer_id_(gpu::CommandBufferId::FromUnsafeValue(
-          g_next_command_buffer_id.GetNext() + 1)),
-      client_tracing_id_(base::trace_event::MemoryDumpManager::GetInstance()
-                             ->GetTracingProcessId()),
-      observer_(observer) {}
-
-SharedContextState::MemoryTracker::~MemoryTracker() {
-  DCHECK(!size_);
-}
-
-void SharedContextState::MemoryTracker::TrackMemoryAllocatedChange(
-    int64_t delta) {
-  DCHECK(delta >= 0 || size_ >= static_cast<uint64_t>(-delta));
-  uint64_t old_size = size_;
-  size_ += delta;
-  DCHECK(observer_);
-  observer_->OnMemoryAllocatedChange(command_buffer_id_, old_size, size_,
-                                     gpu::GpuPeakMemoryAllocationSource::SKIA);
-}
-
-uint64_t SharedContextState::MemoryTracker::GetSize() const {
-  return size_;
-}
-
-uint64_t SharedContextState::MemoryTracker::ClientTracingId() const {
-  return client_tracing_id_;
-}
-
-int SharedContextState::MemoryTracker::ClientId() const {
-  return gpu::ChannelIdFromCommandBufferId(command_buffer_id_);
-}
-
-uint64_t SharedContextState::MemoryTracker::ContextGroupTracingId() const {
-  return command_buffer_id_.GetUnsafeValue();
-}
-
 SharedContextState::SharedContextState(
     scoped_refptr<gl::GLShareGroup> share_group,
     scoped_refptr<gl::GLSurface> surface,
@@ -311,34 +259,53 @@ SharedContextState::SharedContextState(
     ContextLostCallback context_lost_callback,
     GrContextType gr_context_type,
     viz::VulkanContextProvider* vulkan_context_provider,
-    viz::MetalContextProvider* metal_context_provider,
     DawnContextProvider* dawn_context_provider,
-    base::WeakPtr<gpu::MemoryTracker::Observer> peak_memory_monitor,
+    scoped_refptr<gpu::MemoryTracker::Observer> peak_memory_monitor,
+    bool direct_rendering_display_compositor_enabled,
     bool created_on_compositor_gpu_thread,
     const GrContextOptionsProvider* gr_context_options_provider)
     : use_virtualized_gl_contexts_(use_virtualized_gl_contexts),
       context_lost_callback_(std::move(context_lost_callback)),
       gr_context_type_(gr_context_type),
-      memory_tracker_observer_(peak_memory_monitor),
-      memory_tracker_(&memory_tracker_observer_),
-      memory_type_tracker_(&memory_tracker_),
+      memory_tracker_shared_context_state_(base::MakeRefCounted<MemoryTracker>(
+          CommandBufferId(), /*client_tracing_id=*/
+          base::trace_event::MemoryDumpManager::GetInstance()
+              ->GetTracingProcessId(),
+          peak_memory_monitor,
+          GpuPeakMemoryAllocationSource::SHARED_CONTEXT_STATE)),
+      memory_tracker_(base::MakeRefCounted<MemoryTracker>(
+          /*command_buffer_id=*/gpu::CommandBufferId::FromUnsafeValue(
+              g_next_command_buffer_id.GetNext() + 1),
+          /*client_tracing_id=*/
+          base::trace_event::MemoryDumpManager::GetInstance()
+              ->GetTracingProcessId(),
+          peak_memory_monitor,
+          GpuPeakMemoryAllocationSource::SKIA)),
+      memory_type_tracker_(memory_tracker_.get()),
       vk_context_provider_(vulkan_context_provider),
-      metal_context_provider_(metal_context_provider),
       dawn_context_provider_(dawn_context_provider),
       gr_context_options_provider_(gr_context_options_provider),
       created_on_compositor_gpu_thread_(created_on_compositor_gpu_thread),
+      is_drdc_enabled_(direct_rendering_display_compositor_enabled),
       share_group_(std::move(share_group)),
       context_(context),
       real_context_(std::move(context)),
       sk_surface_cache_(MaxNumSkSurface()) {
-  if (gr_context_type_ == GrContextType::kVulkan) {
+  if (gr_context_type_ == GrContextType::kVulkan
+#if BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP)
+      || gr_context_type_ == GrContextType::kGL
+#endif
+  ) {
     if (vk_context_provider_) {
 #if BUILDFLAG(ENABLE_VULKAN) && \
     (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_WIN))
       external_semaphore_pool_ = std::make_unique<ExternalSemaphorePool>(this);
 #endif
-      use_virtualized_gl_contexts_ = false;
     }
+  }
+
+  if (gr_context_type_ == GrContextType::kVulkan && vk_context_provider_) {
+    use_virtualized_gl_contexts_ = false;
   }
 
   DCHECK(context_ && surface && context_->default_surface());
@@ -368,6 +335,7 @@ SharedContextState::~SharedContextState() {
 
   if (IsCurrent(nullptr, true) && feature_info_) {
     UnbindGLContextFromShaderCache(feature_info_);
+    UnbindCacheFromCurrentOpenGLContext();
   }
 
 #if BUILDFLAG(ENABLE_VULKAN) && \
@@ -381,21 +349,15 @@ SharedContextState::~SharedContextState() {
   // and also when using Graphite.
   DCHECK(!owned_gr_context_ || owned_gr_context_->unique());
 
-  // GPU memory allocations except skia_resource_cache_size_ tracked by this
-  // memory_tracker_observer_ should have been released.
-  DCHECK_EQ(skia_resource_cache_size_,
-            memory_tracker_observer_.GetMemoryUsage());
   // gr_context_ and all resources owned by it will be released soon, so set it
   // to null.
   gr_context_ = nullptr;
 
-  // Null out `graphite_context_` as well to ensure that the below call clears
-  // memory usage.
-  graphite_context_ = nullptr;
-
-  // UpdateSkiaOwnedMemorySize() will update skia memory usage to 0, to ensure
-  // that PeakGpuMemoryMonitor sees 0 allocated memory.
-  UpdateSkiaOwnedMemorySize();
+  // GPU memory allocations except memory_tracker_shared_context_state_ should
+  // have been released. Ensure that PeakGpuMemoryMonitor sees 0 allocated
+  // memory for Skia memory in SHARED_CONTEXT_STATE.
+  int64_t delta = 0 - memory_tracker_shared_context_state_->GetSize();
+  memory_tracker_shared_context_state_->TrackMemoryAllocatedChange(delta);
 
   // Delete the GrContext. This will either do cleanup if the context is
   // current, or the GrContext was already abandoned if the GLContext was lost.
@@ -409,6 +371,16 @@ SharedContextState::~SharedContextState() {
       this);
 }
 
+gpu::GraphiteSharedContext* SharedContextState::graphite_shared_context()
+    const {
+#if BUILDFLAG(SKIA_USE_DAWN)
+  if (dawn_context_provider_) {
+    return dawn_context_provider_->GetGraphiteSharedContext();
+  }
+#endif
+  return nullptr;
+}
+
 bool SharedContextState::IsUsingGL() const {
   // If context type is none then SharedContextState exists for WebGL fallback
   // to hold a GL context.
@@ -419,11 +391,6 @@ bool SharedContextState::IsUsingGL() const {
 bool SharedContextState::IsGraphiteDawn() const {
   return gr_context_type() == GrContextType::kGraphiteDawn &&
          dawn_context_provider();
-}
-
-bool SharedContextState::IsGraphiteMetal() const {
-  return gr_context_type() == GrContextType::kGraphiteMetal &&
-         metal_context_provider();
 }
 
 bool SharedContextState::IsGraphiteDawnMetal() const {
@@ -475,11 +442,10 @@ bool SharedContextState::IsGraphiteDawnVulkanSwiftShader() const {
 bool SharedContextState::InitializeSkia(
     const GpuPreferences& gpu_preferences,
     const GpuDriverBugWorkarounds& workarounds,
-    gpu::raster::GrShaderCache* cache,
+    gpu::raster::GrShaderCache* gr_cache,
+    scoped_refptr<GpuPersistentCache> persistent_cache,
     GpuProcessShmCount* use_shader_cache_shm_count,
     gl::ProgressReporter* progress_reporter) {
-  is_drdc_enabled_ = features::IsDrDcEnabled() && !workarounds.disable_drdc;
-
   if (gr_context_type_ == GrContextType::kNone) {
     // SharedContextState only exists to hold a GL context for WebGL fallback
     // if context type is set to none. We don't need to initialization Skia
@@ -487,23 +453,26 @@ bool SharedContextState::InitializeSkia(
     return true;
   }
 
-  if (gr_context_type_ == GrContextType::kGraphiteDawn ||
-      gr_context_type_ == GrContextType::kGraphiteMetal) {
-    return InitializeGraphite(gpu_preferences, workarounds);
+  if (gr_context_type_ == GrContextType::kGraphiteDawn) {
+    return InitializeGraphite(gpu_preferences, workarounds,
+                              use_shader_cache_shm_count);
   }
 
-  return InitializeGanesh(gpu_preferences, workarounds, cache,
+  return InitializeGanesh(gpu_preferences, workarounds, gr_cache,
+                          std::move(persistent_cache),
                           use_shader_cache_shm_count, progress_reporter);
 }
 
 bool SharedContextState::InitializeGanesh(
     const GpuPreferences& gpu_preferences,
     const GpuDriverBugWorkarounds& workarounds,
-    gpu::raster::GrShaderCache* cache,
+    gpu::raster::GrShaderCache* gr_cache,
+    scoped_refptr<GpuPersistentCache> persistent_cache,
     GpuProcessShmCount* use_shader_cache_shm_count,
     gl::ProgressReporter* progress_reporter) {
   progress_reporter_ = progress_reporter;
-  gr_shader_cache_ = cache;
+  gr_shader_cache_ = gr_cache;
+  persistent_cache_ = std::move(persistent_cache);
   use_shader_cache_shm_count_ = use_shader_cache_shm_count;
 
   size_t max_resource_cache_bytes;
@@ -518,8 +487,15 @@ bool SharedContextState::InitializeGanesh(
   GrContextOptions options = GetDefaultGrContextOptions();
 
   options.fAllowMSAAOnNewIntel = !gles2::MSAAIsSlow(workarounds);
+  // Limit MSAA sample counts to 4 on Intel Android devices for performance.
+  if(workarounds.msaa_is_slow && !workarounds.msaa_is_slow_2)
+    options.fInternalMultisampleCount = 4;
   options.fReduceOpsTaskSplitting = GrContextOptions::Enable::kNo;
-  options.fPersistentCache = cache;
+  if (persistent_cache_) {
+    options.fPersistentCache = persistent_cache_.get();
+  } else {
+    options.fPersistentCache = gr_cache;
+  }
   options.fShaderErrorHandler = this;
   if (gpu_preferences.force_max_texture_size)
     options.fMaxTextureSizeOverride = gpu_preferences.force_max_texture_size;
@@ -533,12 +509,11 @@ bool SharedContextState::InitializeGanesh(
     sk_sp<GrGLInterface> gr_gl_interface(gl::init::CreateGrGLInterface(
         *context_->GetVersionInfo(), progress_reporter));
     if (!gr_gl_interface) {
-      LOG(ERROR) << "OOP raster support disabled: GrGLInterface creation "
-                    "failed.";
+      LOG(ERROR) << "GrGLInterface creation failed.";
       return false;
     }
 
-    if (use_shader_cache_shm_count && cache) {
+    if (use_shader_cache_shm_count && (gr_cache || persistent_cache_)) {
       // |use_shader_cache_shm_count| is safe to capture here since it must
       // outlive the this context state.
       gr_gl_interface->fFunctions.fProgramBinary =
@@ -550,7 +525,8 @@ bool SharedContextState::InitializeGanesh(
           };
     }
 
-    BindGLContextToShaderCache(feature_info_, cache);
+    BindGLContextToShaderCache(feature_info_, gr_cache);
+    BindCacheToCurrentOpenGLContext(persistent_cache_.get());
 
     options.fDriverBugWorkarounds =
         GrDriverBugWorkarounds(workarounds.ToIntSet());
@@ -589,7 +565,7 @@ bool SharedContextState::InitializeGanesh(
   }
 
   if (!gr_context_) {
-    LOG(ERROR) << "OOP raster support disabled: GrContext creation failed.";
+    LOG(ERROR) << "GrContext creation failed.";
     return false;
   }
 
@@ -604,45 +580,40 @@ bool SharedContextState::InitializeGanesh(
 
 bool SharedContextState::InitializeGraphite(
     const GpuPreferences& gpu_preferences,
-    const GpuDriverBugWorkarounds& workarounds) {
+    const GpuDriverBugWorkarounds& workarounds,
+    GpuProcessShmCount* use_shader_cache_shm_count) {
   const skgpu::graphite::ContextOptions context_options =
       GetDefaultGraphiteContextOptions(workarounds);
 
-  if (gr_context_type_ == GrContextType::kGraphiteDawn) {
+  gpu::GraphiteSharedContext* graphite_shared_context = nullptr;
+
 #if BUILDFLAG(SKIA_USE_DAWN)
-    CHECK(dawn_context_provider_);
-    if (dawn_context_provider_->InitializeGraphiteContext(context_options)) {
-      graphite_context_ = dawn_context_provider_->GetGraphiteContext();
-    } else {
-      // There is currently no way for the GPU process to gracefully handle
-      // failure to initialize Dawn, leaving the user in an unknown state if we
-      // allow GPU process initialization to continue. Intentionally crash the
-      // GPU process in this case to trigger browser-side fallback logic (either
-      // to software or to Ganesh depending on the platform).
-      // TODO(crbug.com/325000752): Handle this case within the GPU process.
-      NOTREACHED();
-    }
-#endif
-  } else {
-    CHECK_EQ(gr_context_type_, GrContextType::kGraphiteMetal);
-#if BUILDFLAG(SKIA_USE_METAL)
-    if (metal_context_provider_ &&
-        metal_context_provider_->InitializeGraphiteContext(context_options)) {
-      graphite_context_ = metal_context_provider_->GetGraphiteContext();
-    } else {
-      DLOG(ERROR) << "Failed to create Graphite Context for Metal";
-      return false;
-    }
-#endif
+  CHECK_EQ(gr_context_type_, GrContextType::kGraphiteDawn);
+  CHECK(dawn_context_provider_);
+  if (dawn_context_provider_->InitializeGraphiteContext(
+          context_options, use_shader_cache_shm_count)) {
+    graphite_shared_context =
+        dawn_context_provider_->GetGraphiteSharedContext();
   }
-  if (!graphite_context_) {
+#endif  // BUILDFLAG(SKIA_USE_DAWN)
+
+  if (!graphite_shared_context) {
+    // Note: the caller will handle this case by exiting the GPU process.
     LOG(ERROR) << "Skia Graphite disabled: Graphite Context creation failed.";
     return false;
   }
 
-  if (features::IsSkiaGraphitePrecompilationEnabled(
-          base::CommandLine::ForCurrentProcess())) {
-    InitiatePrecompilation(graphite_context_);
+  if (gpu_preferences.perform_graphite_precompilation) {
+    InitiatePrecompilation(graphite_shared_context);
+
+    precompile_context_ = graphite_shared_context->makePrecompileContext();
+
+    // Every 5 minutes report how many new pipelines have been encountered
+    // since the last call
+    pipeline_cache_stats_timer_.Start(
+        FROM_HERE, base::Minutes(5),
+        base::BindRepeating(&ReportPipelineCacheStats,
+                            precompile_context_.get()));
   }
 
   // We need image providers for both the OOP-R (gpu_main) recorder and the
@@ -656,21 +627,31 @@ bool SharedContextState::InitializeGraphite(
       &max_gpu_main_image_provider_cache_bytes,
       &max_viz_compositor_image_provider_cache_bytes);
 
-  gpu_main_graphite_recorder_ =
-      MakeGraphiteRecorder(graphite_context_, context_options.fGpuBudgetInBytes,
-                           max_gpu_main_image_provider_cache_bytes);
+  gpu_main_graphite_recorder_ = MakeGraphiteRecorder(
+      graphite_shared_context, context_options.fGpuBudgetInBytes,
+      max_gpu_main_image_provider_cache_bytes);
+
+  const bool can_handle_context_resources =
+      !features::IsGraphiteContextThreadSafe() ||
+      !created_on_compositor_gpu_thread_;
   gpu_main_graphite_cache_controller_ =
       base::MakeRefCounted<raster::GraphiteCacheController>(
-          gpu_main_graphite_recorder_.get(), graphite_context_.get(),
+          gpu_main_graphite_recorder_.get(), can_handle_context_resources,
           dawn_context_provider_);
 
   // Only create the Viz recorder for the SharedContextState used by the
   // compositor which will be the GPU main context without DrDC and the
   // the CompositorGpuThread context with DrDC.
   if (!is_drdc_enabled_ || created_on_compositor_gpu_thread_) {
+    // The Viz recorder is shared across multiple output surfaces, which have
+    // independent event sequences. The Viz content is unlikely to trigger the
+    // scenarios that have improved performance when Recordings are required to
+    // be inserted in order, so this grants the Viz thread more flexibility
+    // without any negative impact. See https://crbug.com/406292843
     viz_compositor_graphite_recorder_ = MakeGraphiteRecorder(
-        graphite_context_, context_options.fGpuBudgetInBytes,
-        max_viz_compositor_image_provider_cache_bytes);
+        graphite_shared_context, context_options.fGpuBudgetInBytes,
+        max_viz_compositor_image_provider_cache_bytes,
+        /*require_ordered_recordings=*/false);
   }
 
   transfer_cache_ = std::make_unique<ServiceTransferCache>(
@@ -682,16 +663,10 @@ bool SharedContextState::InitializeGraphite(
 
 bool SharedContextState::InitializeGL(
     const GpuPreferences& gpu_preferences,
-    scoped_refptr<gles2::FeatureInfo> feature_info) {
-  // We still need initialize GL when Vulkan is used, because RasterDecoder
-  // depends on GL.
-  // TODO(penghuang): don't initialize GL when RasterDecoder can work without
-  // GL.
-  if (IsGLInitialized()) {
-    DCHECK(feature_info == feature_info_);
-    DCHECK(context_state_);
-    return true;
-  }
+    const GpuDriverBugWorkarounds& gpu_driver_bug_workarounds,
+    const GpuFeatureInfo& gpu_feature_info) {
+  auto feature_info = base::MakeRefCounted<gpu::gles2::FeatureInfo>(
+      gpu_driver_bug_workarounds, gpu_feature_info);
 
   DCHECK(context_->IsCurrent(nullptr));
 
@@ -701,11 +676,15 @@ bool SharedContextState::InitializeGL(
   // See https://crbug.com/914976
   DCHECK(!use_passthrough_cmd_decoder || !use_virtualized_gl_contexts_);
 
+  feature_info->Initialize(feature_info->context_type(),
+                           use_passthrough_cmd_decoder,
+                           gles2::DisallowedFeatures());
+  return InitializeGLWithFeatureInfo(std::move(feature_info));
+}
+bool SharedContextState::InitializeGLWithFeatureInfo(
+    scoped_refptr<gles2::FeatureInfo> feature_info) {
+  CHECK(!feature_info_);
   feature_info_ = std::move(feature_info);
-  feature_info_->Initialize(feature_info_->context_type(),
-                            use_passthrough_cmd_decoder,
-                            gles2::DisallowedFeatures());
-
   auto* api = gl::g_current_gl_context;
   const GLint kGLES2RequiredMinimumVertexAttribs = 8u;
   GLint max_vertex_attribs = 0;
@@ -842,15 +821,16 @@ void SharedContextState::FlushGraphiteRecorder() {
   if (recording) {
     skgpu::graphite::InsertRecordingInfo info = {};
     info.fRecording = recording.get();
-    graphite_context()->insertRecording(info);
+    graphite_shared_context()->insertRecording(info);
   }
 }
 
 void SharedContextState::FlushAndSubmit(bool sync_to_cpu) {
-  if (graphite_context()) {
+  if (graphite_shared_context()) {
     FlushGraphiteRecorder();
-    graphite_context()->submit(sync_to_cpu ? skgpu::graphite::SyncToCpu::kYes
-                                           : skgpu::graphite::SyncToCpu::kNo);
+    graphite_shared_context()->submit(sync_to_cpu
+                                          ? skgpu::graphite::SyncToCpu::kYes
+                                          : skgpu::graphite::SyncToCpu::kNo);
   } else if (gr_context()) {
     gr_context()->flushAndSubmit(sync_to_cpu ? GrSyncCpu::kYes
                                              : GrSyncCpu::kNo);
@@ -861,7 +841,7 @@ void SharedContextState::FlushWriteAccess(
     SkiaImageRepresentation::ScopedWriteAccess* access) {
   static int flush_count = 0;
   const base::TimeTicks start = base::TimeTicks::Now();
-  if (graphite_context()) {
+  if (graphite_shared_context()) {
     // The only way to flush GPU work with Graphite is to snap and insert a
     // recording here. It's also necessary to submit before dropping the scoped
     // access since we want the Dawn texture to be alive on submit, but that's
@@ -892,7 +872,7 @@ void SharedContextState::FlushWriteAccess(
 void SharedContextState::SubmitIfNecessary(
     std::vector<GrBackendSemaphore> signal_semaphores,
     bool need_graphite_submit) {
-  if (graphite_context() && need_graphite_submit) {
+  if (graphite_shared_context() && need_graphite_submit) {
     // It's necessary to submit before dropping a scoped access since we want
     // the Dawn texture to be alive on submit.
     // NOTE: Graphite uses Dawn and the Graphite SharedImage representation does
@@ -900,7 +880,7 @@ void SharedContextState::SubmitIfNecessary(
     // TODO(crbug.com/328104159): Skip submit if supported by the shared image
     // and DrDC is not enabled.
     CHECK(signal_semaphores.empty());
-    graphite_context()->submit(skgpu::graphite::SyncToCpu::kNo);
+    graphite_shared_context()->submit(skgpu::graphite::SyncToCpu::kNo);
     return;
   }
 
@@ -1001,10 +981,10 @@ void SharedContextState::MarkContextLost(error::ContextLostReason reason) {
     // the passed in GrContext will be reused.
     // TODO(crbug.com/40672147): always abandon GrContext to release all
     // resources when chrome goes into background with low end device.
+    gr_context_ = nullptr;
     if (owned_gr_context_) {
       owned_gr_context_->abandonContext();
       owned_gr_context_.reset();
-      gr_context_ = nullptr;
     }
     UpdateSkiaOwnedMemorySize();
   }
@@ -1033,19 +1013,19 @@ bool SharedContextState::OnMemoryDump(
     } else {
       raster::DumpGrMemoryStatistics(gr_context(), pmd, std::nullopt);
     }
-  } else if (graphite_context()) {
+  } else if (graphite_shared_context()) {
     // NOTE: We cannot dump the memory statistics of the Viz compositor
     // recorder here because it can be called only on the Viz thread. Instead,
     // we dump it in SkiaOutputSurfaceImpl.
     if (background) {
-      DumpBackgroundGraphiteMemoryStatistics(graphite_context(),
+      DumpBackgroundGraphiteMemoryStatistics(graphite_shared_context(),
                                              gpu_main_graphite_recorder(), pmd);
     } else {
       // Note: The image provider's allocations are already counted in Skia's
       // unbudgeted (client) resource allocations so we skip emitted them here.
       skia::SkiaTraceMemoryDumpImpl trace_memory_dump(args.level_of_detail,
                                                       pmd);
-      graphite_context()->dumpMemoryStatistics(&trace_memory_dump);
+      graphite_shared_context()->dumpMemoryStatistics(&trace_memory_dump);
       gpu_main_graphite_recorder()->dumpMemoryStatistics(&trace_memory_dump);
     }
   }
@@ -1062,15 +1042,15 @@ void SharedContextState::RemoveContextLostObserver(ContextLostObserver* obs) {
 }
 
 void SharedContextState::PurgeMemory(
-    base::MemoryPressureListener::MemoryPressureLevel memory_pressure_level) {
+    base::MemoryPressureLevel memory_pressure_level) {
   // Ensure the context is current before doing any GPU cleanup.
   if (!MakeCurrent(nullptr))
     return;
 
   switch (memory_pressure_level) {
-    case base::MemoryPressureListener::MEMORY_PRESSURE_LEVEL_NONE:
+    case base::MEMORY_PRESSURE_LEVEL_NONE:
       return;
-    case base::MemoryPressureListener::MEMORY_PRESSURE_LEVEL_MODERATE:
+    case base::MEMORY_PRESSURE_LEVEL_MODERATE:
       // With moderate pressure, clear any unlocked resources.
       sk_surface_cache_.Clear();
       if (gr_context_) {
@@ -1084,7 +1064,7 @@ void SharedContextState::PurgeMemory(
           kInitialScratchDeserializationBufferSize);
       scratch_deserialization_buffer_.shrink_to_fit();
       break;
-    case base::MemoryPressureListener::MEMORY_PRESSURE_LEVEL_CRITICAL:
+    case base::MEMORY_PRESSURE_LEVEL_CRITICAL:
       // With critical pressure, purge as much as possible.
       sk_surface_cache_.Clear();
       {
@@ -1109,42 +1089,48 @@ void SharedContextState::PurgeMemory(
     transfer_cache_->PurgeMemory(memory_pressure_level);
 }
 
+// Reports to GpuServiceImpl::GetVideoMemoryUsageStats()
 uint64_t SharedContextState::GetMemoryUsage() {
   UpdateSkiaOwnedMemorySize();
-  return memory_tracker_observer_.GetMemoryUsage();
+  return memory_tracker_->GetSize() +
+         memory_tracker_shared_context_state_->GetSize();
 }
 
 void SharedContextState::UpdateSkiaOwnedMemorySize() {
-  // NOTE: If `graphite_context_` is null, then either (a) it was not
-  // successfully created or (b) this instance is being destroyed. In the former
-  // case, the Graphite GPU main recorder will also not have been created, while
-  // in the latter case, it will imminently be destroyed.
-  if (!gr_context_ && !graphite_context_) {
-    memory_tracker_observer_.OnMemoryAllocatedChange(
-        CommandBufferId(), skia_resource_cache_size_, 0u);
-    skia_resource_cache_size_ = 0u;
+  // Ensure PeakGpuMemoryMonitor sees 0 allocated memory.
+  // NOTE: If `graphite_shared_context_` is null, then it was not
+  // successfully created. The Graphite GPU main recorder will also not have
+  // been created. When this instance is being destroyed,
+  // memory_tracker_shared_context_state_ is updated in SharedContextState dtor.
+  if (!gr_context_ && !graphite_shared_context()) {
+    int64_t delta = 0 - memory_tracker_shared_context_state_->GetSize();
+    memory_tracker_shared_context_state_->TrackMemoryAllocatedChange(delta);
     return;
   }
+
   size_t new_size;
   if (gr_context_) {
     gr_context_->getResourceCacheUsage(nullptr /* resourceCount */, &new_size);
   } else {
-    // NOTE: If `graphite_context_` is non-null, the GPU main recorder is
+    // NOTE: If `graphite_shared_context_` is non-null, the GPU main recorder is
     // guaranteed to be non-null as well. Add the image provider's size too
     // since with Graphite that's owned by Chrome rather than Skia as in Ganesh.
     const auto* image_provider = static_cast<const gpu::GraphiteImageProvider*>(
         gpu_main_graphite_recorder_->clientImageProvider());
-    new_size = graphite_context_->currentBudgetedBytes() +
-               gpu_main_graphite_recorder_->currentBudgetedBytes() +
+    new_size = gpu_main_graphite_recorder_->currentBudgetedBytes() +
                image_provider->CurrentSizeInBytes();
+    // If there is only one graphite::Context for both GpuMain and
+    // CompositorGpuThread, only track the graphite context memory on GpuMain.
+    if (!features::IsGraphiteContextThreadSafe() ||
+        !created_on_compositor_gpu_thread_) {
+      new_size += graphite_shared_context()->currentBudgetedBytes();
+    }
   }
-  // Skia does not have a CommandBufferId. PeakMemoryMonitor currently does not
-  // use CommandBufferId to identify source, so use zero here to separate
-  // prevent confusion.
-  memory_tracker_observer_.OnMemoryAllocatedChange(
-      CommandBufferId(), skia_resource_cache_size_,
-      static_cast<uint64_t>(new_size));
-  skia_resource_cache_size_ = static_cast<uint64_t>(new_size);
+
+  // Update for PeakGpuMemoryMonitor.
+  int64_t delta = static_cast<int64_t>(new_size) -
+                  memory_tracker_shared_context_state_->GetSize();
+  memory_tracker_shared_context_state_->TrackMemoryAllocatedChange(delta);
 }
 
 void SharedContextState::PessimisticallyResetGrContext() const {
@@ -1328,16 +1314,16 @@ std::optional<error::ContextLostReason> SharedContextState::GetResetStatus(
   GLenum driver_status = context()->CheckStickyGraphicsResetStatus();
   if (driver_status == GL_NO_ERROR)
     return std::nullopt;
-  LOG(ERROR) << "SharedContextState context lost via ARB/EXT_robustness. Reset "
+  LOG(ERROR) << "SharedContextState context lost via EXT_robustness. Reset "
                 "status = "
              << gles2::GLES2Util::GetStringEnum(driver_status);
 
   switch (driver_status) {
-    case GL_GUILTY_CONTEXT_RESET_ARB:
+    case GL_GUILTY_CONTEXT_RESET:
       return error::kGuilty;
-    case GL_INNOCENT_CONTEXT_RESET_ARB:
+    case GL_INNOCENT_CONTEXT_RESET:
       return error::kInnocent;
-    case GL_UNKNOWN_CONTEXT_RESET_ARB:
+    case GL_UNKNOWN_CONTEXT_RESET:
       return error::kUnknown;
     default:
       NOTREACHED();
@@ -1395,13 +1381,6 @@ int32_t SharedContextState::GetMaxTextureSize() {
       max_texture_size = limits.maxTextureDimension2D;
     }
 #endif  // BUILDFLAG(SKIA_USE_DAWN)
-#if BUILDFLAG(SKIA_USE_METAL)
-    if (metal_context_provider()) {
-      // This is a development only code path, so just assume 16K since that
-      // should be supported on non-ancient HW and ARM Macs in particular.
-      max_texture_size = 16384;
-    }
-#endif  // BUILDFLAG(SKIA_USE_METAL)
   }
   DCHECK_GT(max_texture_size, 0);
   max_texture_size_ = max_texture_size;

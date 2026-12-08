@@ -7,25 +7,52 @@
 
 #include <optional>
 #include <variant>
+#include <vector>
+
+#include "base/auto_reset.h"
+#include "base/containers/flat_map.h"
+#include "base/feature_list.h"
+
+class PrefService;
+
+namespace country_codes {
+class CountryId;
+}
+
+namespace TemplateURLPrepopulateData {
+struct PrepopulatedEngine;
+}
 
 namespace regional_capabilities {
 
-// Returns whether `country_id` refers to a country member of the European
-// Economic Area.
-// See `//components/country_codes` for the Country ID format.
-bool IsEeaCountry(int country_id);
+enum class SearchEngineListType;
+enum class Program;
 
-// The state of the search engine choice country command line override.
-// See `switches::kSearchEngineChoiceCountry`.
+// Override of the regional program set from the
+// `switches::kSearchEngineChoiceCountry` command line flag.
+enum class RegionalProgramOverride {
+  // Display the program for Japan
+  kTaiyaki,
+};
+
+// Override of the search engines list set from the
+// `switches::kSearchEngineChoiceCountry` command line flag.
 enum class SearchEngineCountryListOverride {
   // Display all the search engines used in the EEA region.
   kEeaAll,
   // Display the search engines that we default to when the country is unknown.
   kEeaDefault,
+  // Display search engines explicitly set in the currently running automated
+  // test's setup. Requires hardcoding some test overrides.
+  kTestOverride,
 };
 
+// The state of the search engine choice country command line override.
+// See `switches::kSearchEngineChoiceCountry`.
 using SearchEngineCountryOverride =
-    std::variant<int, SearchEngineCountryListOverride>;
+    std::variant<country_codes::CountryId,
+                 RegionalProgramOverride,
+                 SearchEngineCountryListOverride>;
 
 // Gets the search engine country command line override.
 // Returns an int if the country id is passed to the command line or a
@@ -34,8 +61,66 @@ using SearchEngineCountryOverride =
 std::optional<SearchEngineCountryOverride> GetSearchEngineCountryOverride();
 
 // Returns whether the search engine list is overridden in the command line to
-// return the default list or the list of all eea engines.
+// a special value that forces the program and the engines list, instead of
+// simply to a given country.
 bool HasSearchEngineCountryListOverride();
+
+// Returns the prepopulated engines for the given country.
+std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>
+GetPrepopulatedEngines(country_codes::CountryId country_id,
+                       PrefService& prefs,
+                       SearchEngineListType search_engine_list_type);
+
+const base::span<const TemplateURLPrepopulateData::PrepopulatedEngine* const>
+GetAllPrepopulatedEngines();
+
+// Maps from the `id` of a new entry to the deprecated `PrepopulatedEngine` that
+// points to it.
+using MigratingEngines =
+    base::flat_map<int, const TemplateURLPrepopulateData::PrepopulatedEngine*>;
+const MigratingEngines& GetMigratingPrepopulatedEngines();
+
+// Returns all the prepopulated engines that are used in the EEA region.
+std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>
+GetAllEeaRegionPrepopulatedEngines();
+
+// Returns the set of search engines that is used when the country is unknown.
+std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>
+GetDefaultPrepopulatedEngines();
+
+// -- Test-only utils ---------------------------------------------------------
+
+struct PrepopulatedEnginesOverride {
+  PrepopulatedEnginesOverride();
+  ~PrepopulatedEnginesOverride();
+
+  // If you need to copy or move this struct,
+  // you should declare those out-of-line as well
+  PrepopulatedEnginesOverride(const PrepopulatedEnginesOverride&);
+  PrepopulatedEnginesOverride& operator=(const PrepopulatedEnginesOverride&);
+  // Move operations
+  PrepopulatedEnginesOverride(PrepopulatedEnginesOverride&&);
+  PrepopulatedEnginesOverride& operator=(PrepopulatedEnginesOverride&&);
+
+  std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>
+      regional_engines;
+  std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>
+      all_engines;
+  MigratingEngines migrating_engines;
+};
+
+using ScopedPrepopulatedEnginesOverride =
+    base::AutoReset<std::optional<PrepopulatedEnginesOverride>>;
+
+const PrepopulatedEnginesOverride& GetPrepopulatedEnginesOverrideForTesting();
+
+ScopedPrepopulatedEnginesOverride SetPrepopulatedEnginesOverrideForTesting(
+    std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>
+        regional_engines,
+    std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>
+        other_known_engines);
+
+void ClearPrepopulatedEnginesOverrideForTesting();
 
 }  // namespace regional_capabilities
 

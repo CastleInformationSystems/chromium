@@ -27,7 +27,6 @@
 #include "content/public/test/render_view_test.h"
 #include "pdf/accessibility_structs.h"
 #include "pdf/pdf_accessibility_action_handler.h"
-#include "pdf/pdf_accessibility_image_fetcher.h"
 #include "pdf/pdf_features.h"
 #include "third_party/blink/public/web/web_ax_object.h"
 #include "third_party/blink/public/web/web_element.h"
@@ -50,15 +49,7 @@
 #include "ui/strings/grit/auto_image_annotation_strings.h"
 
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
-#include <tuple>
-
-#include "base/containers/queue.h"
-#include "mojo/public/cpp/bindings/receiver.h"
-#include "mojo/public/cpp/bindings/remote.h"
-#include "services/screen_ai/public/mojom/screen_ai_service.mojom.h"  // nogncheck crbug.com/1125897
-#include "services/screen_ai/public/test/fake_screen_ai_annotator.h"  // nogncheck crbug.com/40147906
 #include "third_party/skia/include/core/SkBitmap.h"
-#include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/accessibility/ax_tree_id.h"
 #include "ui/accessibility/ax_tree_update.h"
@@ -70,11 +61,15 @@ namespace pdf {
 namespace {
 
 const chrome_pdf::AccessibilityTextRunInfo kFirstTextRun = {
-    15, "P", gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
+    /*start_index=*/0,
+    /*len=*/15,
+    gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
     chrome_pdf::AccessibilityTextDirection::kNone,
     chrome_pdf::AccessibilityTextStyleInfo()};
 const chrome_pdf::AccessibilityTextRunInfo kSecondTextRun = {
-    15, "P", gfx::RectF(28.0f, 117.0f, 152.0f, 19.0f),
+    /*start_index=*/15,
+    /*len=*/15,
+    gfx::RectF(28.0f, 117.0f, 152.0f, 19.0f),
     chrome_pdf::AccessibilityTextDirection::kNone,
     chrome_pdf::AccessibilityTextStyleInfo()};
 const chrome_pdf::AccessibilityCharInfo kDummyCharsData[] = {
@@ -85,19 +80,27 @@ const chrome_pdf::AccessibilityCharInfo kDummyCharsData[] = {
     {'w', 16}, {'o', 12}, {'r', 8},  {'l', 4},  {'d', 12}, {'!', 2},
 };
 const chrome_pdf::AccessibilityTextRunInfo kFirstRunMultiLine = {
-    7, "P", gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
+    /*start_index=*/0,
+    /*len=*/7,
+    gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
     chrome_pdf::AccessibilityTextDirection::kNone,
     chrome_pdf::AccessibilityTextStyleInfo()};
 const chrome_pdf::AccessibilityTextRunInfo kSecondRunMultiLine = {
-    8, "P", gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
+    /*start_index=*/7,
+    /*len=*/8,
+    gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
     chrome_pdf::AccessibilityTextDirection::kNone,
     chrome_pdf::AccessibilityTextStyleInfo()};
 const chrome_pdf::AccessibilityTextRunInfo kThirdRunMultiLine = {
-    9, "P", gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
+    /*start_index=*/15,
+    /*len=*/9,
+    gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
     chrome_pdf::AccessibilityTextDirection::kNone,
     chrome_pdf::AccessibilityTextStyleInfo()};
 const chrome_pdf::AccessibilityTextRunInfo kFourthRunMultiLine = {
-    6, "P", gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
+    /*start_index=*/24,
+    /*len=*/6,
+    gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f),
     chrome_pdf::AccessibilityTextDirection::kNone,
     chrome_pdf::AccessibilityTextStyleInfo()};
 
@@ -179,43 +182,6 @@ void CheckRootAndStatusNodes(const ui::AXNode* root_node,
   }
 }
 
-#if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
-ui::AXTreeUpdate CreateMockOCRResult(const gfx::RectF& image_bounds,
-                                     const gfx::RectF& text_bounds1,
-                                     const gfx::RectF& text_bounds2) {
-  ui::AXNodeData page_node;
-  page_node.role = ax::mojom::Role::kRegion;
-  page_node.id = 1001;
-  page_node.relative_bounds.bounds = image_bounds;
-
-  ui::AXNodeData text_node1;
-  text_node1.role = ax::mojom::Role::kStaticText;
-  text_node1.id = 1002;
-  text_node1.relative_bounds.bounds = text_bounds1;
-  page_node.child_ids.push_back(text_node1.id);
-
-  ui::AXNodeData text_node2;
-  text_node2.role = ax::mojom::Role::kStaticText;
-  text_node2.id = 1003;
-  text_node2.relative_bounds.bounds = text_bounds2;
-  text_node2.AddIntListAttribute(ax::mojom::IntListAttribute::kCharacterOffsets,
-                                 {0, 10, 20, 30});
-  page_node.child_ids.push_back(text_node2.id);
-
-  ui::AXTreeUpdate child_tree_update;
-  child_tree_update.root_id = page_node.id;
-  child_tree_update.nodes = {page_node, text_node1, text_node2};
-  child_tree_update.has_tree_data = true;
-  child_tree_update.tree_data.title = "OCR results";
-
-  return child_tree_update;
-}
-
-uint32_t CalculateBatchCount(uint32_t page_count, uint32_t batch_size) {
-  return (page_count + batch_size - 1) / batch_size;
-}
-#endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
-
 // This class overrides PdfAccessibilityActionHandler to record received
 // action data when tests make an accessibility action call.
 class TestPdfAccessibilityActionHandler
@@ -245,46 +211,6 @@ struct ImagePosition {
   int32_t page_object_index;
 };
 
-bool operator<(const ImagePosition& p1, const ImagePosition& p2) {
-  return (p1.page_index < p2.page_index ||
-          (p1.page_index == p2.page_index &&
-           p1.page_object_index < p2.page_object_index));
-}
-
-// This class overrides PdfAccessibilityImageFetcher to return an image from
-// previously stored images, instead of looking for it in the PDF.
-class TestPdfAccessibilityImageFetcher
-    : public chrome_pdf::PdfAccessibilityImageFetcher {
- public:
-  TestPdfAccessibilityImageFetcher() {
-    default_bitmap_.allocN32Pixels(/*width=*/1, /*height=*/1,
-                                   /*isOpaque=*/false);
-  }
-
-  ~TestPdfAccessibilityImageFetcher() override = default;
-
-  SkBitmap GetImageForOcr(int32_t page_index,
-                          int32_t page_object_index) override {
-    auto image = images_.find(ImagePosition(page_index, page_object_index));
-    return image != images_.end() ? image->second : default_bitmap_;
-  }
-
-  void AddImage(int32_t page_index,
-                int32_t page_object_index,
-                SkBitmap bitmap) {
-    images_[ImagePosition(page_index, page_object_index)] = std::move(bitmap);
-  }
-
- private:
-  // Keeps images for (page_index, page_object_index) positions.
-  std::map<ImagePosition, SkBitmap> images_;
-
-  // Returned for all requests that have no assigned bitmap in `images_`.
-  SkBitmap default_bitmap_;
-
-  chrome_pdf::AccessibilityActionData received_action_data_;
-};
-
 // Waits for tasks posted to the thread's task runner to complete.
 void WaitForThreadTasks() {
   base::RunLoop run_loop;
@@ -297,13 +223,10 @@ class TestPdfAccessibilityTree : public PdfAccessibilityTree {
  public:
   TestPdfAccessibilityTree(
       content::RenderFrame* render_frame,
-      chrome_pdf::PdfAccessibilityActionHandler* action_handler,
-      chrome_pdf::PdfAccessibilityImageFetcher* image_fetcher)
+      chrome_pdf::PdfAccessibilityActionHandler* action_handler)
       : PdfAccessibilityTree(render_frame,
                              action_handler,
-                             image_fetcher,
-                             /*plugin_container=*/nullptr,
-                             /*print_preview=*/false) {
+                             /*plugin_container=*/nullptr) {
     ForcePluginAXObjectForTesting(blink::WebAXObject::FromWebNode(
         render_frame->GetWebFrame()->GetDocument().Body()));
   }
@@ -311,30 +234,6 @@ class TestPdfAccessibilityTree : public PdfAccessibilityTree {
   ~TestPdfAccessibilityTree() override = default;
   TestPdfAccessibilityTree(const TestPdfAccessibilityTree&) = delete;
   TestPdfAccessibilityTree& operator=(const TestPdfAccessibilityTree&) = delete;
-
-#if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
-  std::vector<std::vector<ui::AXTreeUpdate>>& GetTreeUpdates() {
-    return tree_updates_;
-  }
-
-  void OnOcrDataReceived(std::vector<PdfOcrRequest> ocr_requests,
-                         std::vector<ui::AXTreeUpdate> tree_updates) override {
-    tree_updates_.push_back(tree_updates);
-    PdfAccessibilityTree::OnOcrDataReceived(ocr_requests, tree_updates);
-  }
-
-  void CreateFakeOCRHelper(bool create_empty_result) {
-    CreateOcrHelper();
-    fake_annotator_ = std::make_unique<screen_ai::test::FakeScreenAIAnnotator>(
-        create_empty_result);
-    ocr_helper_for_testing()->SetScreenAIAnnotatorForTesting(
-        fake_annotator_->BindNewPipeAndPassRemote());
-  }
-
- private:
-  std::vector<std::vector<ui::AXTreeUpdate>> tree_updates_;
-  std::unique_ptr<screen_ai::test::FakeScreenAIAnnotator> fake_annotator_;
-#endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
 };
 
 }  // namespace
@@ -360,10 +259,6 @@ class PdfAccessibilityTreeTest : public content::RenderViewTest {
     viewport_info_.scale = 1.0;
     viewport_info_.scroll = gfx::Point(0, 0);
     viewport_info_.offset = gfx::Point(0, 0);
-    doc_info_.is_tagged = false;
-    doc_info_.text_accessible = true;
-    doc_info_.text_copyable = true;
-    doc_info_.page_count = 1u;
     page_info_.page_index = 0u;
     page_info_.text_run_count = 0u;
     page_info_.char_count = 0u;
@@ -386,7 +281,7 @@ class PdfAccessibilityTreeTest : public content::RenderViewTest {
     ASSERT_TRUE(render_frame->GetRenderAccessibility());
 
     pdf_accessibility_tree_ = std::make_unique<TestPdfAccessibilityTree>(
-        render_frame, &action_handler_, &image_fetcher_);
+        render_frame, &action_handler_);
     WaitForThreadTasks();
   }
 
@@ -401,6 +296,16 @@ class PdfAccessibilityTreeTest : public content::RenderViewTest {
   }
 
  protected:
+  std::unique_ptr<chrome_pdf::AccessibilityDocInfo> CreateAccessibilityDocInfo()
+      const {
+    auto doc_info = std::make_unique<chrome_pdf::AccessibilityDocInfo>();
+    doc_info->page_count = page_count_;
+    doc_info->is_tagged = false;
+    doc_info->text_accessible = true;
+    doc_info->text_copyable = true;
+    return doc_info;
+  }
+
   chrome_pdf::AccessibilityImageInfo CreateMockInaccessibleImage() {
     chrome_pdf::AccessibilityImageInfo image;
     image.alt_text = "";
@@ -410,21 +315,21 @@ class PdfAccessibilityTreeTest : public content::RenderViewTest {
   }
 
   chrome_pdf::AccessibilityViewportInfo viewport_info_;
-  chrome_pdf::AccessibilityDocInfo doc_info_;
+  uint32_t page_count_ = 1u;
   chrome_pdf::AccessibilityPageInfo page_info_;
   std::vector<chrome_pdf::AccessibilityTextRunInfo> text_runs_;
   std::vector<chrome_pdf::AccessibilityCharInfo> chars_;
   chrome_pdf::AccessibilityPageObjects page_objects_;
   std::unique_ptr<TestPdfAccessibilityTree> pdf_accessibility_tree_;
   TestPdfAccessibilityActionHandler action_handler_;
-  TestPdfAccessibilityImageFetcher image_fetcher_;
 };
 
 TEST_F(PdfAccessibilityTreeTest, TestEmptyPDFPage) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -439,7 +344,8 @@ TEST_F(PdfAccessibilityTreeTest, TestAccessibilityDisabledDuringPDFLoad) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   WaitForThreadTasks();
 
   // Disable accessibility while the PDF is loading, make sure this
@@ -466,7 +372,8 @@ TEST_F(PdfAccessibilityTreeTest, TestPdfAccessibilityTreeReload) {
 
     page_info_.bounds = gfx::ToEnclosingRect(page_bounds);
     pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-    pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+    pdf_accessibility_tree_->SetAccessibilityDocInfo(
+        CreateAccessibilityDocInfo());
     pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                       chars_, page_objects_);
     WaitForThreadTasks();
@@ -526,7 +433,8 @@ TEST_F(PdfAccessibilityTreeTest, TestPdfAccessibilityTreeCreation) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -546,7 +454,7 @@ TEST_F(PdfAccessibilityTreeTest, TestPdfAccessibilityTreeCreation) {
    */
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -618,7 +526,8 @@ TEST_F(PdfAccessibilityTreeTest, HeadingsDetectedByHeuristic) {
 
   page_info_.text_run_count = text_runs_.size();
   page_info_.char_count = chars_.size();
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
 
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
@@ -628,7 +537,7 @@ TEST_F(PdfAccessibilityTreeTest, HeadingsDetectedByHeuristic) {
   WaitForThreadDelayedTasks();
 
   const ui::AXNode* pdf_root = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(pdf_root, doc_info_.page_count,
+  CheckRootAndStatusNodes(pdf_root, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -658,49 +567,637 @@ TEST_F(PdfAccessibilityTreeTest, HeadingsDetectedByHeuristic) {
   EXPECT_EQ(ax::mojom::Role::kParagraph, paragraph3->GetRole());
 }
 
-TEST_F(PdfAccessibilityTreeTest, HeadingsDetectedFromTags) {
+class PdfAccessibilityTreeStructuredModeTest
+    : public PdfAccessibilityTreeTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  bool UseStructuredMode() const { return GetParam(); }
+};
+
+TEST_P(PdfAccessibilityTreeStructuredModeTest,
+       TestSelectionConversionViaFindNodeOffset) {
   base::test::ScopedFeatureList pdf_tags;
-  pdf_tags.InitAndEnableFeature(chrome_pdf::features::kPdfTags);
-  doc_info_.is_tagged = true;
-
+  if (UseStructuredMode()) {
+    pdf_tags.InitAndEnableFeature(chrome_pdf::features::kPdfTags);
+  }
   CreatePdfAccessibilityTree();
-  text_runs_ = {kFirstTextRun, kSecondTextRun};
-  text_runs_[0].tag_type = "H1";
-  text_runs_[1].tag_type = "H2";
 
-  chars_ = {std::begin(kDummyCharsData), std::end(kDummyCharsData)};
+  constexpr size_t kTextRunLength = 6;
+
+  chrome_pdf::AccessibilityTextRunInfo first_run;
+  first_run.start_index = 0;
+  first_run.len = kTextRunLength;
+  first_run.bounds = gfx::RectF(26.0f, 189.0f, 84.0f, 13.0f);
+  first_run.direction = chrome_pdf::AccessibilityTextDirection::kNone;
+  text_runs_.push_back(first_run);
+
+  // Different location of second and later text run causes a paragraph
+  // break for unstructured/heuristic mode.
+  chrome_pdf::AccessibilityTextRunInfo second_run;
+  second_run.start_index = kTextRunLength;
+  second_run.len = kTextRunLength;
+  second_run.bounds = gfx::RectF(26.0f, 210.0f, 84.0f, 13.0f);
+  second_run.direction = chrome_pdf::AccessibilityTextDirection::kNone;
+  text_runs_.push_back(second_run);
+
+  chrome_pdf::AccessibilityTextRunInfo third_run;
+  third_run.start_index = kTextRunLength * 2;
+  third_run.len = kTextRunLength;
+  third_run.bounds = gfx::RectF(26.0f, 210.0f, 84.0f, 13.0f);
+  third_run.direction = chrome_pdf::AccessibilityTextDirection::kNone;
+  text_runs_.push_back(third_run);
+
+  chrome_pdf::AccessibilityTextRunInfo fourth_run;
+  fourth_run.start_index = kTextRunLength * 3;
+  fourth_run.len = kTextRunLength;
+  fourth_run.bounds = gfx::RectF(26.0f, 210.0f, 84.0f, 13.0f);
+  fourth_run.direction = chrome_pdf::AccessibilityTextDirection::kNone;
+  text_runs_.push_back(fourth_run);
+
+  chrome_pdf::AccessibilityTextRunInfo fifth_run;
+  fifth_run.start_index = kTextRunLength * 4;
+  fifth_run.len = kTextRunLength;
+  fifth_run.bounds = gfx::RectF(26.0f, 210.0f, 84.0f, 13.0f);
+  fifth_run.direction = chrome_pdf::AccessibilityTextDirection::kNone;
+  text_runs_.push_back(fifth_run);
+
+  // Create characters: "aaaaaa" for first run
+  for (size_t i = 0; i < kTextRunLength; ++i) {
+    chars_.push_back({static_cast<uint32_t>('a'), 10});
+  }
+  // Create characters: "bbbbbb" for second run
+  for (size_t i = 0; i < kTextRunLength; ++i) {
+    chars_.push_back({static_cast<uint32_t>('b'), 10});
+  }
+  // Create characters: "cccccc" for third run
+  for (size_t i = 0; i < kTextRunLength; ++i) {
+    chars_.push_back({static_cast<uint32_t>('c'), 10});
+  }
+  // Create characters: "dddddd" for fourth run
+  for (size_t i = 0; i < kTextRunLength; ++i) {
+    chars_.push_back({static_cast<uint32_t>('d'), 10});
+  }
+  // Create characters: "eeeeee" for fifth run
+  for (size_t i = 0; i < kTextRunLength; ++i) {
+    chars_.push_back({static_cast<uint32_t>('e'), 10});
+  }
+
+  std::unique_ptr<chrome_pdf::AccessibilityDocInfo> doc_info =
+      CreateAccessibilityDocInfo();
+
+  if (UseStructuredMode()) {
+    // Build structure tree:
+    // Document -> Part -> [Sect -> Sect -> P (first text run), P (second,
+    // third, and fourth text run)]
+    auto doc_structure_root =
+        std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+    doc_structure_root->type = chrome_pdf::PdfTagType::kDocument;
+
+    auto page_structure =
+        std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+    page_structure->type = chrome_pdf::PdfTagType::kPart;
+
+    // First element: Sect -> Sect -> P (first text run)
+    auto outer_sect =
+        std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+    outer_sect->type = chrome_pdf::PdfTagType::kSect;
+
+    auto inner_sect =
+        std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+    inner_sect->type = chrome_pdf::PdfTagType::kSect;
+
+    auto first_para =
+        std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+    first_para->type = chrome_pdf::PdfTagType::kP;
+    first_para->associated_text_runs_if_available.push_back(&text_runs_[0]);
+
+    inner_sect->children.push_back(std::move(first_para));
+    outer_sect->children.push_back(std::move(inner_sect));
+
+    // Second element: P (second, third and fourth text runs)
+    auto second_para =
+        std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+    second_para->type = chrome_pdf::PdfTagType::kP;
+    second_para->associated_text_runs_if_available.push_back(&text_runs_[1]);
+    second_para->associated_text_runs_if_available.push_back(&text_runs_[2]);
+    second_para->associated_text_runs_if_available.push_back(&text_runs_[3]);
+    second_para->associated_text_runs_if_available.push_back(&text_runs_[4]);
+
+    page_structure->children.push_back(std::move(outer_sect));
+    page_structure->children.push_back(std::move(second_para));
+    doc_structure_root->children.push_back(std::move(page_structure));
+
+    doc_info->is_tagged = true;
+    doc_info->structure_tree_root = std::move(doc_structure_root);
+  }
+
   page_info_.text_run_count = text_runs_.size();
   page_info_.char_count = chars_.size();
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
-  pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
 
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(std::move(doc_info));
+  pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
+
   WaitForThreadTasks();
-  // Wait for `PdfAccessibilityTree::UnserializeNodes()`, a delayed task.
   WaitForThreadDelayedTasks();
 
   const ui::AXNode* pdf_root = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(pdf_root, doc_info_.page_count,
+  CheckRootAndStatusNodes(pdf_root, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
   ASSERT_GT(pdf_root->GetChildCount(), 1u);
   const ui::AXNode* page = pdf_root->GetChildAtIndex(1u);
   ASSERT_NE(nullptr, page);
+
+  // Get the first StaticText node:
+  // If structured: Page -> Section -> Section -> Paragraph -> StaticText
+  // If not structured: Page -> Paragraph -> StaticText
+  ui::AXNode* static_text = page->GetChildAtIndex(0u);
+  while (static_text->GetRole() != ax::mojom::Role::kStaticText &&
+         static_text->GetChildAtIndex(0u)) {
+    static_text = static_text->GetChildAtIndex(0u);
+  }
+  ASSERT_NE(nullptr, static_text);
+
+  // Verify that the calculated selection is at the zeroth index of
+  // the first node.
+  auto tree_data = pdf_accessibility_tree_->tree_data_for_testing();
+  EXPECT_EQ(0, tree_data.sel_anchor_offset);
+  EXPECT_EQ(0, tree_data.sel_focus_offset);
+
+  // Verify that the selection anchor node ID matches the first StaticText node.
+  EXPECT_EQ(static_text->id(), tree_data.sel_anchor_object_id);
+  EXPECT_EQ(static_text->id(), tree_data.sel_focus_object_id);
+
+  int32_t out_node_id = -1;
+  int32_t out_node_char_index = 0;
+
+  // Now get the node associated with the 10 character.
+  pdf_accessibility_tree_->FindNodeOffsetForTesting(
+      /*end_of_selection=*/false, 0, 10, &out_node_id, &out_node_char_index);
+
+  // Get the last StaticText node:
+  // Page -> Paragraph (second child of Page) -> StaticText
+  const ui::AXNode* second_static_text =
+      page->GetChildAtIndex(1u)->GetChildAtIndex(0u);
+  ASSERT_NE(nullptr, second_static_text);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, second_static_text->GetRole());
+  EXPECT_EQ(4, out_node_char_index);
+  EXPECT_EQ(second_static_text->id(), out_node_id);
+
+  // Get the node and offset associated with the 11 character
+  pdf_accessibility_tree_->FindNodeOffsetForTesting(
+      /*end_of_selection=*/false, 0, 11, &out_node_id, &out_node_char_index);
+  ASSERT_NE(nullptr, second_static_text);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, second_static_text->GetRole());
+  EXPECT_EQ(5, out_node_char_index);
+  EXPECT_EQ(second_static_text->id(), out_node_id);
+
+  // Get the node and offset associated with the 22 character
+  pdf_accessibility_tree_->FindNodeOffsetForTesting(
+      /*end_of_selection=*/false, 0, 22, &out_node_id, &out_node_char_index);
+  ASSERT_NE(nullptr, second_static_text);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, second_static_text->GetRole());
+  EXPECT_EQ(16, out_node_char_index);
+  EXPECT_EQ(second_static_text->id(), out_node_id);
+
+  // Get the node and offset associated with the 24 character (end of selection)
+  pdf_accessibility_tree_->FindNodeOffsetForTesting(
+      /*end_of_selection=*/true, 0, 24, &out_node_id, &out_node_char_index);
+  ASSERT_NE(nullptr, second_static_text);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, second_static_text->GetRole());
+  EXPECT_EQ(18, out_node_char_index);
+  EXPECT_EQ(second_static_text->id(), out_node_id);
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PdfAccessibilityTreeStructuredModeTest,
+                         testing::Bool());
+
+TEST_F(PdfAccessibilityTreeTest, StructureTree) {
+  base::test::ScopedFeatureList pdf_tags;
+  pdf_tags.InitAndEnableFeature(chrome_pdf::features::kPdfTags);
+  CreatePdfAccessibilityTree();
+
+  auto doc_structure_root =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  doc_structure_root->type = chrome_pdf::PdfTagType::kDocument;
+
+  auto page_structure =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  page_structure->type = chrome_pdf::PdfTagType::kPart;
+
+  text_runs_ = {kFirstRunMultiLine, kSecondRunMultiLine, kThirdRunMultiLine,
+                kFourthRunMultiLine};
+  chars_.insert(chars_.end(), std::begin(kDummyCharsData),
+                std::end(kDummyCharsData));
+
+  auto para = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  para->type = chrome_pdf::PdfTagType::kP;
+  para->associated_text_runs_if_available.push_back(&text_runs_[0]);
+
+  // Add image to paragraph to test elements with both text and image.
+  auto para_image = std::make_unique<chrome_pdf::AccessibilityImageInfo>();
+  para_image->bounds = gfx::RectF(100.0f, 100.0f, 50.0f, 50.0f);
+  para_image->alt_text = "Inline image";
+  para_image->page_object_index = 0;
+  para->associated_image_if_available = std::move(para_image);
+
+  auto article = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  article->type = chrome_pdf::PdfTagType::kArt;
+  article->associated_text_runs_if_available.push_back(&text_runs_[1]);
+
+  auto blockquote =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  blockquote->type = chrome_pdf::PdfTagType::kBlockQuote;
+  blockquote->associated_text_runs_if_available.push_back(&text_runs_[2]);
+
+  auto heading = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  heading->type = chrome_pdf::PdfTagType::kH1;
+  heading->associated_text_runs_if_available.push_back(&text_runs_[3]);
+
+  auto figure = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  figure->type = chrome_pdf::PdfTagType::kFigure;
+  figure->alt_text = "Test Figure";
+
+  auto image = std::make_unique<chrome_pdf::AccessibilityImageInfo>();
+  image->bounds = gfx::RectF(10.0f, 10.0f, 50.0f, 50.0f);
+  image->page_object_index = 0;
+  figure->associated_image_if_available = std::move(image);
+
+  // Test empty semantic container with nested child.
+  auto section = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  section->type = chrome_pdf::PdfTagType::kSect;
+
+  auto nested_heading =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  nested_heading->type = chrome_pdf::PdfTagType::kH2;
+  nested_heading->associated_text_runs_if_available.push_back(&text_runs_[3]);
+
+  section->children.push_back(std::move(nested_heading));
+
+  // Test non-Figure image (e.g., clickable image in Link element).
+  auto link = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  link->type = chrome_pdf::PdfTagType::kLink;
+
+  auto link_image = std::make_unique<chrome_pdf::AccessibilityImageInfo>();
+  link_image->bounds = gfx::RectF(200.0f, 200.0f, 30.0f, 30.0f);
+  link_image->page_object_index = 0;
+  link->associated_image_if_available = std::move(link_image);
+
+  page_structure->children.push_back(std::move(para));
+  page_structure->children.push_back(std::move(article));
+  page_structure->children.push_back(std::move(blockquote));
+  page_structure->children.push_back(std::move(heading));
+  page_structure->children.push_back(std::move(figure));
+  page_structure->children.push_back(std::move(section));
+  page_structure->children.push_back(std::move(link));
+  doc_structure_root->children.push_back(std::move(page_structure));
+
+  page_info_.text_run_count = text_runs_.size();
+  page_info_.char_count = chars_.size();
+
+  std::unique_ptr<chrome_pdf::AccessibilityDocInfo> doc_info =
+      CreateAccessibilityDocInfo();
+  doc_info->is_tagged = true;
+  doc_info->structure_tree_root = std::move(doc_structure_root);
+
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(std::move(doc_info));
+  pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
+  pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
+                                                    chars_, page_objects_);
+
+  WaitForThreadTasks();
+  // Wait for `PdfAccessibilityTree::UnserializeNodes()`, a delayed task.
+  WaitForThreadDelayedTasks();
+
+  const ui::AXNode* pdf_root = pdf_accessibility_tree_->GetRoot();
+  CheckRootAndStatusNodes(pdf_root, page_count_,
+                          /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
+                          /*create_empty_ocr_results=*/false);
+
+  EXPECT_FALSE(
+      pdf_root->HasStringAttribute(ax::mojom::StringAttribute::kLanguage));
+
+  ASSERT_GT(pdf_root->GetChildCount(), 1u);
+  const ui::AXNode* page = pdf_root->GetChildAtIndex(1u);
+  ASSERT_NE(nullptr, page);
+  ASSERT_EQ(7u, page->GetChildCount());
+
+  const ui::AXNode* para_node = page->GetChildAtIndex(0u);
+  ASSERT_NE(nullptr, para_node);
+  EXPECT_EQ(ax::mojom::Role::kParagraph, para_node->GetRole());
+
+  // Verify paragraph has both text and image children.
+  ASSERT_GE(para_node->GetChildCount(), 2u)
+      << "Paragraph should have at least 2 children (text and image)";
+  bool found_text = false;
+  bool found_image = false;
+  for (size_t i = 0; i < para_node->GetChildCount(); ++i) {
+    const ui::AXNode* child = para_node->GetChildAtIndex(i);
+    ASSERT_NE(nullptr, child);
+    if (child->GetRole() == ax::mojom::Role::kStaticText) {
+      found_text = true;
+    } else if (child->GetRole() == ax::mojom::Role::kImage) {
+      found_image = true;
+      EXPECT_EQ("Inline image",
+                child->GetStringAttribute(ax::mojom::StringAttribute::kName));
+    }
+  }
+  EXPECT_TRUE(found_text) << "Text node should be present in paragraph";
+  EXPECT_TRUE(found_image) << "Image node should be present in paragraph";
+
+  const ui::AXNode* article_node = page->GetChildAtIndex(1u);
+  ASSERT_NE(nullptr, article_node);
+  EXPECT_EQ(ax::mojom::Role::kArticle, article_node->GetRole());
+
+  const ui::AXNode* blockquote_node = page->GetChildAtIndex(2u);
+  ASSERT_NE(nullptr, blockquote_node);
+  EXPECT_EQ(ax::mojom::Role::kBlockquote, blockquote_node->GetRole());
+
+  const ui::AXNode* heading_node = page->GetChildAtIndex(3u);
+  ASSERT_NE(nullptr, heading_node);
+  EXPECT_EQ(ax::mojom::Role::kHeading, heading_node->GetRole());
+
+  const ui::AXNode* figure_node = page->GetChildAtIndex(4u);
+  ASSERT_NE(nullptr, figure_node);
+  EXPECT_EQ(ax::mojom::Role::kFigure, figure_node->GetRole());
+  EXPECT_EQ("Test Figure",
+            figure_node->GetStringAttribute(ax::mojom::StringAttribute::kName));
+
+  const ui::AXNode* section_node = page->GetChildAtIndex(5u);
+  ASSERT_NE(nullptr, section_node);
+  EXPECT_EQ(ax::mojom::Role::kSection, section_node->GetRole());
+  ASSERT_EQ(1u, section_node->GetChildCount());
+
+  const ui::AXNode* nested_heading_node = section_node->GetChildAtIndex(0u);
+  ASSERT_NE(nullptr, nested_heading_node);
+  EXPECT_EQ(ax::mojom::Role::kHeading, nested_heading_node->GetRole());
+
+  const ui::AXNode* link_node = page->GetChildAtIndex(6u);
+  ASSERT_NE(nullptr, link_node);
+  EXPECT_EQ(ax::mojom::Role::kImage, link_node->GetRole());
+}
+
+TEST_F(PdfAccessibilityTreeTest, DocumentLanguageOnRootNode) {
+  base::test::ScopedFeatureList pdf_tags;
+  pdf_tags.InitAndEnableFeature(chrome_pdf::features::kPdfTags);
+  CreatePdfAccessibilityTree();
+
+  auto doc_structure_root =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  doc_structure_root->type = chrome_pdf::PdfTagType::kDocument;
+  doc_structure_root->language = "en-US";
+
+  auto page_structure =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  page_structure->type = chrome_pdf::PdfTagType::kPart;
+
+  text_runs_ = {kFirstRunMultiLine, kSecondRunMultiLine, kThirdRunMultiLine,
+                kFourthRunMultiLine};
+  chars_.insert(chars_.end(), std::begin(kDummyCharsData),
+                std::end(kDummyCharsData));
+
+  auto para = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  para->type = chrome_pdf::PdfTagType::kP;
+  para->associated_text_runs_if_available.push_back(&text_runs_[0]);
+
+  page_structure->children.push_back(std::move(para));
+  doc_structure_root->children.push_back(std::move(page_structure));
+
+  page_info_.text_run_count = text_runs_.size();
+  page_info_.char_count = chars_.size();
+
+  std::unique_ptr<chrome_pdf::AccessibilityDocInfo> doc_info =
+      CreateAccessibilityDocInfo();
+  doc_info->is_tagged = true;
+  doc_info->structure_tree_root = std::move(doc_structure_root);
+
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(std::move(doc_info));
+  pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
+  pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
+                                                    chars_, page_objects_);
+
+  WaitForThreadTasks();
+  WaitForThreadDelayedTasks();
+
+  const ui::AXNode* pdf_root = pdf_accessibility_tree_->GetRoot();
+  CheckRootAndStatusNodes(pdf_root, page_count_,
+                          /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
+                          /*create_empty_ocr_results=*/false);
+  EXPECT_EQ("en-US", pdf_root->GetStringAttribute(
+                         ax::mojom::StringAttribute::kLanguage));
+}
+
+TEST_F(PdfAccessibilityTreeTest, StructureTreeRootAttributes) {
+  base::test::ScopedFeatureList pdf_tags;
+  pdf_tags.InitAndEnableFeature(chrome_pdf::features::kPdfTags);
+  CreatePdfAccessibilityTree();
+
+  // Structure tree:
+  //   kDocument -> kPart -> kDocument(lang="es", alt="...") -> kP -> text.
+  auto doc_structure_root =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  doc_structure_root->type = chrome_pdf::PdfTagType::kDocument;
+
+  auto page_structure =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  page_structure->type = chrome_pdf::PdfTagType::kPart;
+
+  auto pdf_doc = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  pdf_doc->type = chrome_pdf::PdfTagType::kDocument;
+  pdf_doc->language = "es";
+  pdf_doc->alt_text = "Document description";
+
+  text_runs_ = {kFirstTextRun, kSecondTextRun};
+  chars_.insert(chars_.end(), std::begin(kDummyCharsData),
+                std::end(kDummyCharsData));
+
+  auto para = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  para->type = chrome_pdf::PdfTagType::kP;
+  para->associated_text_runs_if_available.push_back(&text_runs_[0]);
+
+  pdf_doc->children.push_back(std::move(para));
+  page_structure->children.push_back(std::move(pdf_doc));
+  doc_structure_root->children.push_back(std::move(page_structure));
+
+  page_info_.text_run_count = text_runs_.size();
+  page_info_.char_count = chars_.size();
+
+  std::unique_ptr<chrome_pdf::AccessibilityDocInfo> doc_info =
+      CreateAccessibilityDocInfo();
+  doc_info->is_tagged = true;
+  doc_info->structure_tree_root = std::move(doc_structure_root);
+
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(std::move(doc_info));
+  pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
+  pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
+                                                    chars_, page_objects_);
+
+  WaitForThreadTasks();
+  // Wait for `PdfAccessibilityTree::UnserializeNodes()`, a delayed task.
+  WaitForThreadDelayedTasks();
+
+  const ui::AXNode* pdf_root = pdf_accessibility_tree_->GetRoot();
+  CheckRootAndStatusNodes(pdf_root, page_count_,
+                          /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
+                          /*create_empty_ocr_results=*/false);
+
+  ASSERT_GT(pdf_root->GetChildCount(), 1u);
+  const ui::AXNode* page = pdf_root->GetChildAtIndex(1u);
+  ASSERT_NE(nullptr, page);
+
+  // Tagged PDFs have a /Document element at the root of their structure tree
+  // which gets mapped to kGenericContainer to avoid introducing a redundant
+  // Document node in the accessibility tree.
+  ASSERT_EQ(1u, page->GetChildCount());
+  const ui::AXNode* container = page->GetChildAtIndex(0u);
+  ASSERT_NE(nullptr, container);
+  EXPECT_EQ(ax::mojom::Role::kGenericContainer, container->GetRole());
+
+  // The container node holds the kDocument attributes.
+  EXPECT_EQ("es", container->GetStringAttribute(
+                      ax::mojom::StringAttribute::kLanguage));
+  EXPECT_EQ(
+      "Document description",
+      container->GetStringAttribute(ax::mojom::StringAttribute::kDescription));
+}
+
+TEST_F(PdfAccessibilityTreeTest, PartiallyTaggedPdfPreservesSemanticStructure) {
+  base::test::ScopedFeatureList pdf_tags;
+  pdf_tags.InitAndEnableFeature(chrome_pdf::features::kPdfTags);
+  CreatePdfAccessibilityTree();
+
+  // Create 5 text runs.
+  // text_run[0]: untagged, at beginning - contains "0000000"
+  // text_run[1]: tagged, in first list item - contains "1111111"
+  // text_run[2]: untagged, after tagged run - contains "2222222"
+  // text_run[3]: tagged, in second list item - contains "3333333"
+  // text_run[4]: tagged, in second list item - contains "4444444"
+  constexpr size_t kTotalRuns = 5;
+  for (size_t i = 0; i < kTotalRuns; ++i) {
+    text_runs_.push_back(kFirstRunMultiLine);
+    text_runs_.back().start_index = i * kFirstRunMultiLine.len;
+  }
+  // Create characters with each text run having its index repeated.
+  for (size_t i = 0; i < kTotalRuns * kFirstRunMultiLine.len; ++i) {
+    char digit = '0' + (i / kFirstRunMultiLine.len);
+    chars_.push_back({static_cast<uint32_t>(digit), 10});
+  }
+
+  // Build structure tree with a list containing 2 list items.
+  auto doc_structure_root =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  doc_structure_root->type = chrome_pdf::PdfTagType::kDocument;
+
+  auto page_structure =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  page_structure->type = chrome_pdf::PdfTagType::kPart;
+
+  // Set unassociated text run ranges for text_run[0] and text_run[2].
+  page_structure->unassociated_text_run_ranges_for_page.push_back({0, 0});
+  page_structure->unassociated_text_run_ranges_for_page.push_back({2, 2});
+
+  auto list = std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  list->type = chrome_pdf::PdfTagType::kL;
+
+  // First list item contains text_run[1].
+  auto list_item1 =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  list_item1->type = chrome_pdf::PdfTagType::kLI;
+  list_item1->associated_text_runs_if_available.push_back(&text_runs_[1]);
+
+  // Second list item contains text_run[3] and text_run[4].
+  auto list_item2 =
+      std::make_unique<chrome_pdf::AccessibilityStructureElement>();
+  list_item2->type = chrome_pdf::PdfTagType::kLI;
+  list_item2->associated_text_runs_if_available.push_back(&text_runs_[3]);
+  list_item2->associated_text_runs_if_available.push_back(&text_runs_[4]);
+
+  // text_run[0] and text_run[2] are intentionally not tagged.
+
+  list->children.push_back(std::move(list_item1));
+  list->children.push_back(std::move(list_item2));
+  page_structure->children.push_back(std::move(list));
+  doc_structure_root->children.push_back(std::move(page_structure));
+
+  page_info_.text_run_count = text_runs_.size();
+  page_info_.char_count = chars_.size();
+
+  std::unique_ptr<chrome_pdf::AccessibilityDocInfo> doc_info =
+      CreateAccessibilityDocInfo();
+  doc_info->is_tagged = true;
+  doc_info->structure_tree_root = std::move(doc_structure_root);
+
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(std::move(doc_info));
+  pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
+  pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
+                                                    chars_, page_objects_);
+
+  WaitForThreadTasks();
+  WaitForThreadDelayedTasks();
+
+  const ui::AXNode* pdf_root = pdf_accessibility_tree_->GetRoot();
+  CheckRootAndStatusNodes(pdf_root, page_count_,
+                          /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
+                          /*create_empty_ocr_results=*/false);
+
+  ASSERT_GT(pdf_root->GetChildCount(), 1u);
+  const ui::AXNode* page = pdf_root->GetChildAtIndex(1u);
+  ASSERT_NE(nullptr, page);
+
+  // Expected structure:
+  // Page
+  //   - Paragraph (for text_run[0] - untagged)
+  //   - List
+  //     - ListItem 1 (contains text_run[1] and text_run[2] - untagged)
+  //     - ListItem 2 (contains text_run[3] and text_run[4])
   ASSERT_EQ(2u, page->GetChildCount());
 
-  const ui::AXNode* heading1 = page->GetChildAtIndex(0u);
-  ASSERT_NE(nullptr, heading1);
-  EXPECT_EQ(ax::mojom::Role::kHeading, heading1->GetRole());
-  EXPECT_EQ(1, heading1->GetIntAttribute(
-                   ax::mojom::IntAttribute::kHierarchicalLevel));
+  // First child: paragraph containing text_run[0].
+  const ui::AXNode* first_para = page->GetChildAtIndex(0u);
+  ASSERT_NE(nullptr, first_para);
+  EXPECT_EQ(ax::mojom::Role::kParagraph, first_para->GetRole());
+  ASSERT_EQ(1u, first_para->GetChildCount());
+  const ui::AXNode* first_para_static_text = first_para->GetChildAtIndex(0u);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, first_para_static_text->GetRole());
+  EXPECT_EQ(1u, first_para_static_text->GetChildCount());
 
-  const ui::AXNode* heading2 = page->GetChildAtIndex(1u);
-  ASSERT_NE(nullptr, heading2);
-  EXPECT_EQ(ax::mojom::Role::kHeading, heading2->GetRole());
-  EXPECT_EQ(2, heading2->GetIntAttribute(
-                   ax::mojom::IntAttribute::kHierarchicalLevel));
+  // Second child: list with 2 list items.
+  const ui::AXNode* list_node = page->GetChildAtIndex(1u);
+  ASSERT_NE(nullptr, list_node);
+  EXPECT_EQ(ax::mojom::Role::kList, list_node->GetRole());
+  ASSERT_EQ(2u, list_node->GetChildCount());
+
+  // First child of list: list item 1 containing text_run[1] and text_run[2].
+  const ui::AXNode* list_item1_node = list_node->GetChildAtIndex(0u);
+  ASSERT_NE(nullptr, list_item1_node);
+  EXPECT_EQ(ax::mojom::Role::kListItem, list_item1_node->GetRole());
+  ASSERT_EQ(1u, list_item1_node->GetChildCount());
+  const ui::AXNode* list_item1_static_text =
+      list_item1_node->GetChildAtIndex(0u);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, list_item1_static_text->GetRole());
+  // List item 1 contains 2 inline text boxes (text_run[1] and text_run[2]).
+  EXPECT_EQ(2u, list_item1_static_text->GetChildCount());
+
+  // Second child of list: list item 2 containing text_run[3] and text_run[4].
+  const ui::AXNode* list_item2_node = list_node->GetChildAtIndex(1u);
+  ASSERT_NE(nullptr, list_item2_node);
+  EXPECT_EQ(ax::mojom::Role::kListItem, list_item2_node->GetRole());
+  ASSERT_EQ(1u, list_item2_node->GetChildCount());
+  const ui::AXNode* list_item2_static_text =
+      list_item2_node->GetChildAtIndex(0u);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, list_item2_static_text->GetRole());
+  // List item 2 contains 2 inline text boxes (text_run[3] and text_run[4]).
+  EXPECT_EQ(2u, list_item2_static_text->GetChildCount());
+
+  // Verify total count of inline text boxes equals total runs.
+  size_t total_inline_text_box_count = first_para_static_text->GetChildCount() +
+                                       list_item1_static_text->GetChildCount() +
+                                       list_item2_static_text->GetChildCount();
+  EXPECT_EQ(kTotalRuns, total_inline_text_box_count);
 }
 
 TEST_F(PdfAccessibilityTreeTest, TestOverlappingAnnots) {
@@ -737,7 +1234,8 @@ TEST_F(PdfAccessibilityTreeTest, TestOverlappingAnnots) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -755,7 +1253,7 @@ TEST_F(PdfAccessibilityTreeTest, TestOverlappingAnnots) {
    */
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -822,7 +1320,8 @@ TEST_F(PdfAccessibilityTreeTest, TestHighlightCreation) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -841,7 +1340,7 @@ TEST_F(PdfAccessibilityTreeTest, TestHighlightCreation) {
    */
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -941,7 +1440,8 @@ TEST_F(PdfAccessibilityTreeTest, TestTextFieldNodeCreation) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -961,7 +1461,7 @@ TEST_F(PdfAccessibilityTreeTest, TestTextFieldNodeCreation) {
    */
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -1096,7 +1596,8 @@ TEST_F(PdfAccessibilityTreeTest, TestButtonNodeCreation) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1118,7 +1619,7 @@ TEST_F(PdfAccessibilityTreeTest, TestButtonNodeCreation) {
    */
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -1283,7 +1784,8 @@ TEST_F(PdfAccessibilityTreeTest, TestListboxNodeCreation) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1309,7 +1811,7 @@ TEST_F(PdfAccessibilityTreeTest, TestListboxNodeCreation) {
    */
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -1476,7 +1978,8 @@ TEST_F(PdfAccessibilityTreeTest, TestComboboxNodeCreation) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1506,7 +2009,7 @@ TEST_F(PdfAccessibilityTreeTest, TestComboboxNodeCreation) {
    */
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -1689,7 +2192,8 @@ TEST_F(PdfAccessibilityTreeTest, TestPreviousNextOnLine) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1711,7 +2215,7 @@ TEST_F(PdfAccessibilityTreeTest, TestPreviousNextOnLine) {
    */
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -1810,7 +2314,8 @@ TEST_F(PdfAccessibilityTreeTest, TextRunsAndCharsMismatch) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1851,7 +2356,8 @@ TEST_F(PdfAccessibilityTreeTest, UnsortedLinkVector) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1883,7 +2389,8 @@ TEST_F(PdfAccessibilityTreeTest, OutOfBoundLink) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1922,7 +2429,8 @@ TEST_F(PdfAccessibilityTreeTest, UnsortedImageVector) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1952,7 +2460,8 @@ TEST_F(PdfAccessibilityTreeTest, OutOfBoundImage) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -1995,7 +2504,8 @@ TEST_F(PdfAccessibilityTreeTest, UnsortedHighlightVector) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2027,7 +2537,8 @@ TEST_F(PdfAccessibilityTreeTest, OutOfBoundHighlight) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2044,7 +2555,8 @@ TEST_F(PdfAccessibilityTreeTest, TestActionDataConversion) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2104,7 +2616,8 @@ TEST_F(PdfAccessibilityTreeTest, TestScrollToGlobalPointDataConversion) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2163,7 +2676,8 @@ TEST_F(PdfAccessibilityTreeTest, TestClickActionDataConversion) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2171,7 +2685,7 @@ TEST_F(PdfAccessibilityTreeTest, TestClickActionDataConversion) {
   WaitForThreadDelayedTasks();
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -2216,7 +2730,8 @@ TEST_F(PdfAccessibilityTreeTest, TestEmptyPdfAxActions) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2254,7 +2769,8 @@ TEST_F(PdfAccessibilityTreeTest, TestZoomAndScaleChanges) {
 
   CreatePdfAccessibilityTree();
 
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2270,7 +2786,7 @@ TEST_F(PdfAccessibilityTreeTest, TestZoomAndScaleChanges) {
   WaitForThreadTasks();
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
   ASSERT_GT(root_node->GetChildCount(), 1u);
@@ -2310,7 +2826,8 @@ TEST_F(PdfAccessibilityTreeTest, TestSelectionActionDataConversion) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2318,7 +2835,7 @@ TEST_F(PdfAccessibilityTreeTest, TestSelectionActionDataConversion) {
   WaitForThreadDelayedTasks();
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
   ASSERT_GT(root_node->GetChildCount(), 1u);
@@ -2417,7 +2934,8 @@ TEST_F(PdfAccessibilityTreeTest, TestShowContextMenuAction) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -2449,7 +2967,8 @@ TEST_F(PdfAccessibilityTreeTest, StitchChildTreeAction) {
   fake_image.text_run_index = 1u;
   fake_image.page_object_index = 0u;
   page_objects_.images.push_back(fake_image);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
 
   ui::AXNode fake_root(&pdf_accessibility_tree_->tree_for_testing(),
@@ -2481,7 +3000,7 @@ TEST_F(PdfAccessibilityTreeTest, StitchChildTreeAction) {
   WaitForThreadDelayedTasks();
 
   ui::AXNode* pdf_root = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(pdf_root, doc_info_.page_count,
+  CheckRootAndStatusNodes(pdf_root, page_count_,
                           /*is_pdf_ocr_test=*/false, /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
 
@@ -2584,462 +3103,6 @@ TEST_F(PdfAccessibilityTreeTest, StitchChildTreeAction) {
 }
 
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
-struct PdfOcrHelperTestBatchData {
-  uint32_t page_count;
-  uint32_t expected_batch_size;
-};
-
-// TODO(crbug.com/360803943): Remove this test when PDF Searchify is launched.
-class PdfOcrHelperTest : public PdfAccessibilityTreeTest,
-                         public testing::WithParamInterface<std::tuple<
-                             /* is_ocr_helper_started_before_pdf_loads */ bool,
-                             PdfOcrHelperTestBatchData>> {
- public:
-  PdfOcrHelperTest() = default;
-  PdfOcrHelperTest(const PdfOcrHelperTest&) = delete;
-  PdfOcrHelperTest& operator=(const PdfOcrHelperTest&) = delete;
-  ~PdfOcrHelperTest() override = default;
-
- protected:
-  void CreateInaccessiblePdfAndOcrHelper(
-      uint32_t page_count,
-      bool is_ocr_helper_started_before_pdf_loads,
-      bool create_empty_results) {
-    ASSERT_TRUE(pdf_accessibility_tree_);
-    doc_info_.page_count = page_count;
-
-    chrome_pdf::AccessibilityImageInfo image = CreateMockInaccessibleImage();
-    ASSERT_EQ(0u, image.text_run_index)
-        << "Images should not be anchored to any `TextRunInfo` for the "
-           "`PdfOcrHelper` to work with them.";
-    // Each page has two images in it.
-    page_objects_.images.push_back(image);
-    page_objects_.images.push_back(image);
-
-    if (is_ocr_helper_started_before_pdf_loads) {
-      pdf_accessibility_tree_->CreateFakeOCRHelper(create_empty_results);
-      ASSERT_NE(nullptr, pdf_accessibility_tree_->ocr_helper_for_testing());
-    }
-
-    pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
-    pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-    ASSERT_EQ(0u, text_runs_.size())
-        << "OcrHelper won't run unless the PDF has no accessible text in it.";
-    ASSERT_EQ(0u, chars_.size())
-        << "OcrHelper won't run unless the PDF has no accessible text in it.";
-    for (uint32_t i = 0; i < doc_info_.page_count; ++i) {
-      page_info_.page_index = i;
-      // All pages are identical.
-      pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
-                                                        chars_, page_objects_);
-    }
-    WaitForThreadTasks();
-    // Wait for `PdfAccessibilityTree::UnserializeNodes()`, a delayed task.
-    WaitForThreadDelayedTasks();
-
-    ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-    CheckRootAndStatusNodes(root_node, doc_info_.page_count,
-                            /*is_pdf_ocr_test=*/true,
-                            is_ocr_helper_started_before_pdf_loads,
-                            create_empty_results);
-
-    ASSERT_GT(root_node->GetChildCount(), 1u);
-    ui::AXNode* page_node = root_node->GetChildAtIndex(1);
-    ASSERT_NE(nullptr, page_node);
-    ASSERT_EQ(ax::mojom::Role::kRegion, page_node->GetRole());
-    ASSERT_EQ(1u, page_node->GetChildCount());
-
-    ui::AXNode* paragraph_node = page_node->GetChildAtIndex(0);
-    ASSERT_NE(nullptr, paragraph_node);
-    ASSERT_EQ((is_ocr_helper_started_before_pdf_loads && !create_empty_results)
-                  ? ax::mojom::Role::kGenericContainer
-                  : ax::mojom::Role::kParagraph,
-              paragraph_node->GetRole());
-    ASSERT_EQ(2u, paragraph_node->GetChildCount());
-
-    ui::AXNode* first_node = paragraph_node->GetChildAtIndex(0);
-    ASSERT_NE(nullptr, first_node);
-    ASSERT_EQ(is_ocr_helper_started_before_pdf_loads && !create_empty_results
-                  ? ax::mojom::Role::kStaticText
-                  : ax::mojom::Role::kImage,
-              first_node->GetRole());
-    ASSERT_EQ(0u, first_node->GetChildCount());
-
-    ui::AXNode* second_node = paragraph_node->GetChildAtIndex(1);
-    ASSERT_NE(nullptr, second_node);
-    ASSERT_EQ(is_ocr_helper_started_before_pdf_loads && !create_empty_results
-                  ? ax::mojom::Role::kStaticText
-                  : ax::mojom::Role::kImage,
-              second_node->GetRole());
-    ASSERT_EQ(0u, second_node->GetChildCount());
-
-    if (!is_ocr_helper_started_before_pdf_loads) {
-      pdf_accessibility_tree_->CreateFakeOCRHelper(create_empty_results);
-      ASSERT_NE(nullptr, pdf_accessibility_tree_->ocr_helper_for_testing());
-    }
-  }
-
-  bool GetIsOcrHelperStartedBeforePdfLoads() const {
-    return std::get<0>(GetParam());
-  }
-
-  uint32_t GetPageCount() const { return std::get<1>(GetParam()).page_count; }
-
-  uint32_t GetExpectedBatchSize() const {
-    return std::get<1>(GetParam()).expected_batch_size;
-  }
-};
-
-TEST_P(PdfOcrHelperTest, PageBatching) {
-  // When PDF Searchify is enabled, PDF OCR helper is not used.
-  if (base::FeatureList::IsEnabled(chrome_pdf::features::kPdfSearchify)) {
-    GTEST_SKIP();
-  }
-
-  CreatePdfAccessibilityTree();
-
-  const bool is_ocr_helper_started_before_pdf_loads =
-      GetIsOcrHelperStartedBeforePdfLoads();
-  const uint32_t page_count = GetPageCount();
-  ASSERT_NO_FATAL_FAILURE(CreateInaccessiblePdfAndOcrHelper(
-      page_count, is_ocr_helper_started_before_pdf_loads,
-      /*create_empty_results=*/false));
-
-  const uint32_t pages_per_batch =
-      pdf_accessibility_tree_->ocr_helper_for_testing()
-          ->pages_per_batch_for_testing();
-  EXPECT_EQ(GetExpectedBatchSize(), pages_per_batch);
-
-  const uint32_t batch_count = CalculateBatchCount(page_count, pages_per_batch);
-
-  ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  // The first node of the root node's children is a status node.
-  ASSERT_EQ(page_count + 1u, root_node->GetChildCount());
-  for (uint32_t i = 0; i < page_count; ++i) {
-    if (!is_ocr_helper_started_before_pdf_loads) {
-      ui::AXNode* page_node = root_node->GetChildAtIndex(i + 1);
-      ASSERT_NE(nullptr, page_node);
-      ui::AXNode* paragraph_node = page_node->GetChildAtIndex(0);
-      ASSERT_NE(nullptr, paragraph_node);
-      ui::AXNode* image1_node = paragraph_node->GetChildAtIndex(0);
-      ASSERT_NE(nullptr, image1_node);
-      ui::AXNode* image2_node = paragraph_node->GetChildAtIndex(1);
-      ASSERT_NE(nullptr, image2_node);
-      base::queue<PdfOcrRequest> requests;
-      requests.emplace(image1_node->id(), CreateMockInaccessibleImage(),
-                       root_node->id(), paragraph_node->id(), page_node->id(),
-                       /*page_index=*/i);
-      requests.emplace(image2_node->id(), CreateMockInaccessibleImage(),
-                       root_node->id(), paragraph_node->id(), page_node->id(),
-                       /*page_index=*/i);
-      pdf_accessibility_tree_->ocr_helper_for_testing()->OcrPage(requests);
-
-      // Each page has two images.
-      WaitForThreadTasks();
-      WaitForThreadTasks();
-    } else {
-      // Each page has two images.
-      WaitForThreadTasks();
-      WaitForThreadTasks();
-    }
-  }
-
-  const auto& tree_updates = pdf_accessibility_tree_->GetTreeUpdates();
-  ASSERT_EQ(batch_count, tree_updates.size());
-  for (uint32_t i = 0; i < tree_updates.size(); ++i) {
-    const std::vector<ui::AXTreeUpdate>& page_tree_updates = tree_updates[i];
-    if (page_count % pages_per_batch != 0u && i == 0) {
-      // The first batch should have the remaining pages that cannot be
-      // processed by the rest of the batches because they are full. By design,
-      // this is always set to 5u in the instantiation of these parameterized
-      // tests.
-      ASSERT_EQ(10u, page_tree_updates.size())
-          << "There should be five pages in the first batch with two images "
-             "per page, because we first process the remaining pages after "
-             "dividing with the batch size.";
-
-      for (uint32_t j = 0; j < 10u; ++j) {
-        EXPECT_EQ(page_tree_updates[j].nodes.size(), 1u);
-        EXPECT_EQ(page_tree_updates[j].root_id,
-                  page_tree_updates[j].nodes[0].id);
-        EXPECT_EQ(page_tree_updates[j].nodes[0].role,
-                  ax::mojom::Role::kStaticText);
-      }
-    } else {
-      // All other batches should be full, i.e., their page count should equal
-      // the number of pages allowed in each batch.
-      ASSERT_EQ(pages_per_batch * 2u, page_tree_updates.size())
-          << "There should be 20 pages in the remaining batches, with two "
-             "images per page.";
-
-      for (uint32_t j = 0; j < pages_per_batch * 2u; ++j) {
-        EXPECT_EQ(page_tree_updates[j].nodes.size(), 1u);
-        EXPECT_EQ(page_tree_updates[j].root_id,
-                  page_tree_updates[j].nodes[0].id);
-        EXPECT_EQ(page_tree_updates[j].nodes[0].role,
-                  ax::mojom::Role::kStaticText);
-      }
-    }
-  }
-}
-
-TEST_P(PdfOcrHelperTest, UMAMetrics) {
-  // When PDF Searchify is enabled, PDF OCR helper is not used.
-  if (base::FeatureList::IsEnabled(chrome_pdf::features::kPdfSearchify)) {
-    GTEST_SKIP();
-  }
-
-  CreatePdfAccessibilityTree();
-
-  base::HistogramTester histograms;
-  const bool is_ocr_helper_started_before_pdf_loads =
-      GetIsOcrHelperStartedBeforePdfLoads();
-  const uint32_t page_count = GetPageCount();
-  ASSERT_NO_FATAL_FAILURE(CreateInaccessiblePdfAndOcrHelper(
-      page_count, is_ocr_helper_started_before_pdf_loads,
-      /*create_empty_results=*/false));
-  const uint32_t pages_per_batch =
-      pdf_accessibility_tree_->ocr_helper_for_testing()
-          ->pages_per_batch_for_testing();
-
-  for (uint32_t i = 0; i < page_count; ++i) {
-    if (!is_ocr_helper_started_before_pdf_loads) {
-      ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-      ui::AXNode* page_node = root_node->GetChildAtIndex(i + 1);
-      ASSERT_NE(nullptr, page_node);
-      ui::AXNode* paragraph_node = page_node->GetChildAtIndex(0);
-      ASSERT_NE(nullptr, paragraph_node);
-      ui::AXNode* image1_node = paragraph_node->GetChildAtIndex(0);
-      ASSERT_NE(nullptr, image1_node);
-      ui::AXNode* image2_node = paragraph_node->GetChildAtIndex(1);
-      ASSERT_NE(nullptr, image2_node);
-      base::queue<PdfOcrRequest> requests;
-      requests.emplace(image1_node->id(), CreateMockInaccessibleImage(),
-                       root_node->id(), paragraph_node->id(), page_node->id(),
-                       /*page_index=*/i);
-      requests.emplace(image2_node->id(), CreateMockInaccessibleImage(),
-                       root_node->id(), paragraph_node->id(), page_node->id(),
-                       /*page_index=*/i);
-      pdf_accessibility_tree_->ocr_helper_for_testing()->OcrPage(requests);
-      // The UMA metric recorded in `PdfAccessibilityTree::OnOcrDataReceived()`
-      // is triggered by `OcrPage()`. `WaitForThreadTasks()` below is similar
-      // to the purpose of `content::FetchHistogramsFromChildProcesses()`.
-      WaitForThreadTasks();
-    }
-
-    // Each page has two images.
-    WaitForThreadTasks();
-    WaitForThreadTasks();
-  }
-
-  const auto& tree_updates = pdf_accessibility_tree_->GetTreeUpdates();
-  const uint32_t batch_count = CalculateBatchCount(page_count, pages_per_batch);
-  ASSERT_EQ(batch_count, tree_updates.size());
-
-  histograms.ExpectBucketCount(
-      "Accessibility.PdfOcr.ActiveWhenInaccessiblePdfOpened",
-      is_ocr_helper_started_before_pdf_loads,
-      /*expected_count=*/1);
-  histograms.ExpectTotalCount(
-      "Accessibility.PdfOcr.ActiveWhenInaccessiblePdfOpened",
-      /*expected_count=*/1);
-
-  // There are two mock images per page.
-  histograms.ExpectBucketCount("Accessibility.PdfOcr.PDFImages",
-                               PdfOcrRequestStatus::kRequested,
-                               /*expected_count=*/page_count * 2);
-  histograms.ExpectBucketCount("Accessibility.PdfOcr.PDFImages",
-                               PdfOcrRequestStatus::kPerformed,
-                               /*expected_count=*/page_count * 2);
-  histograms.ExpectTotalCount("Accessibility.PdfOcr.PDFImages",
-                              /*expected_count=*/page_count * 4);
-
-  // TODO(crbug.com/40267312): The current test fixture does not trigger
-  // `PdfAccessibilityTree::MaybeHandleAccessibilityChange` when OCR is enabled
-  // after tree load, and hence does result in calling
-  // `PdfAccessibilityTree::SetAccessibilityPageInfo` for the second time.
-  // Either update text fixture to be more realistic, or add metrics test to
-  // browser test without fake OCR helper.
-  histograms.ExpectBucketCount("Accessibility.PDF.HasAccessibleText2",
-                               /*sample=*/false,
-                               /*expected_count=*/1);
-  histograms.ExpectTotalCount("Accessibility.PDF.HasAccessibleText2",
-                              /*expected_count=*/1);
-
-  histograms.ExpectBucketCount("Accessibility.PdfOcr.InaccessiblePdfPageCount",
-                               doc_info_.page_count,
-                               /*expected_count=*/1);
-  histograms.ExpectTotalCount("Accessibility.PdfOcr.InaccessiblePdfPageCount",
-                              /*expected_count=*/1);
-}
-
-TEST_P(PdfOcrHelperTest, EmptyOCRResults) {
-  // When PDF Searchify is enabled, PDF OCR helper is not used.
-  if (base::FeatureList::IsEnabled(chrome_pdf::features::kPdfSearchify)) {
-    GTEST_SKIP();
-  }
-
-  CreatePdfAccessibilityTree();
-
-  const bool is_ocr_helper_started_before_pdf_loads =
-      GetIsOcrHelperStartedBeforePdfLoads();
-  const uint32_t page_count = GetPageCount();
-  ASSERT_NO_FATAL_FAILURE(CreateInaccessiblePdfAndOcrHelper(
-      page_count, is_ocr_helper_started_before_pdf_loads,
-      /*create_empty_results=*/true));
-
-  for (uint32_t i = 0; i < page_count; ++i) {
-    if (!is_ocr_helper_started_before_pdf_loads) {
-      ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-      ui::AXNode* page_node = root_node->GetChildAtIndex(i + 1);
-      ASSERT_NE(nullptr, page_node);
-      ui::AXNode* paragraph_node = page_node->GetChildAtIndex(0);
-      ASSERT_NE(nullptr, paragraph_node);
-      ui::AXNode* image1_node = paragraph_node->GetChildAtIndex(0);
-      ASSERT_NE(nullptr, image1_node);
-      ui::AXNode* image2_node = paragraph_node->GetChildAtIndex(1);
-      ASSERT_NE(nullptr, image2_node);
-      base::queue<PdfOcrRequest> requests;
-      requests.emplace(image1_node->id(), CreateMockInaccessibleImage(),
-                       root_node->id(), paragraph_node->id(), page_node->id(),
-                       /*page_index=*/i);
-      requests.emplace(image2_node->id(), CreateMockInaccessibleImage(),
-                       root_node->id(), paragraph_node->id(), page_node->id(),
-                       /*page_index=*/i);
-      pdf_accessibility_tree_->ocr_helper_for_testing()->OcrPage(requests);
-    }
-
-    // Each page has two images.
-    WaitForThreadTasks();
-    WaitForThreadTasks();
-  }
-
-  // Make sure that the OCR helper counts a response with empty results to
-  // determine whether it finished processing all OCR requests.
-  EXPECT_TRUE(
-      pdf_accessibility_tree_->ocr_helper_for_testing()->AreAllPagesOcred());
-
-  ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  ASSERT_NE(nullptr, root_node);
-  ASSERT_EQ(ax::mojom::Role::kPdfRoot, root_node->GetRole());
-  uint32_t pages_plus_status_node_count = doc_info_.page_count + 1u;
-  ASSERT_EQ(pages_plus_status_node_count, root_node->GetChildCount());
-
-  ui::AXNode* status_wrapper_node = root_node->GetChildAtIndex(0);
-  ASSERT_NE(nullptr, status_wrapper_node);
-  ASSERT_EQ(ax::mojom::Role::kBanner, status_wrapper_node->GetRole());
-  ASSERT_EQ(1u, status_wrapper_node->GetChildCount());
-
-  ui::AXNode* status_node = status_wrapper_node->GetChildAtIndex(0);
-  ASSERT_NE(nullptr, status_node);
-  ASSERT_EQ(ax::mojom::Role::kStatus, status_node->GetRole());
-  // Note that the string below must be synced with `IDS_PDF_OCR_NO_RESULT`.
-  constexpr char kPdfOcrNoResult[] =
-      "This PDF is inaccessible. No text extracted";
-  ASSERT_EQ(kPdfOcrNoResult,
-            status_node->GetStringAttribute(ax::mojom::StringAttribute::kName));
-  for (uint32_t i = 0; i < page_count; ++i) {
-    // All children nodes stay the same, except for image nodes. Image nodes
-    // should have the label set for an image without alt text.
-    ui::AXNode* page_node = root_node->GetChildAtIndex(i + 1);
-    ASSERT_NE(nullptr, page_node);
-    ui::AXNode* paragraph_node = page_node->GetChildAtIndex(0);
-    ASSERT_NE(nullptr, paragraph_node);
-    ui::AXNode* image1_node = paragraph_node->GetChildAtIndex(0);
-    ASSERT_NE(nullptr, image1_node);
-    EXPECT_EQ(l10n_util::GetStringUTF8(IDS_AX_UNLABELED_IMAGE_ROLE_DESCRIPTION),
-              image1_node->GetNameUTF8());
-    ui::AXNode* image2_node = paragraph_node->GetChildAtIndex(1);
-    ASSERT_NE(nullptr, image2_node);
-    EXPECT_EQ(l10n_util::GetStringUTF8(IDS_AX_UNLABELED_IMAGE_ROLE_DESCRIPTION),
-              image2_node->GetNameUTF8());
-    EXPECT_FALSE(image2_node->HasStringAttribute(
-        ax::mojom::StringAttribute::kDescription));
-  }
-}
-
-TEST_P(PdfOcrHelperTest, OCRCompleteNotification) {
-  // When PDF Searchify is enabled, PDF OCR helper is not used.
-  if (base::FeatureList::IsEnabled(chrome_pdf::features::kPdfSearchify)) {
-    GTEST_SKIP();
-  }
-
-  CreatePdfAccessibilityTree();
-
-  const bool is_ocr_helper_started_before_pdf_loads =
-      GetIsOcrHelperStartedBeforePdfLoads();
-  const uint32_t page_count = GetPageCount();
-  ASSERT_NO_FATAL_FAILURE(CreateInaccessiblePdfAndOcrHelper(
-      page_count, is_ocr_helper_started_before_pdf_loads,
-      /*create_empty_results=*/false));
-
-  const ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  ASSERT_NE(nullptr, root_node);
-  ASSERT_EQ(ax::mojom::Role::kPdfRoot, root_node->GetRole());
-  const uint32_t pages_plus_status_node_count = doc_info_.page_count + 1u;
-  ASSERT_EQ(pages_plus_status_node_count, root_node->GetChildCount());
-
-  const ui::AXNode* status_wrapper_node = root_node->GetChildAtIndex(0);
-  ASSERT_NE(nullptr, status_wrapper_node);
-  ASSERT_EQ(ax::mojom::Role::kBanner, status_wrapper_node->GetRole());
-  ASSERT_EQ(1u, status_wrapper_node->GetChildCount());
-
-  const ui::AXNode* status_node = status_wrapper_node->GetChildAtIndex(0);
-  ASSERT_NE(nullptr, status_node);
-  ASSERT_EQ(ax::mojom::Role::kStatus, status_node->GetRole());
-
-  for (uint32_t i = 0; i < page_count; ++i) {
-    if (!is_ocr_helper_started_before_pdf_loads) {
-      const ui::AXNode* page_node = root_node->GetChildAtIndex(i + 1);
-      ASSERT_NE(nullptr, page_node);
-      const ui::AXNode* paragraph_node = page_node->GetChildAtIndex(0);
-      ASSERT_NE(nullptr, paragraph_node);
-      const ui::AXNode* image1_node = paragraph_node->GetChildAtIndex(0);
-      ASSERT_NE(nullptr, image1_node);
-      const ui::AXNode* image2_node = paragraph_node->GetChildAtIndex(1);
-      ASSERT_NE(nullptr, image2_node);
-      base::queue<PdfOcrRequest> requests;
-      requests.emplace(image1_node->id(), CreateMockInaccessibleImage(),
-                       root_node->id(), paragraph_node->id(), page_node->id(),
-                       /*page_index=*/i);
-      requests.emplace(image2_node->id(), CreateMockInaccessibleImage(),
-                       root_node->id(), paragraph_node->id(), page_node->id(),
-                       /*page_index=*/i);
-      pdf_accessibility_tree_->ocr_helper_for_testing()->OcrPage(requests);
-    }
-
-    // Each page has two images.
-    WaitForThreadTasks();
-    WaitForThreadTasks();
-  }
-
-  // Make sure that the OCR helper counts a response with empty results to
-  // determine whether it finished processing all OCR requests.
-  EXPECT_TRUE(
-      pdf_accessibility_tree_->ocr_helper_for_testing()->AreAllPagesOcred());
-  // Note that the string below must be synced with `IDS_PDF_OCR_COMPLETED`.
-  constexpr char kPdfOcrCompleted[] =
-      "This PDF is inaccessible. Text extracted, powered by Google AI";
-  ASSERT_EQ(kPdfOcrCompleted,
-            status_node->GetStringAttribute(ax::mojom::StringAttribute::kName));
-}
-
-// 5 = smaller than the batch size, 105 = larger than the batch size
-// with fewer remaining pages in the first batch, 280 = greater than the
-// batch size by a lot and no remaining pages in the first batch.
-INSTANTIATE_TEST_SUITE_P(
-    PdfOcrHelperTests,
-    PdfOcrHelperTest,
-    testing::Combine(
-        /* is_ocr_helper_started_before_pdf_loads */ testing::Bool(),
-        /* (page_count, expected_batch_size) */ testing::Values(
-            PdfOcrHelperTestBatchData(5u, 1u),
-            PdfOcrHelperTestBatchData(105u, 10u),
-            PdfOcrHelperTestBatchData(280u, 20u))));
-
-// TODO(crbug.com/40267312): Add test for end result on a non-synthetic
-// multi-page PDF.
-
 using PdfOcrTest = PdfAccessibilityTreeTest;
 
 TEST_F(PdfOcrTest, CheckLiveRegionPoliteStatus) {
@@ -3052,7 +3115,8 @@ TEST_F(PdfOcrTest, CheckLiveRegionPoliteStatus) {
   ui::AXTree& tree = pdf_accessibility_tree_->tree_for_testing();
   ui::AXEventGenerator event_generator(&tree);
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   WaitForThreadTasks();
 
   ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
@@ -3102,7 +3166,7 @@ TEST_F(PdfOcrTest, CheckLiveRegionPoliteStatus) {
   // Wait for `PdfAccessibilityTree::UnserializeNodes()`, a delayed task.
   WaitForThreadDelayedTasks();
 
-  uint32_t pages_plus_status_node_count = doc_info_.page_count + 1u;
+  uint32_t pages_plus_status_node_count = page_count_ + 1u;
   ASSERT_EQ(pages_plus_status_node_count, root_node->GetChildCount());
 
   ui::AXNode* page_node = root_node->GetChildAtIndex(1);
@@ -3140,7 +3204,8 @@ TEST_F(PdfOcrTest, CheckLiveRegionNotSetWhenInBackground) {
 
   page_objects_.images.push_back(CreateMockInaccessibleImage());
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   WaitForThreadTasks();
 
   const ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
@@ -3179,7 +3244,8 @@ TEST_F(PdfOcrTest, FeatureNotificationOnInaccessiblePdf) {
   // Get and use the underlying AXTree to create an AXEventGenerator. This
   // event generator is usually instrumented in the test.
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   WaitForThreadTasks();
 
   page_info_.page_index = 0;
@@ -3190,7 +3256,7 @@ TEST_F(PdfOcrTest, FeatureNotificationOnInaccessiblePdf) {
   WaitForThreadDelayedTasks();
 
   const ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/true,
                           /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
@@ -3207,7 +3273,8 @@ TEST_F(PdfOcrTest, NoFeatureNotificationOnAccessiblePdf) {
   CreatePdfAccessibilityTree();
 
   pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
+  pdf_accessibility_tree_->SetAccessibilityDocInfo(
+      CreateAccessibilityDocInfo());
   pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
                                                     chars_, page_objects_);
   WaitForThreadTasks();
@@ -3217,7 +3284,7 @@ TEST_F(PdfOcrTest, NoFeatureNotificationOnAccessiblePdf) {
   const ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
   // `is_pdf_ocr_test` needs to be set to false below, as it shouldn't announce
   // the PDF OCR feature notification in this case.
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
+  CheckRootAndStatusNodes(root_node, page_count_,
                           /*is_pdf_ocr_test=*/false,
                           /*is_ocr_completed=*/false,
                           /*create_empty_ocr_results=*/false);
@@ -3253,194 +3320,6 @@ TEST_F(PdfOcrTest, NoFeatureNotificationOnAccessiblePdf) {
   ASSERT_EQ(1u, static_text_node->GetChildCount());
 }
 
-// TODO(crbug.com/360803943): Remove this test when PDF Searchify is launched.
-// Test param: image orientation.
-class PdfOcrRotationTest : public PdfOcrTest,
-                           public testing::WithParamInterface<int> {
- public:
-  PdfOcrRotationTest() = default;
-  PdfOcrRotationTest(const PdfOcrRotationTest&) = delete;
-  PdfOcrRotationTest& operator=(const PdfOcrRotationTest&) = delete;
-  ~PdfOcrRotationTest() override = default;
-};
-
-INSTANTIATE_TEST_SUITE_P(All, PdfOcrRotationTest, testing::Range(0, 4));
-
-TEST_P(PdfOcrRotationTest, TestTransformFromOnOcrDataReceived) {
-  // When PDF Searchify is enabled, PDF OCR in renderer is not activated.
-  if (base::FeatureList::IsEnabled(chrome_pdf::features::kPdfSearchify)) {
-    GTEST_SKIP();
-  }
-
-  // Assume `image` contains some text that will be extracted by OCR. `image`
-  // will be passed to the function that creates a transform, which will be
-  // then applied to the text paragraphs extracted by OCR.
-  chrome_pdf::AccessibilityImageInfo image;
-  // Simulate that the width and height of `image` got shrunk by 80% in
-  // `image_data`.
-  constexpr float kScaleFactor = 0.8f;
-  constexpr float kImageWidth = 200.0f;
-  constexpr float kImageHeight = 400.0f;
-  constexpr int kBitmapWidth = static_cast<int>(kImageWidth * kScaleFactor);
-  constexpr int kBitmapHeight = static_cast<int>(kImageHeight * kScaleFactor);
-  image.page_object_index = 0;
-  image.bounds = gfx::RectF(0.0f, 0.0f, kImageWidth, kImageHeight);
-  SkBitmap bitmap;
-  bitmap.allocN32Pixels(kBitmapWidth, kBitmapHeight, /*isOpaque=*/false);
-  image_fetcher_.AddImage(/*page_index=*/0, image.page_object_index,
-                          std::move(bitmap));
-  page_objects_.images.push_back(image);
-
-  page_info_.text_run_count = text_runs_.size();
-  page_info_.char_count = chars_.size();
-
-  int orientation = GetParam();
-  viewport_info_.orientation = orientation;
-
-  CreatePdfAccessibilityTree();
-
-  pdf_accessibility_tree_->SetAccessibilityViewportInfo(viewport_info_);
-  pdf_accessibility_tree_->SetAccessibilityDocInfo(doc_info_);
-  pdf_accessibility_tree_->SetAccessibilityPageInfo(page_info_, text_runs_,
-                                                    chars_, page_objects_);
-  WaitForThreadTasks();
-  // Wait for `PdfAccessibilityTree::UnserializeNodes()`, a delayed task.
-  WaitForThreadDelayedTasks();
-
-  /*
-   * Expected PDF accessibility tree structure (with PDF OCR feature flag)
-   * Document
-   * ++ Banner
-   * ++++ Status
-   * ++ Region
-   * ++++ Paragraph
-   * ++++++ image
-   */
-
-  ui::AXNode* root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
-                          /*is_pdf_ocr_test=*/true,
-                          /*is_ocr_completed=*/false,
-                          /*create_empty_ocr_results=*/false);
-
-  ASSERT_GT(root_node->GetChildCount(), 1u);
-  ui::AXNode* page_node = root_node->GetChildAtIndex(1);
-  ASSERT_TRUE(page_node);
-  EXPECT_EQ(ax::mojom::Role::kRegion, page_node->GetRole());
-  ASSERT_EQ(1u, page_node->GetChildCount());
-
-  ui::AXNode* paragraph_node = page_node->GetChildAtIndex(0);
-  ASSERT_TRUE(paragraph_node);
-  EXPECT_EQ(ax::mojom::Role::kParagraph, paragraph_node->GetRole());
-  ASSERT_EQ(1u, paragraph_node->GetChildCount());
-
-  ui::AXNode* image_node = paragraph_node->GetChildAtIndex(0);
-  ASSERT_TRUE(image_node);
-  EXPECT_EQ(ax::mojom::Role::kImage, image_node->GetRole());
-  ASSERT_EQ(0u, image_node->GetChildCount());
-  EXPECT_EQ(image.bounds, image_node->data().relative_bounds.bounds);
-
-  // Simulate creating a child tree using OCR results.
-  pdf_accessibility_tree_->CreateOcrHelper();
-
-  // Text bounds before applying the transform.
-  constexpr gfx::RectF kTextBoundsBeforeTransform1 = {{8.0f, 8.0f},
-                                                      {80.0f, 24.0f}};
-  constexpr gfx::RectF kTextBoundsBeforeTransform2 = {{16.0f, 88.0f},
-                                                      {40.0f, 56.0f}};
-  ui::AXTreeUpdate child_tree_update = CreateMockOCRResult(
-      image.bounds, kTextBoundsBeforeTransform1, kTextBoundsBeforeTransform2);
-  WaitForThreadTasks();
-
-  EXPECT_EQ(child_tree_update.tree_data.tree_id, ui::AXTreeIDUnknown());
-
-  PdfOcrRequest request(image_node->id(), image, root_node->id(),
-                        paragraph_node->id(), page_node->id(),
-                        /*page_index=*/0);
-  // Image pixel size is automatically set when OCR request is running, but
-  // this test skips that step.
-  request.image_pixel_size = gfx::SizeF(kBitmapWidth, kBitmapHeight);
-
-  // Reset `remaining_page_count_` to be zero. `remaining_page_count_` is later
-  // used in `OnOcrDataReceived()` to check whether OCR is done or not. Note
-  // that the OCR is considered to be done when `remaining_page_count_` == 0.
-  pdf_accessibility_tree_->ocr_helper_for_testing()
-      ->ResetRemainingPageCountForTesting();
-  pdf_accessibility_tree_->OnOcrDataReceived(
-      std::vector<PdfOcrRequest>{{request}},
-      std::vector<ui::AXTreeUpdate>{child_tree_update});
-  WaitForThreadTasks();
-
-  /*
-   * Expected PDF accessibility tree structure (after running OCR)
-   * Document
-   * ++ Status
-   * ++ Region
-   * ++++ Paragraph
-   * ++++++ Region (child tree)
-   * ++++++++ Static Text
-   * ++++++++ Static Text
-   */
-
-  root_node = pdf_accessibility_tree_->GetRoot();
-  CheckRootAndStatusNodes(root_node, doc_info_.page_count,
-                          /*is_pdf_ocr_test=*/true,
-                          /*is_ocr_completed=*/true,
-                          /*create_empty_ocr_results=*/false);
-
-  ASSERT_GT(root_node->GetChildCount(), 1u);
-  page_node = root_node->GetChildAtIndex(1);
-  ASSERT_TRUE(page_node);
-  EXPECT_EQ(ax::mojom::Role::kRegion, page_node->GetRole());
-  ASSERT_EQ(1u, page_node->GetChildCount());
-
-  paragraph_node = page_node->GetChildAtIndex(0);
-  ASSERT_TRUE(paragraph_node);
-  EXPECT_EQ(ax::mojom::Role::kGenericContainer, paragraph_node->GetRole());
-  ASSERT_EQ(1u, paragraph_node->GetChildCount());
-
-  ui::AXNode* region_node = paragraph_node->GetChildAtIndex(0);
-  ASSERT_TRUE(region_node);
-  EXPECT_EQ(ax::mojom::Role::kRegion, region_node->GetRole());
-  ASSERT_EQ(2u, region_node->GetChildCount());
-
-  // Expected text bounds after applying the transform. These numbers are
-  // expected to be kTextBoundsBeforeTransform / kScaleFactor, and then rotated.
-  constexpr gfx::RectF kExpectedTextBoundRelativeToTreeBounds0[4] = {
-      {{10.0f, 10.0f}, {100.0f, 30}},
-      {{360.0f, 10.0f}, {30.0f, 100}},
-      {{90.0f, 360.0f}, {100.0f, 30}},
-      {{10.0f, 90.0f}, {30.0f, 100}}};
-  constexpr gfx::RectF kExpectedTextBoundRelativeToTreeBounds2[4] = {
-      {{20.0f, 110.0f}, {50.0f, 70}},
-      {{220.0f, 20.0f}, {70.0f, 50}},
-      {{130.0f, 220.0f}, {50.0f, 70}},
-      {{110.0f, 130.0f}, {70.0f, 50}}};
-  ASSERT_LT(GetParam(), 4);
-
-  UNSAFE_TODO({
-    // Check the nodes from OCR results.
-    ui::AXNode* ocred_node = region_node->GetChildAtIndex(0);
-    ASSERT_TRUE(ocred_node);
-    EXPECT_EQ(ax::mojom::Role::kStaticText, ocred_node->GetRole());
-    gfx::RectF bounds = ocred_node->data().relative_bounds.bounds;
-    // The bounds already got updated inside of OnOcrDataReceived().
-    CompareRect(kExpectedTextBoundRelativeToTreeBounds0[GetParam()], bounds);
-
-    ocred_node = region_node->GetChildAtIndex(1);
-    ASSERT_TRUE(ocred_node);
-    EXPECT_EQ(ax::mojom::Role::kStaticText, ocred_node->GetRole());
-    bounds = ocred_node->data().relative_bounds.bounds;
-    // The bounds already got updated inside of OnOcrDataReceived().
-    CompareRect(kExpectedTextBoundRelativeToTreeBounds2[GetParam()], bounds);
-
-    // Verify that character offsets are only scaled by 1 / kScaleFactor and are
-    // not modified by rotation.
-    std::vector<int32_t> character_offsets = ocred_node->GetIntListAttribute(
-        ax::mojom::IntListAttribute::kCharacterOffsets);
-    EXPECT_THAT(character_offsets, testing::ElementsAreArray({0, 12, 25, 37}));
-  });
-}
 #endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
 
 }  // namespace pdf

@@ -18,7 +18,6 @@ import static org.chromium.chrome.browser.tasks.tab_management.TabSwitcherPaneDr
 import android.content.Context;
 
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.filters.SmallTest;
 
 import org.junit.After;
 import org.junit.Before;
@@ -30,10 +29,12 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.shadows.ShadowLooper;
 
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
+import org.chromium.chrome.browser.tab_ui.TabModelDotInfo;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorObserver;
@@ -49,10 +50,10 @@ public class TabSwitcherPaneDrawableMediatorUnitTest {
 
     @Captor private ArgumentCaptor<TabModelSelectorObserver> mTabModelSelectorObserverCaptor;
 
-    private final ObservableSupplierImpl<Integer> mTabCountSupplier =
-            new ObservableSupplierImpl<>();
-    private final ObservableSupplierImpl<Boolean> mNotificationDotSupplier =
-            new ObservableSupplierImpl<>(false);
+    private final SettableNonNullObservableSupplier<Integer> mTabCountSupplier =
+            ObservableSuppliers.createNonNull(0);
+    private final SettableNonNullObservableSupplier<TabModelDotInfo> mNotificationDotSupplier =
+            ObservableSuppliers.createNonNull(TabModelDotInfo.HIDE);
 
     private Context mContext;
     private PropertyModel mModel;
@@ -75,7 +76,6 @@ public class TabSwitcherPaneDrawableMediatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testMediatorEarlyTabModelSelectorInit() {
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
         var mediator =
@@ -86,7 +86,7 @@ public class TabSwitcherPaneDrawableMediatorUnitTest {
         assertTrue(mTabCountSupplier.hasObservers());
         assertTrue(mNotificationDotSupplier.hasObservers());
 
-        ShadowLooper.runUiThreadTasks();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         assertEquals(mTabCountSupplier.get().intValue(), mModel.get(TAB_COUNT));
         assertFalse(mModel.get(SHOW_NOTIFICATION_DOT));
@@ -95,14 +95,13 @@ public class TabSwitcherPaneDrawableMediatorUnitTest {
         assertEquals(mTabCountSupplier.get().intValue(), mModel.get(TAB_COUNT));
         assertFalse(mModel.get(SHOW_NOTIFICATION_DOT));
 
-        mNotificationDotSupplier.set(true);
+        mNotificationDotSupplier.set(new TabModelDotInfo(true, "title"));
         assertTrue(mModel.get(SHOW_NOTIFICATION_DOT));
 
         mediator.destroy();
     }
 
     @Test
-    @SmallTest
     public void testMediatorLateTabModelSelectorInit() {
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(false);
         var mediator =
@@ -114,7 +113,7 @@ public class TabSwitcherPaneDrawableMediatorUnitTest {
         assertTrue(mTabCountSupplier.hasObservers());
         verify(mTabModelSelector).removeObserver(any());
 
-        ShadowLooper.runUiThreadTasks();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         assertEquals(mTabCountSupplier.get().intValue(), mModel.get(TAB_COUNT));
 
@@ -125,7 +124,6 @@ public class TabSwitcherPaneDrawableMediatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testDestroyBeforeInitAvoidsLeak() {
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(false);
         var mediator =

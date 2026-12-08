@@ -14,6 +14,8 @@
 #include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
 #include "components/vector_icons/vector_icons.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkPath.h"
+#include "third_party/skia/include/core/SkPathBuilder.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/canvas.h"
@@ -38,7 +40,7 @@ class IndicatorDividerBackground : public views::Background {
   // Background will have right rounded side with |arc_radius|.
   IndicatorDividerBackground(SkColor color, SkScalar arc_radius)
       : arc_radius_(arc_radius) {
-    SetNativeControlColor(color);
+    SetColor(color);
   }
 
   IndicatorDividerBackground(const IndicatorDividerBackground&) = delete;
@@ -57,27 +59,30 @@ class IndicatorDividerBackground : public views::Background {
      *   *          /
      *   * * * * * /
      */
-    SkPath path;
-
     const SkScalar height = view->height();
 
     // The arc is drawn between two chips and its width is equal to a distance
     // between chips and an extra padding that is drawn under the indicator
     // chip.
     const int arc_width =
-        GetLayoutConstant(LOCATION_BAR_CHIP_PADDING) + kExtraArcPadding;
+        GetLayoutConstant(LayoutConstant::kLocationBarChipPadding) +
+        kExtraArcPadding;
     const SkScalar arc_x = view->width() - arc_width;
 
-    path.lineTo(arc_x, 0);
-    path.rArcTo(arc_radius_, arc_radius_, 0, SkPath::kSmall_ArcSize,
-                SkPathDirection::kCW, 0, height);
-    path.lineTo(0, height);
-    path.close();
+    const SkPath path =
+        SkPathBuilder()
+            .lineTo(arc_x, 0)
+            .rArcTo(SkVector(arc_radius_, arc_radius_), 0,
+                    SkPathBuilder::kSmall_ArcSize, SkPathDirection::kCW,
+                    SkPoint(0, height))
+            .lineTo(0, height)
+            .close()
+            .detach();
 
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
     flags.setStyle(cc::PaintFlags::kFill_Style);
-    flags.setColor(get_color());
+    flags.setColor(color().ResolveToSkColor(view->GetColorProvider()));
     canvas->DrawPath(path, flags);
   }
 
@@ -97,6 +102,7 @@ PermissionDashboardView::PermissionDashboardView() {
 
   // Left-Hand Side Activity indicators chip.
   anchored_chip_ = AddChildView(std::make_unique<PermissionChipView>(
+      PermissionChipView::Role::kIndicatorChip,
       PermissionChipView::PressedCallback()));
 
   // An empty view is created to be placed between the LHS activity indicator
@@ -109,6 +115,7 @@ PermissionDashboardView::PermissionDashboardView() {
 
   // Permission request chip.
   secondary_chip_ = AddChildView(std::make_unique<PermissionChipView>(
+      PermissionChipView::Role::kPermissionRequestChip,
       PermissionChipView::PressedCallback()));
 
   // It is unclear which chip will be shown first, hence hide both of them.
@@ -148,13 +155,16 @@ void PermissionDashboardView::UpdateDividerViewVisibility() {
     chip_divider_view_->SetProperty(
         views::kMarginsKey,
         gfx::Insets::TLBR(
-            0, GetLayoutConstant(LOCATION_BAR_CHIP_PADDING) - width, 0, 0));
+            0,
+            GetLayoutConstant(LayoutConstant::kLocationBarChipPadding) - width,
+            0, 0));
   }
 
   // The divivder arc's width is needed to offset the request chip and draw it
   // under the arc.
   const int arc_width =
-      GetLayoutConstant(LOCATION_BAR_CHIP_PADDING) + kExtraArcPadding;
+      GetLayoutConstant(LayoutConstant::kLocationBarChipPadding) +
+      kExtraArcPadding;
   secondary_chip_->UpdateForDividerVisibility(is_visible, arc_width);
   chip_divider_view_->SetVisible(is_visible);
 }
@@ -175,7 +185,8 @@ gfx::Size PermissionDashboardView::CalculatePreferredSize(
 
   // Part of the request chip that is drawn under the arc.
   const int secondary_chip_margin =
-      GetLayoutConstant(LOCATION_BAR_CHIP_PADDING) + kExtraArcPadding;
+      GetLayoutConstant(LayoutConstant::kLocationBarChipPadding) +
+      kExtraArcPadding;
 
   // Visible width of the request chip.
   int secondary_chip_visible_width =
@@ -183,16 +194,14 @@ gfx::Size PermissionDashboardView::CalculatePreferredSize(
 
   gfx::Size size = anchored_chip_->GetPreferredSize();
   size.Enlarge(secondary_chip_visible_width +
-                   GetLayoutConstant(LOCATION_BAR_CHIP_PADDING),
+                   GetLayoutConstant(LayoutConstant::kLocationBarChipPadding),
                0);
   return size;
 }
 
 views::View::Views PermissionDashboardView::GetChildrenInZOrder() {
   View::Views paint_order = View::GetChildrenInZOrder();
-
-  std::reverse(paint_order.begin(), paint_order.end());
-
+  std::ranges::reverse(paint_order);
   return paint_order;
 }
 

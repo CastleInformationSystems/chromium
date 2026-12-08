@@ -5,12 +5,13 @@
 #define CHROME_BROWSER_UI_TABS_GLIC_NUDGE_CONTROLLER_H_
 
 #include "base/callback_list.h"
-#include "base/observer_list.h"
+#include "base/memory/raw_ptr.h"
 #include "base/types/pass_key.h"
-#include "chrome/browser/ui/tabs/glic_nudge_observer.h"
+#include "chrome/browser/ui/tabs/glic_nudge_delegate.h"
 #include "components/keyed_service/core/keyed_service.h"
 
 class BrowserWindowInterface;
+class ScopedCallToActionLock;
 
 namespace content {
 class WebContents;
@@ -26,6 +27,9 @@ enum class GlicNudgeActivity {
   kNudgeNotShownWebContents,
   kNudgeIgnoredActiveTabChanged,
   kNudgeIgnoredNavigation,
+  kNudgeNotShownWindowCallToActionUI,
+  kNudgeIgnoredOpenedContextualTasksSidePanel,
+  kNudgeIgnoredOmniboxContextMenuInteraction,
 };
 
 // Controller that mediates Glic Nudges and ensures that only the active tab is
@@ -41,17 +45,7 @@ class GlicNudgeController {
   GlicNudgeController& operator=(const GlicNudgeController& other) = delete;
   virtual ~GlicNudgeController();
 
-  void AddObserver(GlicNudgeObserver* observer) {
-    observers_.AddObserver(observer);
-  }
-
-  void RemoveObserver(GlicNudgeObserver* observer) {
-    observers_.RemoveObserver(observer);
-  }
-
-  bool HasObserver(GlicNudgeObserver* observer) {
-    return observers_.HasObserver(observer);
-  }
+  void SetDelegate(GlicNudgeDelegate* delegate) { delegate_ = delegate; }
 
   // Updates the `nudge_label` for `web_contents`, if the WebContents is active.
   // The nudge will be removed from `web_contents` if `nudge_label` is empty.
@@ -59,10 +53,19 @@ class GlicNudgeController {
   // reason of nudge removal.
   void UpdateNudgeLabel(content::WebContents* web_contents,
                         const std::string& nudge_label,
+                        std::optional<std::string> prompt_suggestion,
                         std::optional<GlicNudgeActivity> activity,
                         GlicNudgeActivityCallback callback);
 
   void OnNudgeActivity(GlicNudgeActivity activity);
+
+  void SetNudgeActivityCallbackForTesting();
+
+  std::optional<std::string> GetPromptSuggestion() {
+    return prompt_suggestion_;
+  }
+
+  void ClearPromptSuggestion() { prompt_suggestion_.reset(); }
 
  private:
   // Called when the active tab changes, to update the nudge UI appropriate for
@@ -72,12 +75,16 @@ class GlicNudgeController {
   // The BrowserWindowInterface that owns `this`.
   const raw_ptr<BrowserWindowInterface> browser_window_interface_;
 
-  base::ObserverList<GlicNudgeObserver> observers_;
+  raw_ptr<GlicNudgeDelegate> delegate_ = nullptr;
+
+  // The suggested prompt associated with the nudge label.
+  std::optional<std::string> prompt_suggestion_;
 
   // Callback to invoke for user actions on the nudge.
   GlicNudgeActivityCallback nudge_activity_callback_;
 
   std::vector<base::CallbackListSubscription> browser_subscriptions_;
+  std::unique_ptr<ScopedCallToActionLock> scoped_call_to_action_lock_;
 };
 
 }  // namespace tabs

@@ -6,24 +6,34 @@
 
 #include <string>
 
+#include "base/check_deref.h"
 #include "base/metrics/histogram_functions.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/autofill/autofill_bubble_base.h"
 #include "chrome/browser/ui/autofill/autofill_bubble_handler.h"
+#include "chrome/browser/ui/autofill/payments/payments_ui_constants.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
-#include "components/autofill/core/browser/metrics/payments/offers_metrics.h"
 #include "components/autofill/core/browser/payments/offer_notification_options.h"
 #include "components/autofill/core/common/autofill_clock.h"
-#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/commerce/core/commerce_feature_list.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_handle.h"
+#include "ui/actions/actions.h"
 #include "ui/base/l10n/l10n_util.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/views/page_action/page_action_controller.h"
+#endif  // BUILDFLAG(IS_ANDROID)
 
 namespace autofill {
 
@@ -56,7 +66,9 @@ OfferNotificationBubbleControllerImpl::OfferNotificationBubbleControllerImpl(
     content::WebContents* web_contents)
     : AutofillBubbleControllerBase(web_contents),
       content::WebContentsUserData<OfferNotificationBubbleControllerImpl>(
-          *web_contents) {}
+          *web_contents),
+      tab_interface_(
+          CHECK_DEREF(tabs::TabInterface::GetFromContents(web_contents))) {}
 
 std::u16string OfferNotificationBubbleControllerImpl::GetWindowTitle() const {
   switch (offer_.GetOfferType()) {
@@ -108,52 +120,17 @@ bool OfferNotificationBubbleControllerImpl::IsIconVisible() const {
   return bubble_state_ != BubbleState::kHidden;
 }
 
-bool OfferNotificationBubbleControllerImpl::ShouldIconExpand() const {
-  return icon_should_expand_;
-}
-
-void OfferNotificationBubbleControllerImpl::OnIconExpanded() {
-  icon_should_expand_ = false;
-}
-
 void OfferNotificationBubbleControllerImpl::OnBubbleClosed(
     PaymentsUiClosedReason closed_reason) {
-  set_bubble_view(nullptr);
+  ResetBubbleViewAndInformBubbleManager();
   promo_code_button_clicked_ = false;
   UpdatePageActionIcon();
-
-  // Log bubble result according to the closed reason.
-  autofill_metrics::OfferNotificationBubbleResultMetric metric;
-  switch (closed_reason) {
-    case PaymentsUiClosedReason::kAccepted:
-      metric = autofill_metrics::OfferNotificationBubbleResultMetric::
-          OFFER_NOTIFICATION_BUBBLE_ACKNOWLEDGED;
-      break;
-    case PaymentsUiClosedReason::kClosed:
-      metric = autofill_metrics::OfferNotificationBubbleResultMetric::
-          OFFER_NOTIFICATION_BUBBLE_CLOSED;
-      break;
-    case PaymentsUiClosedReason::kNotInteracted:
-      metric = autofill_metrics::OfferNotificationBubbleResultMetric::
-          OFFER_NOTIFICATION_BUBBLE_NOT_INTERACTED;
-      break;
-    case PaymentsUiClosedReason::kLostFocus:
-      metric = autofill_metrics::OfferNotificationBubbleResultMetric::
-          OFFER_NOTIFICATION_BUBBLE_LOST_FOCUS;
-      break;
-    default:
-      NOTREACHED();
-  }
-  autofill_metrics::LogOfferNotificationBubbleResultMetric(
-      offer_.GetOfferType(), metric, is_user_gesture_);
 }
 
 void OfferNotificationBubbleControllerImpl::ShowOfferNotificationIfApplicable(
     const AutofillOfferData& offer,
     const CreditCard* card,
     const OfferNotificationOptions& options) {
-  icon_should_expand_ = options.expand_notification_icon;
-
   // If this is not the bubble's first show, and offer to be shown has not
   // changed, and it has not been shown for more than
   // kAutofillBubbleSurviveNavigationTime, do not dismiss the bubble.
@@ -164,25 +141,35 @@ void OfferNotificationBubbleControllerImpl::ShowOfferNotificationIfApplicable(
     return;
   }
 
-  offer_ = offer;
+  if (!MaySetUpBubble()) {
+    return;
+  }
 
   // Hides the old bubble. Sets bubble_state_ to show icon here since we are
   // going to show another bubble anyway.
   HideBubbleAndClearTimestamp(/*should_show_icon=*/true);
+
+  SetupOfferNotification(offer, card);
+
+  if (options.show_notification_automatically) {
+    QueueOrShowBubble();
+  } else {
+    HideBubbleAndClearTimestamp(/*should_show_icon=*/true);
+  }
+}
+
+void OfferNotificationBubbleControllerImpl::SetupOfferNotification(
+    AutofillOfferData offer,
+    const CreditCard* card) {
+  was_bubble_shown_ = false;
+  offer_ = std::move(offer);
 
   DCHECK(IsIconVisible());
 
   if (card) {
     card_ = *card;
   }
-
   is_user_gesture_ = false;
-
-  if (options.show_notification_automatically) {
-    Show();
-  } else {
-    HideBubbleAndClearTimestamp(/*should_show_icon=*/true);
-  }
 }
 
 void OfferNotificationBubbleControllerImpl::ReshowBubble() {
@@ -193,7 +180,7 @@ void OfferNotificationBubbleControllerImpl::ReshowBubble() {
 
   is_user_gesture_ = true;
 
-  Show();
+  QueueOrShowBubble(/*force_show=*/true);
 }
 
 void OfferNotificationBubbleControllerImpl::DismissNotification() {
@@ -202,21 +189,42 @@ void OfferNotificationBubbleControllerImpl::DismissNotification() {
 
 void OfferNotificationBubbleControllerImpl::OnVisibilityChanged(
     content::Visibility visibility) {
+  if (IsBubbleManagerEnabled()) {
+    if (visibility == content::Visibility::HIDDEN) {
+      if (bubble_state_ != BubbleState::kShowingIcon) {
+        bubble_state_ = BubbleState::kHidden;
+      }
+
+      // BubbleManager will hide the bubble.
+      bubble_shown_timestamp_ = std::nullopt;
+    }
+    return;
+  }
+
   if (visibility == content::Visibility::VISIBLE && !bubble_view() &&
       bubble_state_ == BubbleState::kShowingIconAndBubble) {
-    Show();
+    QueueOrShowBubble();
   } else if (visibility == content::Visibility::HIDDEN) {
     HideBubbleAndClearTimestamp(bubble_state_ == BubbleState::kShowingIcon);
   }
+  UpdatePageActionIcon();
 }
 
-PageActionIconType
-OfferNotificationBubbleControllerImpl::GetPageActionIconType() {
-  return PageActionIconType::kPaymentsOfferNotification;
+#if !BUILDFLAG(IS_ANDROID)
+std::optional<actions::ActionId>
+OfferNotificationBubbleControllerImpl::GetActionIdForPageAction() {
+  return kActionOffersAndRewardsForPage;
 }
+
+bool OfferNotificationBubbleControllerImpl::ShouldShowPageAction() {
+  return IsIconVisible();
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 void OfferNotificationBubbleControllerImpl::DoShowBubble() {
   bubble_state_ = BubbleState::kShowingIconAndBubble;
+  UpdatePageActionIcon();
+
   // Don't show bubble yet if web content is not active (bubble will instead be
   // shown when web content become visible and active).
   if (!IsWebContentsActive()) {
@@ -224,10 +232,10 @@ void OfferNotificationBubbleControllerImpl::DoShowBubble() {
   }
 
   Browser* browser = chrome::FindBrowserWithTab(web_contents());
-  set_bubble_view(browser->window()
-                      ->GetAutofillBubbleHandler()
-                      ->ShowOfferNotificationBubble(web_contents(), this,
-                                                    is_user_gesture_));
+  SetBubbleView(*browser->window()
+                     ->GetAutofillBubbleHandler()
+                     ->ShowOfferNotificationBubble(web_contents(), this,
+                                                   is_user_gesture_));
   DCHECK(bubble_view());
 
   // Update |bubble_state_| after bubble is shown once. In OnVisibilityChanged()
@@ -241,9 +249,15 @@ void OfferNotificationBubbleControllerImpl::DoShowBubble() {
   if (observer_for_testing_) {
     observer_for_testing_->OnBubbleShown();
   }
+}
 
-  autofill_metrics::LogOfferNotificationBubbleOfferMetric(offer_.GetOfferType(),
-                                                          is_user_gesture_);
+BubbleType OfferNotificationBubbleControllerImpl::GetBubbleType() const {
+  return BubbleType::kOfferNotification;
+}
+
+base::WeakPtr<BubbleControllerBase>
+OfferNotificationBubbleControllerImpl::GetBubbleControllerBaseWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
 }
 
 bool OfferNotificationBubbleControllerImpl::IsWebContentsActive() {
@@ -261,8 +275,25 @@ void OfferNotificationBubbleControllerImpl::HideBubbleAndClearTimestamp(
   bubble_state_ =
       should_show_icon ? BubbleState::kShowingIcon : BubbleState::kHidden;
   UpdatePageActionIcon();
-  HideBubble();
+  HideBubble(/*initiated_by_bubble_manager=*/false);
   bubble_shown_timestamp_ = std::nullopt;
+}
+
+void OfferNotificationBubbleControllerImpl::UpdatePageActionIcon() {
+  // Page action icons do not exist for Android.
+#if !BUILDFLAG(IS_ANDROID)
+  AutofillBubbleControllerBase::UpdatePageActionIcon();
+
+  if (web_contents()->IsBeingDestroyed()) {
+    return;
+  }
+  actions::ActionId action_id = *GetActionIdForPageAction();
+  auto* action = actions::ActionManager::Get().FindAction(
+      action_id, tab_interface_->GetBrowserWindowInterface()
+                     ->GetActions()
+                     ->root_action_item());
+  action->SetEnabled(ShouldShowPageAction());
+#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(OfferNotificationBubbleControllerImpl);

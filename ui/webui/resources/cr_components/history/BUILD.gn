@@ -9,12 +9,13 @@ assert(!is_android && !is_ios)
 
 mojom("mojo_bindings") {
   sources = [ "history.mojom" ]
+  public_deps = [ "//url/mojom:url_mojom_gurl" ]
   webui_module_path = ""
 }
 
 build_webui("build") {
-  grd_prefix = "cr_components_history_embeddings"
-  non_web_component_files = [ "constants.ts" ]
+  grd_prefix = "cr_components_history"
+  ts_files = [ "constants.ts" ]
 
   mojo_files_deps = [ ":mojo_bindings_ts__generator" ]
   mojo_files = [ "$target_gen_dir/history.mojom-webui.ts" ]

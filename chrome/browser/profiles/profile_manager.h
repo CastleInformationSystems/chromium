@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
@@ -35,6 +36,10 @@
 #include "chrome/browser/ui/browser_list_observer.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
+#if BUILDFLAG(IS_CHROMEOS)
+#include "base/location.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 #if BUILDFLAG(IS_ANDROID)
 class ProfileManagerAndroid;
 #endif
@@ -44,6 +49,8 @@ class ProfileAttributesStorage;
 enum class ProfileKeepAliveOrigin;
 class ProfileManagerObserver;
 class ScopedProfileKeepAlive;
+
+BASE_DECLARE_FEATURE(kProfileManagerDeferAsyncLoading);
 
 // Manages the lifecycle of Profile objects.
 //
@@ -70,9 +77,13 @@ class ProfileManager : public Profile::Delegate {
   // `GetLastUsedProfileAllowedByPolicy()` instead.
   // Except in ChromeOS guest sessions, the returned profile is always a regular
   // profile (non-OffTheRecord).
-  // WARNING: if the profile is not loaded, this function loads it
-  // synchronously, causing blocking file I/O. Use
-  // `GetLastUsedProfileIfLoaded()` to avoid loading the profile synchronously.
+  //
+  // WARNING: This function is unsafe and should not be used. If the profile is
+  // not loaded, this function loads it synchronously, causing blocking file
+  // I/O. Furthermore, it is not supported to call this function while the same
+  // profile is being loaded asynchronously.
+  // Use `GetLastUsedProfileIfLoaded()` to avoid loading the profile
+  // synchronously.
   static Profile* GetLastUsedProfile();
 
   // Same as `GetLastUsedProfile()` but returns nullptr if the profile is not
@@ -82,8 +93,11 @@ class ProfileManager : public Profile::Delegate {
   // Same as `GetLastUsedProfile()` but returns the incognito `Profile` if
   // incognito mode is forced. This should be used if the last used `Profile`
   // will be used to open new browser windows.
-  // WARNING: if the `Profile` is not loaded, this function loads it
-  // synchronously, causing blocking file I/O.
+  //
+  // WARNING: This function is unsafe and should not be used. If the profile is
+  // not loaded, this function loads it synchronously, causing blocking file
+  // I/O. Furthermore, it is not supported to call this function while the same
+  // profile is being loaded asynchronously.
   static Profile* GetLastUsedProfileAllowedByPolicy();
 
   // Helper function that returns the OffTheRecord profile if it is forced for
@@ -113,8 +127,14 @@ class ProfileManager : public Profile::Delegate {
   // E.g., if you need only PrefService of the Profile, you can take it from
   // user_manager::User::GetProfilePrefs(), e.g.:
   //   user_manager::UserManager::Get()->GetPrimaryUser()->GetProfilePrefs().
+  // For the safer migration, we record the callers of unexpected use via
+  // location. It should be always called FROM_HERE as default value.
   // TODO(crbug.com/40227502): Remove this.
-  static Profile* GetPrimaryUserProfile();
+  static Profile* GetPrimaryUserProfile(
+#if BUILDFLAG(IS_CHROMEOS)
+      const base::Location& location = FROM_HERE
+#endif
+  );
 
   // Get the profile for the currently active user.
   // Note that in case of a guest account this will return a 'suitable' profile.
@@ -127,8 +147,14 @@ class ProfileManager : public Profile::Delegate {
   // E.g., if you need only PrefService of the Profile, you can take it from
   // user_manager::User::GetProfilePrefs(), e.g.:
   //   user_manager::UserManager::Get()->GetActiveUser()->GetProfilePrefs().
+  // For the safer migration, we record the callers of unexpected use via
+  // location. It should be always called FROM_HERE as default value.
   // TODO(crbug.com/40227502): Remove this.
-  static Profile* GetActiveUserProfile();
+  static Profile* GetActiveUserProfile(
+#if BUILDFLAG(IS_CHROMEOS)
+      const base::Location& location = FROM_HERE
+#endif
+  );
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
@@ -145,9 +171,10 @@ class ProfileManager : public Profile::Delegate {
   // Returns a profile for a specific profile directory within the user data
   // dir. This will return an existing profile it had already been created,
   // otherwise it will create and manage it.
-  // Because this method might synchronously load a new profile, it should
-  // only be called for the initial profile or in tests, where blocking is
-  // acceptable. Returns nullptr if loading the new profile fails.
+  //
+  // WARNING: Because this method might synchronously load a new profile, it
+  // should only be called for the initial profile or in tests, where blocking
+  // is acceptable. Returns nullptr if loading the new profile fails.
   // TODO(bauerb): Migrate calls from other code to `GetProfileByPath()`, then
   // make this method private.
   Profile* GetProfile(const base::FilePath& profile_dir);
@@ -310,8 +337,7 @@ class ProfileManager : public Profile::Delegate {
 
   // Used for testing. Returns true if |profile| has at least one ref of type
   // |origin|.
-  bool HasKeepAliveForTesting(const Profile* profile,
-                              ProfileKeepAliveOrigin origin);
+  bool HasKeepAliveForTesting(Profile* profile, ProfileKeepAliveOrigin origin);
 
   // Disables the periodic reporting of profile metrics, as this is causing
   // tests to time out.
@@ -338,7 +364,7 @@ class ProfileManager : public Profile::Delegate {
   // Removes the kWaitingForFirstBrowserWindow keepalive. This allows a
   // Profile* to be deleted from now on, even if it never had a visible
   // browser window.
-  void ClearFirstBrowserWindowKeepAlive(const Profile* profile);
+  void ClearFirstBrowserWindowKeepAlive(Profile* profile);
 
   // Returns whether |path| is allowed for profile creation.
   bool IsAllowedProfilePath(const base::FilePath& path) const;
@@ -355,6 +381,14 @@ class ProfileManager : public Profile::Delegate {
   // sets its last-active time to now.
   // Public so that `ProfileManagerAndroid` can call it.
   void SetProfileAsLastUsed(Profile* last_active);
+
+  // Asynchronous loading is initially deferred until the application main loop
+  // is started. The goal is to ensure that the initial profile load can succeed
+  // without conflicting with an asynchronous load of the same profile, as the
+  // `ProfileManager` does not support that.
+  // Asynchronous loading functions should always be preferred, regardless of
+  // this detail.
+  void UnblockAsyncLoading();
 
  protected:
   // Creates a new profile by calling into the profile's profile creation
@@ -440,10 +474,16 @@ class ProfileManager : public Profile::Delegate {
     bool created_ = false;
   };
 
-  // Increments/decrements the refcount on a |profile|. (it must not be an
-  // off-the-record profile)
-  void AddKeepAlive(const Profile* profile, ProfileKeepAliveOrigin origin);
-  void RemoveKeepAlive(const Profile* profile, ProfileKeepAliveOrigin origin);
+  // Increments/decrements the refcount on a |profile|. It must not be an
+  // off-the-record profile.
+  //
+  // AddKeepAlive() returns true if `profile` is currently owned by
+  // ProfileManager, and the keepalive was successfully added.
+  //
+  // Returns false if the keepalive can't be added, usually because `profile`
+  // is owned by ProfileDestroyer and scheduled for destruction soon.
+  bool AddKeepAlive(Profile* profile, ProfileKeepAliveOrigin origin);
+  void RemoveKeepAlive(Profile* profile, ProfileKeepAliveOrigin origin);
 
   void RecordZombieMetrics();
 
@@ -530,7 +570,13 @@ class ProfileManager : public Profile::Delegate {
 
   // Destroy after |profile_attributes_storage_| since Profile destruction may
   // trigger some observers to unregister themselves.
-  base::ObserverList<ProfileManagerObserver, /*check_empty=*/true> observers_;
+  // TODO(crbug.com/483557280, crbug.com/483559736): The observer is currently
+  // rentrant. Investigate if reentrancy can be reduced or removed.
+  base::ObserverList<
+      ProfileManagerObserver,
+      /*check_empty=*/true,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observers_;
 
   // Object to cache various information about profiles. Contains information
   // about every profile which has been created for this instance of Chrome,
@@ -599,6 +645,9 @@ class ProfileManager : public Profile::Delegate {
 
   // Controls whether to initialize some services. Only disabled for testing.
   bool do_final_services_init_ = true;
+
+  bool defer_async_loading_ = true;
+  std::vector<base::OnceClosure> deferred_asynchronous_loads_;
 
   // TODO(chrome/browser/profiles/OWNERS): Usage of this in profile_manager.cc
   // should likely be turned into DCHECK_CURRENTLY_ON(BrowserThread::UI) for

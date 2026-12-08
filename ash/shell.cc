@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "ash/shell.h"
 
 #include <algorithm>
@@ -43,7 +38,6 @@
 #include "ash/api/tasks/tasks_delegate.h"
 #include "ash/app_list/app_list_controller_impl.h"
 #include "ash/app_list/app_list_feature_usage_metrics.h"
-#include "ash/assistant/assistant_controller_impl.h"
 #include "ash/auth/active_session_auth_controller_impl.h"
 #include "ash/birch/birch_model.h"
 #include "ash/booting/booting_animation_controller.h"
@@ -90,8 +84,9 @@
 #include "ash/focus/ash_focus_manager_factory.h"
 #include "ash/focus/ash_focus_rules.h"
 #include "ash/focus/focus_cycler.h"
+#include "ash/focus/shutdown_focus_rules.h"
+#include "ash/frame/frame_view_ash.h"
 #include "ash/frame/multitask_menu_nudge_delegate_ash.h"
-#include "ash/frame/non_client_frame_view_ash.h"
 #include "ash/frame/snap_controller_impl.h"
 #include "ash/frame_throttler/frame_throttling_controller.h"
 #include "ash/game_dashboard/game_dashboard_controller.h"
@@ -113,12 +108,13 @@
 #include "ash/metrics/login_unlock_throughput_recorder.h"
 #include "ash/metrics/unlock_throughput_recorder.h"
 #include "ash/metrics/user_metrics_recorder.h"
-#include "ash/multi_capture/multi_capture_service.h"
 #include "ash/multi_device_setup/multi_device_notification_presenter.h"
+#include "ash/multi_user/multi_user_window_manager.h"
 #include "ash/policy/policy_recommendation_restorer.h"
 #include "ash/projector/projector_controller_impl.h"
 #include "ash/public/cpp/accelerator_keycode_lookup_cache.h"
 #include "ash/public/cpp/ash_prefs.h"
+#include "ash/public/cpp/clipboard_image_model_factory.h"
 #include "ash/public/cpp/coral_delegate.h"
 #include "ash/public/cpp/holding_space/holding_space_controller.h"
 #include "ash/public/cpp/login/local_authentication_request_controller.h"
@@ -159,7 +155,6 @@
 #include "ash/system/camera/camera_effects_controller.h"
 #include "ash/system/caps_lock_notification_controller.h"
 #include "ash/system/diagnostics/diagnostics_log_controller.h"
-#include "ash/system/federated/federated_service_controller_impl.h"
 #include "ash/system/firmware_update/firmware_update_notification_controller.h"
 #include "ash/system/focus_mode/focus_mode_controller.h"
 #include "ash/system/geolocation/geolocation_controller.h"
@@ -171,7 +166,6 @@
 #include "ash/system/input_device_settings/input_device_settings_controller_impl.h"
 #include "ash/system/input_device_settings/input_device_settings_dispatcher.h"
 #include "ash/system/input_device_settings/input_device_tracker.h"
-#include "ash/system/input_device_settings/keyboard_modifier_metrics_recorder.h"
 #include "ash/system/input_device_settings/touchscreen_metrics_recorder.h"
 #include "ash/system/keyboard_brightness/keyboard_backlight_color_controller.h"
 #include "ash/system/keyboard_brightness/keyboard_brightness_controller.h"
@@ -251,8 +245,12 @@
 #include "ash/wm/workspace_controller.h"
 #include "ash/wm_mode/wm_mode_controller.h"
 #include "base/check.h"
+#include "base/check_is_test.h"
 #include "base/command_line.h"
+#include "base/containers/adapters.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/notreached.h"
@@ -264,10 +262,10 @@
 #include "chromeos/ash/components/dbus/usb/usbguard_client.h"
 #include "chromeos/ash/components/fwupd/firmware_update_manager.h"
 #include "chromeos/ash/components/peripheral_notification/peripheral_notification_manager.h"
-#include "chromeos/ash/services/assistant/public/cpp/features.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/dbus/init/initialize_dbus_client.h"
 #include "chromeos/dbus/power/power_policy_controller.h"
+#include "chromeos/ui/clipboard_history/clipboard_history_types.h"
 #include "chromeos/ui/clipboard_history/clipboard_history_util.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
@@ -348,6 +346,16 @@ class AshVisibilityController : public ::wm::VisibilityController {
 
 }  // namespace
 
+////////////////////////////////////////////////////////////////////////////////
+// TrayIconConfiguration, public:
+
+TrayIconConfiguration::TrayIconConfiguration() = default;
+
+TrayIconConfiguration::~TrayIconConfiguration() = default;
+
+////////////////////////////////////////////////////////////////////////////////
+// Shell, static:
+
 // static
 Shell* Shell::instance_ = nullptr;
 
@@ -421,14 +429,14 @@ aura::Window* Shell::GetPrimaryRootWindow() {
 
 // static
 void Shell::SetRootWindowForNewWindows(aura::Window* root) {
-  display::Screen::GetScreen()->SetDisplayForNewWindows(
-      display::Screen::GetScreen()->GetDisplayNearestWindow(root).id());
+  display::Screen::Get()->SetDisplayForNewWindows(
+      display::Screen::Get()->GetDisplayNearestWindow(root).id());
 }
 
 // static
 aura::Window* Shell::GetRootWindowForNewWindows() {
   return GetRootWindowForDisplayId(
-      display::Screen::GetScreen()->GetDisplayForNewWindows().id());
+      display::Screen::Get()->GetDisplayForNewWindows().id());
 }
 
 // static
@@ -506,10 +514,10 @@ void Shell::UntrackTrackInputMethodBounds(
       ->RemoveInputMethodBoundsTrackerObserver(tracker);
 }
 
-std::unique_ptr<views::NonClientFrameView>
-Shell::CreateDefaultNonClientFrameView(views::Widget* widget) {
+std::unique_ptr<views::FrameView> Shell::CreateDefaultFrameView(
+    views::Widget* widget) {
   // Use translucent-style window frames for dialogs.
-  return std::make_unique<NonClientFrameViewAsh>(widget);
+  return std::make_unique<FrameViewAsh>(widget);
 }
 
 void Shell::OnCastingSessionStartedOrStopped(bool started) {
@@ -544,10 +552,6 @@ void Shell::OnDictationEnded() {
   for (auto& observer : shell_observers_) {
     observer.OnDictationEnded();
   }
-}
-
-bool Shell::IsInTabletMode() const {
-  return display::Screen::GetScreen()->InTabletMode();
 }
 
 bool Shell::ShouldSaveDisplaySettings() {
@@ -640,18 +644,28 @@ void Shell::UpdateAfterLoginStatusChange(LoginStatus status) {
 
 void Shell::NotifyFullscreenStateChanged(bool is_fullscreen,
                                          aura::Window* container) {
-  for (auto& observer : shell_observers_) {
-    observer.OnFullscreenStateChanged(is_fullscreen, container);
+  if (shutting_down_) {
+    return;
   }
+  // A fullscreen state change may trigger another fullscreen state change.
+  // TODO(crbug.com/484371187): Investigate if we can remove the recentrancy.
+  shell_observers_.NotifyAllowReentrancyUntriaged(
+      &ShellObserver::OnFullscreenStateChanged, is_fullscreen, container);
 }
 
 void Shell::NotifyPinnedStateChanged(aura::Window* pinned_window) {
+  if (shutting_down_) {
+    return;
+  }
   for (auto& observer : shell_observers_) {
     observer.OnPinnedStateChanged(pinned_window);
   }
 }
 
 void Shell::NotifyUserWorkAreaInsetsChanged(aura::Window* root_window) {
+  if (shutting_down_) {
+    return;
+  }
   for (auto& observer : shell_observers_) {
     observer.OnUserWorkAreaInsetsChanged(root_window);
   }
@@ -659,12 +673,18 @@ void Shell::NotifyUserWorkAreaInsetsChanged(aura::Window* root_window) {
 
 void Shell::NotifyShelfAlignmentChanged(aura::Window* root_window,
                                         ShelfAlignment old_alignment) {
+  if (shutting_down_) {
+    return;
+  }
   for (auto& observer : shell_observers_) {
     observer.OnShelfAlignmentChanged(root_window, old_alignment);
   }
 }
 
 void Shell::NotifyDisplayForNewWindowsChanged() {
+  if (shutting_down_) {
+    return;
+  }
   for (auto& observer : shell_observers_) {
     observer.OnDisplayForNewWindowsChanged();
   }
@@ -681,13 +701,53 @@ void Shell::AddAccessibilityEventHandler(
   accessibility_event_handler_manager_->AddAccessibilityEventHandler(handler,
                                                                      type);
 }
+
 void Shell::RemoveAccessibilityEventHandler(ui::EventHandler* handler) {
   accessibility_event_handler_manager_->RemoveAccessibilityEventHandler(
       handler);
 }
 
-DeskProfilesDelegate* Shell::GetDeskProfilesDelegate() {
-  return shell_delegate_->GetDeskProfilesDelegate();
+bool Shell::AddStatusTrayIcon(const TrayIconConfiguration& configuration,
+                              int64_t display_id,
+                              base::RepeatingClosure callback) {
+  if (!base::FeatureList::IsEnabled(
+          chromeos::features::kSupportCustomIconsInStatusArea)) {
+    return false;
+  }
+
+  aura::Window* root_window = GetRootWindowForDisplayId(display_id);
+  auto* status_area = StatusAreaWidget::ForWindow(root_window);
+  return status_area->AddTrayIcon(configuration, std::move(callback));
+}
+
+bool Shell::UpdateStatusTrayIcon(const TrayIconConfiguration& configuration,
+                                 int64_t display_id) {
+  if (!base::FeatureList::IsEnabled(
+          chromeos::features::kSupportCustomIconsInStatusArea)) {
+    return false;
+  }
+
+  aura::Window* root_window = GetRootWindowForDisplayId(display_id);
+  auto* status_area = StatusAreaWidget::ForWindow(root_window);
+  return status_area->UpdateTrayIcon(configuration);
+}
+
+bool Shell::RemoveStatusTrayIcon(const TrayIconConfiguration& configuration,
+                                 int64_t display_id) {
+  if (!base::FeatureList::IsEnabled(
+          chromeos::features::kSupportCustomIconsInStatusArea)) {
+    return false;
+  }
+
+  aura::Window* root_window = GetRootWindowForDisplayId(display_id);
+  auto* status_area = StatusAreaWidget::ForWindow(root_window);
+  return status_area->RemoveTrayIcon(configuration);
+}
+
+void Shell::RecreateMultiUserWindowManagerForTesting() {
+  // Destroy the object before instantiating the next one explicitly.
+  multi_user_window_manager_.reset();
+  multi_user_window_manager_ = std::make_unique<MultiUserWindowManager>();
 }
 
 WebAuthNDialogController* Shell::webauthn_dialog_controller() {
@@ -741,6 +801,8 @@ Shell::Shell(std::unique_ptr<ShellDelegate> shell_delegate)
 
 Shell::~Shell() {
   TRACE_EVENT0("shutdown", "ash::Shell::Destructor");
+  shutting_down_ = true;
+
 #if DCHECK_IS_ON()
   // All WindowEventDispatchers should be shutdown before the Shell is
   // destroyed.
@@ -748,6 +810,7 @@ Shell::~Shell() {
     DCHECK(rwc->GetHost()->dispatcher()->in_shutdown());
   }
 #endif
+
   booting_animation_controller_.reset();
   unlock_throughput_recorder_.reset();
   login_unlock_throughput_recorder_.reset();
@@ -776,10 +839,14 @@ Shell::~Shell() {
   display_prefs_.reset();
   display_alignment_controller_.reset();
 
-  // Remove the focus from any window. This will prevent overhead and side
-  // effects (e.g. crashes) from changing focus during shutdown.
-  // See bug crbug.com/134502.
-  aura::client::GetFocusClient(GetPrimaryRootWindow())->FocusWindow(nullptr);
+  // Remove the focus from any window and set ShutdowFocusRules. This will
+  // prevent overhead and side effects (e.g. crashes) from changing focus
+  // during shutdown.
+  // See crbug.com/134502, crbug.com/369135212
+  focus_controller_->FocusWindow(nullptr);
+  auto shutdown_focus_rules = std::make_unique<ShutdownFocusRules>();
+  focus_rules_ = shutdown_focus_rules.get();
+  focus_controller_->SetFocusRules(std::move(shutdown_focus_rules));
 
   // Please keep in reverse order as in Init() because it's easy to miss one.
   if (window_modality_controller_) {
@@ -823,6 +890,10 @@ Shell::~Shell() {
   views::ViewsTextServicesContextMenuChromeos::SetImplFactory(
       base::NullCallback());
 
+  // Close and destroy all application windows here, so that the window manager
+  // related objects, which app windows relies on, can be sefely deleted.
+  CloseAllAppWindows();
+
   wm_mode_controller_.reset();
 
   // `shortcut_input_handler_` must be cleaned up before
@@ -842,7 +913,6 @@ Shell::~Shell() {
   // to ensure proper teardown.
   AccessibilityController::Get()->StopObservingInputDeviceSettings();
   event_rewriter_controller_.reset();
-  keyboard_modifier_metrics_recorder_.reset();
   touchscreen_metrics_recorder_.reset();
   input_device_settings_dispatcher_.reset();
   input_device_tracker_.reset();
@@ -877,13 +947,7 @@ Shell::~Shell() {
   // Accelerometer file reader stops listening to tablet mode controller.
   AccelerometerReader::GetInstance()->StopListenToTabletModeController();
 
-  // Destroy |ambient_controller_| before |assistant_controller_|.
   ambient_controller_.reset();
-
-  // Destroy |assistant_controller_| earlier than |tablet_mode_controller_| so
-  // that the former will destroy the Assistant view hierarchy which has a
-  // dependency on the latter.
-  assistant_controller_.reset();
 
   // Because this function will call |TabletModeController::RemoveObserver|, do
   // it before destroying |tablet_mode_controller_|.
@@ -980,7 +1044,8 @@ Shell::~Shell() {
   // are needed for proper deletion of RoundedDisplayProviders.
   window_tree_host_manager_->ShutdownRoundedDisplays();
 
-  // Close all widgets (including the shelf) and destroy all window containers.
+  // Close all windows and associated widgets (including system UI) and destroy
+  // all containers.
   CloseAllRootWindowChildWindows();
 
   glanceables_controller_.reset();
@@ -1018,6 +1083,9 @@ Shell::~Shell() {
   // path. (crbug.com/485438).
   mru_window_tracker_.reset();
 
+  // This must be destroyed before session_controller is destroyed.
+  multi_user_window_manager_.reset();
+
   // These need a valid Shell instance to clean up properly, so explicitly
   // delete them before invalidating the instance.
   // Alphabetical. TODO(oshima): sort.
@@ -1035,6 +1103,9 @@ Shell::~Shell() {
 
   float_controller_.reset();
   pip_controller_.reset();
+  // `scanner_controller_` depends on `session_controller_` (destroyed
+  // implicitly) and `screen_pinning_controller_` (destroyed below).
+  scanner_controller_.reset();
   screen_pinning_controller_.reset();
 
   multidevice_notification_presenter_.reset();
@@ -1114,6 +1185,7 @@ Shell::~Shell() {
   // Depends on shelf owned by RootWindowController so destroy this before the
   // |window_tree_host_manager_|.
   clipboard_history_controller_.reset();
+  clipboard_image_model_factory_.reset();
 
   // Should be destroyed after `clipboard_history_controller_` and
   // `autozoom_controller_` since they will destruct `SystemNudgeController`.
@@ -1205,10 +1277,7 @@ Shell::~Shell() {
 
   shell_delegate_.reset();
 
-  multi_capture_service_.reset();
-
   // Observes `SessionController` and must be destroyed before it.
-  federated_service_controller_.reset();
   brightness_control_delegate_.reset();
   keyboard_brightness_control_delegate_.reset();
 
@@ -1339,10 +1408,11 @@ void Shell::Init(
   peripheral_battery_notifier_ = std::make_unique<PeripheralBatteryNotifier>(
       peripheral_battery_listener_.get());
   power_event_observer_ = std::make_unique<PowerEventObserver>();
+  multi_user_window_manager_ = std::make_unique<MultiUserWindowManager>();
   window_cycle_controller_ = std::make_unique<WindowCycleController>();
 
   capture_mode_controller_ = std::make_unique<CaptureModeController>(
-      shell_delegate_->CreateCaptureModeDelegate());
+      shell_delegate_->CreateCaptureModeDelegate(local_state));
 
   // Accelerometer file reader starts listening to tablet mode controller.
   AccelerometerReader::GetInstance()->StartListenToTabletModeController();
@@ -1386,7 +1456,7 @@ void Shell::Init(
   // `ScheduledFeature` ctor will access `geolocation_controller_` from
   // `Shell`.
   geolocation_controller_ = std::make_unique<GeolocationController>(
-      SimpleGeolocationProvider::GetInstance());
+      SystemLocationProvider::GetInstance());
 
   // Night Light depends on the display manager, the display color manager,
   // aura::Env, and geolocation controller, so initialize it after all have
@@ -1427,7 +1497,6 @@ void Shell::Init(
   // must be initialized first:
   //  - `EventRewriterController`
   //  - `InputDeviceTracker`
-  //  - `KeyboardModifierMetricsRecorder`
   //  - `InputDeviceSettingsDispatcher`
   input_device_settings_controller_ =
       std::make_unique<InputDeviceSettingsControllerImpl>(local_state_);
@@ -1436,8 +1505,6 @@ void Shell::Init(
   input_device_settings_dispatcher_ =
       std::make_unique<InputDeviceSettingsDispatcher>(
           ui::OzonePlatform::GetInstance()->GetInputController());
-  keyboard_modifier_metrics_recorder_ =
-      std::make_unique<KeyboardModifierMetricsRecorder>();
   touchscreen_metrics_recorder_ =
       std::make_unique<TouchscreenMetricsRecorder>();
   event_rewriter_controller_ = std::make_unique<EventRewriterControllerImpl>();
@@ -1509,6 +1576,11 @@ void Shell::Init(
   accelerator_controller_ = std::make_unique<AcceleratorControllerImpl>(
       ash_accelerator_configuration_.get());
 
+  clipboard_image_model_factory_ =
+      shell_delegate_->CreateClipboardImageModelFactory();
+  if (!clipboard_image_model_factory_) {
+    CHECK_IS_TEST();
+  }
   clipboard_history_controller_ =
       std::make_unique<ClipboardHistoryControllerImpl>(
           shell_delegate_->CreateClipboardHistoryControllerDelegate());
@@ -1586,10 +1658,8 @@ void Shell::Init(
       mouse_cursor_filter_.get(),
       AccessibilityEventHandlerManager::HandlerType::kCursor);
 
-  if (features::IsAdaptiveChargingEnabled()) {
-    adaptive_charging_controller_ =
-        std::make_unique<AdaptiveChargingController>();
-  }
+  adaptive_charging_controller_ =
+      std::make_unique<AdaptiveChargingController>();
 
   // Create Controllers that may need root window.
   // TODO(oshima): Move as many controllers before creating
@@ -1603,7 +1673,6 @@ void Shell::Init(
   fullscreen_magnifier_controller_ =
       std::make_unique<FullscreenMagnifierController>();
   mru_window_tracker_ = std::make_unique<MruWindowTracker>();
-  assistant_controller_ = std::make_unique<AssistantControllerImpl>();
 
   // MultiDisplayMetricsController has a dependency on `mru_window_tracker_`.
   multi_display_metrics_controller_ =
@@ -1615,26 +1684,23 @@ void Shell::Init(
   ambient_controller_ =
       std::make_unique<AmbientController>(std::move(ambient_fingerprint));
 
-  multi_capture_service_ = std::make_unique<MultiCaptureService>();
-
   // Depends on `session_controller_` (instantiated in the constructor).
   // Must be instantiated before `capture_mode_controller_`,
   // `scanner_controller_` and `app_list_controller_` (controllers which may use
   // the watcher), and additionally before `Shelf` is initialised in the
   // `WindowTreeHostManager::InitHosts` call.
   sunfish_scanner_feature_watcher_ =
-      std::make_unique<SunfishScannerFeatureWatcher>(*session_controller_);
+      std::make_unique<SunfishScannerFeatureWatcher>(*session_controller_,
+                                                     *this);
 
-  // |tablet_mode_controller_| |mru_window_tracker_|, and
-  // |assistant_controller_| are put before |app_list_controller_| as they are
+  // |tablet_mode_controller_| |mru_window_tracker_|
+  // are put before |app_list_controller_| as they are
   // used in its constructor.
   app_list_controller_ = std::make_unique<AppListControllerImpl>();
 
-  if (features::IsForestFeatureEnabled()) {
-    birch_model_ = std::make_unique<BirchModel>();
-    birch_privacy_nudge_controller_ =
-        std::make_unique<BirchPrivacyNudgeController>();
-  }
+  birch_model_ = std::make_unique<BirchModel>();
+  birch_privacy_nudge_controller_ =
+      std::make_unique<BirchPrivacyNudgeController>();
 
   autoclick_controller_ = std::make_unique<AutoclickController>();
 
@@ -1675,12 +1741,10 @@ void Shell::Init(
       focus_controller_.get(), std::make_unique<WmShadowControllerDelegate>(),
       env);
 
-  if (features::IsFocusModeEnabled()) {
-    tasks_controller_ = std::make_unique<api::TasksController>(
-        shell_delegate_->CreateTasksDelegate());
-    focus_mode_controller_ = std::make_unique<FocusModeController>(
-        shell_delegate_->CreateFocusModeDelegate());
-  }
+  tasks_controller_ = std::make_unique<api::TasksController>(
+      shell_delegate_->CreateTasksDelegate());
+  focus_mode_controller_ = std::make_unique<FocusModeController>(
+      shell_delegate_->CreateFocusModeDelegate());
 
   logout_confirmation_controller_ =
       std::make_unique<LogoutConfirmationController>();
@@ -1746,8 +1810,7 @@ void Shell::Init(
   // since root window controller is created in
   // `WindowTreeHostManager::InitHosts()` and
   // `CursorWindowManager::SetDisplay` depends on it.
-  cursor_manager_->SetDisplay(
-      display::Screen::GetScreen()->GetPrimaryDisplay());
+  cursor_manager_->SetDisplay(display::Screen::Get()->GetPrimaryDisplay());
 
   if (ash::features::IsBootAnimationEnabled()) {
     booting_animation_controller_ =
@@ -1814,17 +1877,11 @@ void Shell::Init(
   annotator_controller_ = std::make_unique<AnnotatorController>();
 
   float_controller_ = std::make_unique<FloatController>();
-  if (features::IsForestFeatureEnabled()) {
-    informed_restore_controller_ =
-        std::make_unique<InformedRestoreController>();
-  }
+  informed_restore_controller_ = std::make_unique<InformedRestoreController>();
   pip_controller_ = std::make_unique<PipController>();
 
   multitask_menu_nudge_delegate_ =
       std::make_unique<MultitaskMenuNudgeDelegateAsh>();
-
-  federated_service_controller_ =
-      std::make_unique<federated::FederatedServiceControllerImpl>();
 
   if (features::IsUserEducationEnabled()) {
     user_education_controller_ = std::make_unique<UserEducationController>(
@@ -1838,9 +1895,11 @@ void Shell::Init(
   }
 
   if (features::IsScannerEnabled()) {
-    // Depends on `session_controller_` (instantiated in the constructor).
+    // Depends on `session_controller_` (instantiated in the constructor) and
+    // `screen_pinning_controller_` (initialised above).
     scanner_controller_ = std::make_unique<ScannerController>(
-        shell_delegate_->CreateScannerDelegate(), *session_controller_);
+        shell_delegate_->CreateScannerDelegate(), *session_controller_,
+        screen_pinning_controller_.get());
   }
 
   if (features::IsTilingWindowResizeEnabled()) {
@@ -1863,7 +1922,7 @@ void Shell::Init(
   // `clipboard_history_controller_` is destroyed.
   chromeos::clipboard_history::SetQueryItemDescriptorsImpl(base::BindRepeating(
       [](ClipboardHistoryControllerImpl* controller) {
-        std::vector<crosapi::mojom::ClipboardHistoryItemDescriptor> descriptors;
+        std::vector<chromeos::clipboard_history::ItemDescriptor> descriptors;
         if (clipboard_history_util::IsEnabledInCurrentMode()) {
           const auto& items = controller->history()->GetItems();
           descriptors.reserve(items.size());
@@ -1876,7 +1935,7 @@ void Shell::Init(
   chromeos::clipboard_history::SetPasteClipboardItemByIdImpl(
       base::BindRepeating(
           [](const base::UnguessableToken& id, int event_flags,
-             crosapi::mojom::ClipboardHistoryControllerShowSource show_source) {
+             chromeos::clipboard_history::ShowSource show_source) {
             ClipboardHistoryController::Get()->PasteClipboardItemById(
                 id.ToString(), event_flags, show_source);
           }));
@@ -1973,6 +2032,21 @@ void Shell::InitRootWindow(aura::Window* root_window) {
   ::wm::SetWindowMoveClient(root_window, toplevel_window_event_handler_.get());
   root_window->AddPreTargetHandler(toplevel_window_event_handler_.get());
   root_window->AddPostTargetHandler(toplevel_window_event_handler_.get());
+}
+
+void Shell::CloseAllAppWindows() {
+  auto list = mru_window_tracker_->BuildAppWindowList(DesksMruType::kAllDesks);
+  aura::WindowTracker tracker;
+  for (auto window : list) {
+    tracker.Add(window.get());
+  }
+  // Delete from the bottom of mru list so that it won't affect activation.
+  for (auto window : base::Reversed(list)) {
+    // Make sure that the window in the `list` is still alive.
+    if (tracker.Contains(window)) {
+      delete window;
+    }
+  }
 }
 
 void Shell::CloseAllRootWindowChildWindows() {

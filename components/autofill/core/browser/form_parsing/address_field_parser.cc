@@ -7,12 +7,14 @@
 #include <stddef.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "base/check.h"
 #include "components/autofill/core/browser/autofill_field.h"
+#include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_parsing/autofill_scanner.h"
@@ -41,20 +43,20 @@ MatchParams WithFieldType(MatchParams p, FormControlType field_type) {
 // static
 std::unique_ptr<FormFieldParser> AddressFieldParser::Parse(
     ParsingContext& context,
-    AutofillScanner* scanner) {
-  if (scanner->IsEnd()) {
+    AutofillScanner& scanner) {
+  if (scanner.IsEnd()) {
     return nullptr;
   }
 
-  std::unique_ptr<AddressFieldParser> address_field(new AddressFieldParser());
-  const AutofillField* const initial_field = scanner->Cursor();
-  size_t saved_cursor = scanner->SaveCursor();
+  std::unique_ptr<AddressFieldParser> address_field =
+      base::WrapUnique(new AddressFieldParser());
+  const FormFieldData& initial_field = scanner.Cursor();
+  const AutofillScanner::Position saved_cursor = scanner.GetPosition();
 
   // Allow address fields to appear in any order.
-  size_t begin_trailing_non_labeled_fields = 0;
-  bool has_trailing_non_labeled_fields = false;
-  while (!scanner->IsEnd()) {
-    const size_t cursor = scanner->SaveCursor();
+  std::optional<AutofillScanner::Position> begin_trailing_non_labeled_fields;
+  while (!scanner.IsEnd()) {
+    const AutofillScanner::Position cursor = scanner.GetPosition();
     // Ignore "Address Lookup" field. http://crbug.com/427622
     if (ParseField(context, scanner, "ADDRESS_LOOKUP") ||
         ParseField(context, scanner, "ADDRESS_NAME_IGNORED")) {
@@ -68,7 +70,7 @@ std::unique_ptr<FormFieldParser> AddressFieldParser::Parse(
     } else if (address_field->ParseAddress(context, scanner) ||
                address_field->ParseAddressField(context, scanner) ||
                address_field->ParseCompany(context, scanner)) {
-      has_trailing_non_labeled_fields = false;
+      begin_trailing_non_labeled_fields = std::nullopt;
       continue;
     } else if (ParseField(context, scanner, "ATTENTION_IGNORED") ||
                ParseField(context, scanner, "REGION_IGNORED")) {
@@ -76,7 +78,7 @@ std::unique_ptr<FormFieldParser> AddressFieldParser::Parse(
       // * Attention.
       // * Province/Region/Other.
       continue;
-    } else if (scanner->Cursor() != initial_field &&
+    } else if (&scanner.Cursor() != &initial_field &&
                ParseEmptyLabel(context, scanner, nullptr)) {
       // Ignore non-labeled fields within an address; the page
       // MapQuest Driving Directions North America.html contains such a field.
@@ -85,8 +87,7 @@ std::unique_ptr<FormFieldParser> AddressFieldParser::Parse(
       // types after any non-labeled fields, and we want email address fields to
       // have precedence since some pages contain fields labeled
       // "Email address".
-      if (!has_trailing_non_labeled_fields) {
-        has_trailing_non_labeled_fields = true;
+      if (!begin_trailing_non_labeled_fields) {
         begin_trailing_non_labeled_fields = cursor;
       }
 
@@ -102,23 +103,24 @@ std::unique_ptr<FormFieldParser> AddressFieldParser::Parse(
   if (address_field->company_ || address_field->address1_ ||
       address_field->address2_ || address_field->address3_ ||
       address_field->street_address_ || address_field->city_ ||
-      address_field->state_ || address_field->zip_ || address_field->zip4_ ||
-      address_field->street_name_ || address_field->house_number_ ||
-      address_field->country_ || address_field->apartment_number_ ||
-      address_field->dependent_locality_ || address_field->landmark_ ||
-      address_field->between_streets_ ||
+      address_field->state_ || address_field->zip_ ||
+      address_field->zip_suffix_ || address_field->street_name_ ||
+      address_field->house_number_ || address_field->country_ ||
+      address_field->apartment_number_ || address_field->dependent_locality_ ||
+      address_field->landmark_ || address_field->between_streets_ ||
       address_field->between_streets_line_1_ ||
       address_field->between_streets_line_2_ || address_field->admin_level2_ ||
       address_field->between_streets_or_landmark_ ||
       address_field->overflow_and_landmark_ || address_field->overflow_ ||
       address_field->street_location_ || address_field->house_number_and_apt_) {
     // Don't slurp non-labeled fields at the end into the address.
-    if (has_trailing_non_labeled_fields)
-      scanner->RewindTo(begin_trailing_non_labeled_fields);
+    if (begin_trailing_non_labeled_fields) {
+      scanner.Restore(*begin_trailing_non_labeled_fields);
+    }
     return std::move(address_field);
   }
 
-  scanner->RewindTo(saved_cursor);
+  scanner.Restore(saved_cursor);
   return nullptr;
 }
 
@@ -132,20 +134,23 @@ bool AddressFieldParser::IsStandaloneZipSupported(
 // static
 std::unique_ptr<FormFieldParser> AddressFieldParser::ParseStandaloneZip(
     ParsingContext& context,
-    AutofillScanner* scanner) {
-  if (scanner->IsEnd()) {
+    AutofillScanner& scanner) {
+  if (scanner.IsEnd()) {
     return nullptr;
   }
 
   std::unique_ptr<AddressFieldParser> address_field(new AddressFieldParser());
-  size_t saved_cursor = scanner->SaveCursor();
+  const AutofillScanner::Position saved_cursor = scanner.GetPosition();
 
   address_field->ParseZipCode(context, scanner);
+  if (base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode)) {
+    address_field->ParseZipCodeSuffix(context, scanner);
+  }
   if (address_field->zip_) {
     return std::move(address_field);
   }
 
-  scanner->RewindTo(saved_cursor);
+  scanner.Restore(saved_cursor);
   return nullptr;
 }
 
@@ -181,6 +186,10 @@ void AddressFieldParser::AddClassifications(
                     field_candidates);
   AddClassification(zip_, ADDRESS_HOME_ZIP, kBaseAddressParserScore,
                     field_candidates);
+  if (base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode)) {
+    AddClassification(zip_suffix_, ADDRESS_HOME_ZIP_SUFFIX,
+                      kBaseAddressParserScore, field_candidates);
+  }
   AddClassification(country_, ADDRESS_HOME_COUNTRY, kBaseAddressParserScore,
                     field_candidates);
   AddClassification(house_number_, ADDRESS_HOME_HOUSE_NUMBER,
@@ -211,7 +220,7 @@ void AddressFieldParser::AddClassifications(
 }
 
 bool AddressFieldParser::ParseCompany(ParsingContext& context,
-                                      AutofillScanner* scanner) {
+                                      AutofillScanner& scanner) {
   if (company_)
     return false;
 
@@ -219,7 +228,7 @@ bool AddressFieldParser::ParseCompany(ParsingContext& context,
 }
 
 bool AddressFieldParser::ParseAddressFieldSequence(ParsingContext& context,
-                                                   AutofillScanner* scanner) {
+                                                   AutofillScanner& scanner) {
   // Search for an uninterrupted sequence of fields that indicate that a form
   // asks for structured information.
   //
@@ -248,7 +257,7 @@ bool AddressFieldParser::ParseAddressFieldSequence(ParsingContext& context,
   //
   // Only if a house number and one of the extra fields are found in an
   // arbitrary order the parsing is considered successful.
-  const size_t saved_cursor_position = scanner->CursorPosition();
+  const AutofillScanner::Position saved_cursor_position = scanner.GetPosition();
 
   std::optional<FieldAndMatchInfo> old_street_location = street_location_;
   std::optional<FieldAndMatchInfo> old_street_name = street_name_;
@@ -264,14 +273,16 @@ bool AddressFieldParser::ParseAddressFieldSequence(ParsingContext& context,
       between_streets_line_2_;
   std::optional<FieldAndMatchInfo> old_house_number = house_number_;
   std::optional<FieldAndMatchInfo> old_zip = zip_;
-  std::optional<FieldAndMatchInfo> old_zip4 = zip4_;
+  std::optional<FieldAndMatchInfo> old_zip_suffix = zip_suffix_;
   std::optional<FieldAndMatchInfo> old_apartment_number = apartment_number_;
   std::optional<FieldAndMatchInfo> old_house_number_and_apt_ =
       house_number_and_apt_;
+  std::optional<FieldAndMatchInfo> old_dependent_locality = dependent_locality_;
+  std::optional<FieldAndMatchInfo> old_landmark = landmark_;
 
   AddressCountryCode country_code(context.client_country.value());
 
-  while (!scanner->IsEnd()) {
+  while (!scanner.IsEnd()) {
     // We look for street location before street name, because the name/label of
     // a street location typically contains strings that match the regular
     // expressions for a street name as well.
@@ -288,6 +299,11 @@ bool AddressFieldParser::ParseAddressFieldSequence(ParsingContext& context,
     }
 
     if (ParseZipCode(context, scanner)) {
+      continue;
+    }
+
+    if (base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode) &&
+        ParseZipCodeSuffix(context, scanner)) {
       continue;
     }
 
@@ -324,17 +340,25 @@ bool AddressFieldParser::ParseAddressFieldSequence(ParsingContext& context,
       continue;
     }
 
+    if (ParseDependentLocality(context, scanner)) {
+      continue;
+    }
+
+    if (ParseLandmark(context, scanner)) {
+      continue;
+    }
+
     break;
   }
 
   // This is a safety mechanism: If no field was classified, we do not want to
   // return true, because the caller assumes that the cursor position moved.
   // Otherwise, we could end up in an infinite loop.
-  if (scanner->CursorPosition() == saved_cursor_position) {
+  if (scanner.GetPosition() == saved_cursor_position) {
     return false;
   }
 
-  if (PossiblyAStructuredAddressForm()) {
+  if (PossiblyAStructuredAddressForm(context.client_country)) {
     return true;
   }
 
@@ -349,22 +373,24 @@ bool AddressFieldParser::ParseAddressFieldSequence(ParsingContext& context,
   between_streets_line_1_ = old_between_streets_line_1;
   between_streets_line_2_ = old_between_streets_line_2;
   zip_ = old_zip;
-  zip4_ = old_zip4;
+  zip_suffix_ = old_zip_suffix;
   apartment_number_ = old_apartment_number;
   house_number_and_apt_ = old_house_number_and_apt_;
+  dependent_locality_ = old_dependent_locality;
+  landmark_ = old_landmark;
 
-  scanner->RewindTo(saved_cursor_position);
+  scanner.Restore(saved_cursor_position);
   return false;
 }
 
 bool AddressFieldParser::ParseAddress(ParsingContext& context,
-                                      AutofillScanner* scanner) {
+                                      AutofillScanner& scanner) {
   // The following if-statements ensure in particular that we don't try to parse
   // a form as an address-line 1, 2, 3 form because we have collected enough
   // evidence that the current form is a structured form. If structured form
   // fields are missing, they will be discovered later via
   // AddressFieldParser::ParseAddressField.
-  if (PossiblyAStructuredAddressForm()) {
+  if (PossiblyAStructuredAddressForm(context.client_country)) {
     return false;
   }
 
@@ -381,7 +407,7 @@ bool AddressFieldParser::ParseAddress(ParsingContext& context,
 }
 
 bool AddressFieldParser::ParseAddressLines(ParsingContext& context,
-                                           AutofillScanner* scanner) {
+                                           AutofillScanner& scanner) {
   // We only match the string "address" in page text, not in element names,
   // because sometimes every element in a group of address fields will have
   // a name containing the string "address"; for example, on the page
@@ -431,12 +457,11 @@ bool AddressFieldParser::ParseAddressLines(ParsingContext& context,
 
 bool AddressFieldParser::ParseHouseNumAptNumStreetNameSequence(
     ParsingContext& context,
-    AutofillScanner* scanner) {
+    AutofillScanner& scanner) {
   // TODO(crbug.com/383972664) Extend to other countries where prioritizing
   // house number is beneficial.
   // Currently, we only support this sequence in NL.
-  if (context.client_country != GeoIpCountryCode("NL") ||
-      !base::FeatureList::IsEnabled(features::kAutofillUseNLAddressModel)) {
+  if (context.client_country != GeoIpCountryCode("NL")) {
     return false;
   }
 
@@ -445,7 +470,7 @@ bool AddressFieldParser::ParseHouseNumAptNumStreetNameSequence(
     return false;
   }
 
-  const size_t saved_cursor_position = scanner->CursorPosition();
+  const AutofillScanner::Position saved_cursor_position = scanner.GetPosition();
 
   std::optional<FieldAndMatchInfo> old_street_name = street_name_;
   std::optional<FieldAndMatchInfo> old_house_number = house_number_;
@@ -472,12 +497,12 @@ bool AddressFieldParser::ParseHouseNumAptNumStreetNameSequence(
   house_number_ = old_house_number;
   apartment_number_ = old_apartment_number;
 
-  scanner->RewindTo(saved_cursor_position);
+  scanner.Restore(saved_cursor_position);
   return false;
 }
 
 bool AddressFieldParser::ParseZipCode(ParsingContext& context,
-                                      AutofillScanner* scanner) {
+                                      AutofillScanner& scanner) {
   if (zip_)
     return false;
 
@@ -485,14 +510,27 @@ bool AddressFieldParser::ParseZipCode(ParsingContext& context,
     return false;
   }
 
-  // Look for a zip+4, whose field name will also often contain
-  // the substring "zip".
-  ParseField(context, scanner, "ZIP_4", &zip4_);
+  if (!base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode)) {
+    // Look for a zip suffix, whose field name will also often contain
+    // the substring "zip". If kAutofillSupportSplitZipCode is enabled, other
+    // code paths take care of the zip code suffix.
+    ParseField(context, scanner, "ZIP_4", &zip_suffix_);
+  }
+
   return true;
 }
 
+bool AddressFieldParser::ParseZipCodeSuffix(ParsingContext& context,
+                                            AutofillScanner& scanner) {
+  if (!zip_ || zip_suffix_) {
+    return false;
+  }
+
+  return ParseField(context, scanner, "ZIP_4", &zip_suffix_);
+}
+
 bool AddressFieldParser::ParseCity(ParsingContext& context,
-                                   AutofillScanner* scanner) {
+                                   AutofillScanner& scanner) {
   if (city_)
     return false;
 
@@ -500,7 +538,7 @@ bool AddressFieldParser::ParseCity(ParsingContext& context,
 }
 
 bool AddressFieldParser::ParseState(ParsingContext& context,
-                                    AutofillScanner* scanner) {
+                                    AutofillScanner& scanner) {
   if (state_)
     return false;
 
@@ -508,22 +546,59 @@ bool AddressFieldParser::ParseState(ParsingContext& context,
 }
 
 bool AddressFieldParser::ParseStreetLocation(ParsingContext& context,
-                                             AutofillScanner* scanner) {
-  if (street_location_ ||
-      // TODO(crbug.com/40279279) Find a better way to gate street location
-      // support. This is easy to confuse with with an address line 1 field.
-      // This is currently allowlisted for MX which prefers pairs of
-      // street location and address overflow fields.
-      context.client_country != GeoIpCountryCode("MX")) {
+                                             AutofillScanner& scanner) {
+  if (street_location_) {
     return false;
   }
+  // TODO(crbug.com/40279279) Find a better way to gate street location
+  // support. This is easy to confuse with with an address line 1 field.
+  // This is currently allowlisted for MX which prefers pairs of
+  // street location and address overflow fields.
+  if (context.client_country == GeoIpCountryCode("MX")) {
+    return ParseField(context, scanner, "ADDRESS_HOME_STREET_LOCATION",
+                      &street_location_);
+  }
+  // India uses a different set of regexes to match the street location field.
+  if (context.client_country == GeoIpCountryCode("IN") &&
+      base::FeatureList::IsEnabled(features::kAutofillUseINAddressModel)) {
+    return ParseField(context, scanner, "IN_STREET_LOCATION",
+                      &street_location_);
+  }
+  return false;
+}
 
-  return ParseField(context, scanner, "ADDRESS_HOME_STREET_LOCATION",
-                    &street_location_);
+bool AddressFieldParser::ParseDependentLocality(ParsingContext& context,
+                                                AutofillScanner& scanner) {
+  if (dependent_locality_) {
+    return false;
+  }
+  // Different from `ParseNameAndLabelForDependentLocality()`, by supporting
+  // only clients from India.
+  if (context.client_country == GeoIpCountryCode("IN") &&
+      base::FeatureList::IsEnabled(features::kAutofillUseINAddressModel)) {
+    return ParseField(context, scanner, "IN_DEPENDENT_LOCALITY",
+                      &dependent_locality_);
+  }
+  return false;
+}
+
+bool AddressFieldParser::ParseLandmark(ParsingContext& context,
+                                       AutofillScanner& scanner) {
+  if (landmark_) {
+    return false;
+  }
+  // Different from `ParseNameAndLabelForLandmark()`, by supporting only
+  // clients from India.
+  // TODO(crbug.com/393294031): Use india specific regexes for landmark.
+  if (context.client_country == GeoIpCountryCode("IN") &&
+      base::FeatureList::IsEnabled(features::kAutofillUseINAddressModel)) {
+    return ParseField(context, scanner, "LANDMARK", &landmark_);
+  }
+  return false;
 }
 
 bool AddressFieldParser::ParseStreetName(ParsingContext& context,
-                                         AutofillScanner* scanner) {
+                                         AutofillScanner& scanner) {
   if (street_name_) {
     return false;
   }
@@ -533,7 +608,7 @@ bool AddressFieldParser::ParseStreetName(ParsingContext& context,
 }
 
 bool AddressFieldParser::ParseHouseNumber(ParsingContext& context,
-                                          AutofillScanner* scanner) {
+                                          AutofillScanner& scanner) {
   if (house_number_) {
     return false;
   }
@@ -543,7 +618,7 @@ bool AddressFieldParser::ParseHouseNumber(ParsingContext& context,
 }
 
 bool AddressFieldParser::ParseApartmentNumber(ParsingContext& context,
-                                              AutofillScanner* scanner) {
+                                              AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   if (apartment_number_ || !i18n_model_definition::IsTypeEnabledForCountry(
                                ADDRESS_HOME_APT_NUM, country_code)) {
@@ -556,7 +631,7 @@ bool AddressFieldParser::ParseApartmentNumber(ParsingContext& context,
 
 bool AddressFieldParser::ParseBetweenStreetsOrLandmark(
     ParsingContext& context,
-    AutofillScanner* scanner) {
+    AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   if (between_streets_or_landmark_ ||
       !i18n_model_definition::IsTypeEnabledForCountry(
@@ -569,7 +644,7 @@ bool AddressFieldParser::ParseBetweenStreetsOrLandmark(
 }
 
 bool AddressFieldParser::ParseOverflowAndLandmark(ParsingContext& context,
-                                                  AutofillScanner* scanner) {
+                                                  AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   if (overflow_and_landmark_ ||
       !i18n_model_definition::IsTypeEnabledForCountry(
@@ -582,7 +657,7 @@ bool AddressFieldParser::ParseOverflowAndLandmark(ParsingContext& context,
 }
 
 bool AddressFieldParser::ParseOverflow(ParsingContext& context,
-                                       AutofillScanner* scanner) {
+                                       AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   if (overflow_ || !i18n_model_definition::IsTypeEnabledForCountry(
                        ADDRESS_HOME_OVERFLOW, country_code)) {
@@ -593,7 +668,7 @@ bool AddressFieldParser::ParseOverflow(ParsingContext& context,
 }
 
 bool AddressFieldParser::ParseBetweenStreetsFields(ParsingContext& context,
-                                                   AutofillScanner* scanner) {
+                                                   AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   if (!i18n_model_definition::IsTypeEnabledForCountry(
           ADDRESS_HOME_BETWEEN_STREETS, country_code)) {
@@ -624,19 +699,20 @@ bool AddressFieldParser::ParseBetweenStreetsFields(ParsingContext& context,
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelSeparately(
     ParsingContext& context,
-    AutofillScanner* scanner,
+    AutofillScanner& scanner,
     const char* regex_name,
     std::optional<FieldAndMatchInfo>* match) {
-  if (scanner->IsEnd())
+  if (scanner.IsEnd()) {
     return RESULT_MATCH_NONE;
+  }
 
   std::optional<FieldAndMatchInfo> cur_match;
-  size_t saved_cursor = scanner->SaveCursor();
+  const AutofillScanner::Position saved_cursor = scanner.GetPosition();
   bool parsed_name = ParseField(
       context, scanner, regex_name, &cur_match, [](const MatchParams& p) {
         return WithoutAttribute(p, MatchAttribute::kLabel);
       });
-  scanner->RewindTo(saved_cursor);
+  scanner.Restore(saved_cursor);
   bool parsed_label = ParseField(
       context, scanner, regex_name, &cur_match, [](const MatchParams& p) {
         return WithoutAttribute(p, MatchAttribute::kName);
@@ -652,7 +728,7 @@ AddressFieldParser::ParseNameAndLabelSeparately(
     return RESULT_MATCH_NAME_LABEL;
   }
 
-  scanner->RewindTo(saved_cursor);
+  scanner.Restore(saved_cursor);
   if (parsed_name)
     return RESULT_MATCH_NAME;
   if (parsed_label)
@@ -661,10 +737,11 @@ AddressFieldParser::ParseNameAndLabelSeparately(
 }
 
 bool AddressFieldParser::ParseAddressField(ParsingContext& context,
-                                           AutofillScanner* scanner) {
+                                           AutofillScanner& scanner) {
   // The |scanner| is not pointing at a field.
-  if (scanner->IsEnd())
+  if (scanner.IsEnd()) {
     return false;
+  }
 
   // Check for matches to both the name and the label.
   ParseNameLabelResult dependent_locality_result =
@@ -707,6 +784,11 @@ bool AddressFieldParser::ParseAddressField(ParsingContext& context,
   if (landmark_result == RESULT_MATCH_NAME_LABEL) {
     return true;
   }
+  ParseNameLabelResult street_location_result =
+      ParseNameAndLabelForStreetLocation(context, scanner);
+  if (street_location_result == RESULT_MATCH_NAME_LABEL) {
+    return true;
+  }
   ParseNameLabelResult between_streets_result =
       ParseNameAndLabelForBetweenStreets(context, scanner);
   if (between_streets_result == RESULT_MATCH_NAME_LABEL) {
@@ -727,14 +809,21 @@ bool AddressFieldParser::ParseAddressField(ParsingContext& context,
   if (zip_result == RESULT_MATCH_NAME_LABEL) {
     return true;
   }
+  ParseNameLabelResult zip_suffix_result = RESULT_MATCH_NONE;
+  if (base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode)) {
+    zip_suffix_result = ParseNameAndLabelForZipCodeSuffix(context, scanner);
+    if (zip_suffix_result == RESULT_MATCH_NAME_LABEL) {
+      return true;
+    }
+  }
 
   int num_of_matches = 0;
   for (const auto result :
        {dependent_locality_result, city_result, state_result, country_result,
-        zip_result, landmark_result, between_streets_result,
+        zip_result, zip_suffix_result, landmark_result, between_streets_result,
         between_street_lines12_result, admin_level2_result,
         between_streets_or_landmark_result, overflow_and_landmark_result,
-        overflow_result}) {
+        overflow_result, street_location_result}) {
     if (result != RESULT_MATCH_NONE)
       ++num_of_matches;
   }
@@ -765,6 +854,10 @@ bool AddressFieldParser::ParseAddressField(ParsingContext& context,
     if (landmark_result != RESULT_MATCH_NONE) {
       return SetFieldAndAdvanceCursor(scanner, landmark_result, &landmark_);
     }
+    if (street_location_result != RESULT_MATCH_NONE) {
+      return SetFieldAndAdvanceCursor(scanner, street_location_result,
+                                      &street_location_);
+    }
     if (between_streets_result != RESULT_MATCH_NONE) {
       return SetFieldAndAdvanceCursor(scanner, between_streets_result,
                                       &between_streets_);
@@ -783,8 +876,17 @@ bool AddressFieldParser::ParseAddressField(ParsingContext& context,
       return SetFieldAndAdvanceCursor(scanner, admin_level2_result,
                                       &admin_level2_);
     }
-    if (zip_result != RESULT_MATCH_NONE)
-      return ParseZipCode(context, scanner);
+    if (zip_result != RESULT_MATCH_NONE) {
+      if (base::FeatureList::IsEnabled(
+              features::kAutofillSupportSplitZipCode)) {
+        return SetFieldAndAdvanceCursor(scanner, zip_result, &zip_);
+      } else {
+        return ParseZipCode(context, scanner);
+      }
+    }
+    if (zip_suffix_result != RESULT_MATCH_NONE) {
+      return SetFieldAndAdvanceCursor(scanner, zip_suffix_result, &zip_suffix_);
+    }
   }
 
   // If there is a clash between the country and the state, set the type of
@@ -797,14 +899,10 @@ bool AddressFieldParser::ParseAddressField(ParsingContext& context,
   ParseNameLabelResult results_to_match[] = {RESULT_MATCH_NAME,
                                              RESULT_MATCH_LABEL};
   // Give the label priority over the name to avoid misclassifications when the
-  // name has a misleading value (e.g. in TR the province field is named "city",
-  // in MX the input field for "Municipio/Delegación" is sometimes named "city"
-  // even though that should be mapped to a "Ciudad").
-  if (context.page_language == LanguageCode("tr") &&
-      base::FeatureList::IsEnabled(
-          features::kAutofillEnableLabelPrecedenceForTurkishAddresses)) {
-    std::swap(results_to_match[0], results_to_match[1]);
-  } else if (context.client_country == GeoIpCountryCode("MX")) {
+  // name has a misleading value (e.g. in MX the input field for
+  // "Municipio/Delegación" is sometimes named "city" even though that should be
+  // mapped to a "Ciudad").
+  if (context.client_country == GeoIpCountryCode("MX")) {
     // We may want to consider whether we unify this logic with the previous
     // block. Currently, we don't swap the language if page_language ==
     // LanguageCode("es") because Spanish is spoken in many countries and we
@@ -840,6 +938,10 @@ bool AddressFieldParser::ParseAddressField(ParsingContext& context,
     if (landmark_result == result) {
       return SetFieldAndAdvanceCursor(scanner, landmark_result, &landmark_);
     }
+    if (street_location_result == result) {
+      return SetFieldAndAdvanceCursor(scanner, street_location_result,
+                                      &street_location_);
+    }
     if (between_streets_result == result) {
       return SetFieldAndAdvanceCursor(scanner, between_streets_result,
                                       &between_streets_);
@@ -856,8 +958,17 @@ bool AddressFieldParser::ParseAddressField(ParsingContext& context,
       return SetFieldAndAdvanceCursor(scanner, admin_level2_result,
                                       &admin_level2_);
     }
-    if (zip_result == result)
-      return ParseZipCode(context, scanner);
+    if (zip_result == result) {
+      if (base::FeatureList::IsEnabled(
+              features::kAutofillSupportSplitZipCode)) {
+        return SetFieldAndAdvanceCursor(scanner, zip_result, &zip_);
+      } else {
+        return ParseZipCode(context, scanner);
+      }
+    }
+    if (zip_suffix_result == result) {
+      return SetFieldAndAdvanceCursor(scanner, zip_suffix_result, &zip_suffix_);
+    }
   }
 
   return false;
@@ -865,34 +976,72 @@ bool AddressFieldParser::ParseAddressField(ParsingContext& context,
 
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForZipCode(ParsingContext& context,
-                                                AutofillScanner* scanner) {
-  if (zip_)
+                                                AutofillScanner& scanner) {
+  if (zip_) {
     return RESULT_MATCH_NONE;
+  }
 
   ParseNameLabelResult result =
       ParseNameAndLabelSeparately(context, scanner, "ZIP_CODE", &zip_);
 
-  if (result != RESULT_MATCH_NAME_LABEL || scanner->IsEnd())
+  // If kAutofillSupportSplitZipCode is enabled,
+  // ParseNameAndLabelForZipCodeSuffix takes care of the zip code suffix.
+  if (result != RESULT_MATCH_NAME_LABEL || scanner.IsEnd() ||
+      base::FeatureList::IsEnabled(features::kAutofillSupportSplitZipCode)) {
     return result;
+  }
 
-  size_t saved_cursor = scanner->SaveCursor();
-  bool found_non_zip4 = ParseCity(context, scanner);
-  if (found_non_zip4) {
+  const AutofillScanner::Position saved_cursor = scanner.GetPosition();
+  bool found_non_zip_suffix = ParseCity(context, scanner);
+  if (found_non_zip_suffix) {
     city_.reset();
   }
-  scanner->RewindTo(saved_cursor);
-  if (!found_non_zip4) {
-    found_non_zip4 = ParseState(context, scanner);
-    if (found_non_zip4) {
+  scanner.Restore(saved_cursor);
+  if (!found_non_zip_suffix) {
+    found_non_zip_suffix = ParseState(context, scanner);
+    if (found_non_zip_suffix) {
       state_.reset();
     }
-    scanner->RewindTo(saved_cursor);
+    scanner.Restore(saved_cursor);
   }
 
-  if (!found_non_zip4) {
-    // Look for a zip+4, whose field name will also often contain
+  if (!found_non_zip_suffix) {
+    // Look for a zip suffix, whose field name will also often contain
     // the substring "zip".
-    ParseField(context, scanner, "ZIP_4", &zip4_);
+    ParseField(context, scanner, "ZIP_4", &zip_suffix_);
+  }
+  return result;
+}
+
+AddressFieldParser::ParseNameLabelResult
+AddressFieldParser::ParseNameAndLabelForZipCodeSuffix(
+    ParsingContext& context,
+    AutofillScanner& scanner) {
+  if (!zip_ || zip_suffix_) {
+    return RESULT_MATCH_NONE;
+  }
+
+  ParseNameLabelResult result =
+      ParseNameAndLabelSeparately(context, scanner, "ZIP_4", &zip_suffix_);
+
+  if (result == RESULT_MATCH_NAME_LABEL || result == RESULT_MATCH_NONE) {
+    return result;
+  }
+
+  // At this point either the name or the label matched the ZIP_4 regex but not
+  // both.
+  std::optional<FieldAndMatchInfo> zip;
+  const AutofillScanner::Position saved_cursor = scanner.GetPosition();
+  ParseNameLabelResult result_extended =
+      ParseNameAndLabelSeparately(context, scanner, "ZIP_CODE", &zip);
+  scanner.Restore(saved_cursor);
+
+  // If at least one field attribute matched the ZIP_4 regex and both the label
+  // and name matched the ZIP_CODE regex, there is a high chance that this is a
+  // zip suffix field.
+  if (result_extended == RESULT_MATCH_NAME_LABEL) {
+    SetFieldAndAdvanceCursor(scanner, RESULT_MATCH_NAME_LABEL, &zip_suffix_);
+    return RESULT_MATCH_NAME_LABEL;
   }
   return result;
 }
@@ -900,9 +1049,15 @@ AddressFieldParser::ParseNameAndLabelForZipCode(ParsingContext& context,
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForDependentLocality(
     ParsingContext& context,
-    AutofillScanner* scanner) {
+    AutofillScanner& scanner) {
   if (dependent_locality_) {
     return RESULT_MATCH_NONE;
+  }
+
+  if (context.client_country == GeoIpCountryCode("IN") &&
+      base::FeatureList::IsEnabled(features::kAutofillUseINAddressModel)) {
+    return ParseNameAndLabelSeparately(
+        context, scanner, "IN_DEPENDENT_LOCALITY", &dependent_locality_);
   }
 
   return ParseNameAndLabelSeparately(context, scanner,
@@ -912,7 +1067,7 @@ AddressFieldParser::ParseNameAndLabelForDependentLocality(
 
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForCity(ParsingContext& context,
-                                             AutofillScanner* scanner) {
+                                             AutofillScanner& scanner) {
   if (city_)
     return RESULT_MATCH_NONE;
 
@@ -921,7 +1076,7 @@ AddressFieldParser::ParseNameAndLabelForCity(ParsingContext& context,
 
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForState(ParsingContext& context,
-                                              AutofillScanner* scanner) {
+                                              AutofillScanner& scanner) {
   if (state_)
     return RESULT_MATCH_NONE;
 
@@ -930,7 +1085,7 @@ AddressFieldParser::ParseNameAndLabelForState(ParsingContext& context,
 
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForCountry(ParsingContext& context,
-                                                AutofillScanner* scanner) {
+                                                AutofillScanner& scanner) {
   if (country_)
     return RESULT_MATCH_NONE;
 
@@ -948,7 +1103,7 @@ AddressFieldParser::ParseNameAndLabelForCountry(ParsingContext& context,
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForBetweenStreetsOrLandmark(
     ParsingContext& context,
-    AutofillScanner* scanner) {
+    AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   if (between_streets_or_landmark_ || landmark_ || between_streets_ ||
       between_streets_line_1_ || between_streets_line_2_ ||
@@ -967,7 +1122,7 @@ AddressFieldParser::ParseNameAndLabelForBetweenStreetsOrLandmark(
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForOverflowAndLandmark(
     ParsingContext& context,
-    AutofillScanner* scanner) {
+    AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   //  TODO(crbug.com/40266693) Remove feature check when launched.
   if (overflow_and_landmark_ || overflow_ ||
@@ -983,7 +1138,7 @@ AddressFieldParser::ParseNameAndLabelForOverflowAndLandmark(
 
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForOverflow(ParsingContext& context,
-                                                 AutofillScanner* scanner) {
+                                                 AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   // TODO(crbug.com/40266693) Remove feature check when launched.
   if (overflow_and_landmark_ || overflow_ ||
@@ -997,7 +1152,7 @@ AddressFieldParser::ParseNameAndLabelForOverflow(ParsingContext& context,
 
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForLandmark(ParsingContext& context,
-                                                 AutofillScanner* scanner) {
+                                                 AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   // TODO(crbug.com/40266693) Remove feature check when launched.
   if (landmark_ || !i18n_model_definition::IsTypeEnabledForCountry(
@@ -1009,9 +1164,22 @@ AddressFieldParser::ParseNameAndLabelForLandmark(ParsingContext& context,
 }
 
 AddressFieldParser::ParseNameLabelResult
+AddressFieldParser::ParseNameAndLabelForStreetLocation(
+    ParsingContext& context,
+    AutofillScanner& scanner) {
+  AddressCountryCode country_code(context.client_country.value());
+  if (street_location_ || context.client_country != GeoIpCountryCode("IN") ||
+      !base::FeatureList::IsEnabled(features::kAutofillUseINAddressModel)) {
+    return RESULT_MATCH_NONE;
+  }
+  return ParseNameAndLabelSeparately(context, scanner, "IN_STREET_LOCATION",
+                                     &street_location_);
+}
+
+AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForBetweenStreets(
     ParsingContext& context,
-    AutofillScanner* scanner) {
+    AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   // TODO(crbug.com/40266693) Remove feature check when launched.
   if (between_streets_ || between_streets_line_1_ ||
@@ -1027,7 +1195,7 @@ AddressFieldParser::ParseNameAndLabelForBetweenStreets(
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForBetweenStreetsLines12(
     ParsingContext& context,
-    AutofillScanner* scanner) {
+    AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   // TODO(crbug.com/40266693) Remove feature check when launched.
   if (between_streets_line_2_ ||
@@ -1049,7 +1217,7 @@ AddressFieldParser::ParseNameAndLabelForBetweenStreetsLines12(
 
 AddressFieldParser::ParseNameLabelResult
 AddressFieldParser::ParseNameAndLabelForAdminLevel2(ParsingContext& context,
-                                                    AutofillScanner* scanner) {
+                                                    AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   // TODO(crbug.com/40266693) Remove feature check when launched.
   if (admin_level2_ || !i18n_model_definition::IsTypeEnabledForCountry(
@@ -1062,7 +1230,7 @@ AddressFieldParser::ParseNameAndLabelForAdminLevel2(ParsingContext& context,
 }
 
 bool AddressFieldParser::SetFieldAndAdvanceCursor(
-    AutofillScanner* scanner,
+    AutofillScanner& scanner,
     ParseNameLabelResult parse_result,
     std::optional<FormFieldParser::FieldAndMatchInfo>* match) {
   auto match_attribute_of = [](ParseNameLabelResult parse_result) {
@@ -1080,15 +1248,15 @@ bool AddressFieldParser::SetFieldAndAdvanceCursor(
         return MatchInfo::MatchAttribute::kName;
     }
   };
-  *match = {scanner->Cursor(),
+  *match = {&scanner.Cursor(),
             {.matched_attribute = match_attribute_of(parse_result)}};
-  scanner->Advance();
+  scanner.Advance();
   return true;
 }
 
 bool AddressFieldParser::ParseFieldSpecificsForHouseNumberAndApt(
     ParsingContext& context,
-    AutofillScanner* scanner) {
+    AutofillScanner& scanner) {
   AddressCountryCode country_code(context.client_country.value());
   if (house_number_and_apt_ || house_number_ || apartment_number_ ||
       !i18n_model_definition::IsTypeEnabledForCountry(
@@ -1100,17 +1268,29 @@ bool AddressFieldParser::ParseFieldSpecificsForHouseNumberAndApt(
                     &house_number_and_apt_);
 }
 
-bool AddressFieldParser::PossiblyAStructuredAddressForm() const {
+bool AddressFieldParser::PossiblyAStructuredAddressForm(
+    GeoIpCountryCode country_code) const {
   // Record success if the house number and at least one of the other
   // fields were found because that indicates a structured address form.
   if (house_number_ &&
-      (street_name_ || zip_ || overflow_ || overflow_and_landmark_ ||
-       between_streets_or_landmark_ || apartment_number_ || between_streets_ ||
-       between_streets_line_1_ || between_streets_line_2_)) {
+      (street_name_ || zip_ || zip_suffix_ || overflow_ ||
+       overflow_and_landmark_ || between_streets_or_landmark_ ||
+       apartment_number_ || between_streets_ || between_streets_line_1_ ||
+       between_streets_line_2_)) {
     return true;
   }
 
   if (street_name_ && house_number_and_apt_) {
+    return true;
+  }
+
+  // India has a specific set of fields that are required to be present in order
+  // to be considered a structured address form. For now only the combination
+  // where all `street_location_`, `dependent_locality_` and `landmark_` are
+  // present is supported.
+  // TODO(crbug.com/393294031): Accept combination of synthetic fields too.
+  if (country_code == GeoIpCountryCode("IN") && street_location_ &&
+      dependent_locality_ && landmark_) {
     return true;
   }
 

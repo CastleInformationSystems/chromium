@@ -13,6 +13,7 @@ import 'chrome://resources/cr_elements/cr_lazy_render/cr_lazy_render.js';
 import 'chrome://resources/cr_elements/cr_shared_style.css.js';
 import '../settings_shared.css.js';
 import '../site_favicon.js';
+import '/shared/settings/controls/cr_policy_pref_indicator.js';
 
 import type {CrCollapseElement} from 'chrome://resources/cr_elements/cr_collapse/cr_collapse.js';
 import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
@@ -31,8 +32,8 @@ import {Router} from '../router.js';
 
 import {AllSitesAction2, SortMethod} from './constants.js';
 import {getTemplate} from './site_entry.html.js';
+import type {OriginInfo, SiteGroup} from './site_settings_browser_proxy.js';
 import {SiteSettingsMixin} from './site_settings_mixin.js';
-import type {OriginInfo, SiteGroup} from './site_settings_prefs_browser_proxy.js';
 
 
 export interface SiteEntryElement {
@@ -90,12 +91,6 @@ export class SiteEntryElement extends SiteEntryElementBase {
       rwsMembershipLabel_: {
         type: String,
         value: '',
-      },
-
-      isRelatedWebsiteSetsV2UiEnabled_: {
-        type: Boolean,
-        value: () =>
-            loadTimeData.getBoolean('isRelatedWebsiteSetsV2UiEnabled'),
       },
 
       /**
@@ -159,18 +154,17 @@ export class SiteEntryElement extends SiteEntryElementBase {
     ];
   }
 
-  siteGroup: SiteGroup;
-  private displayName_: string;
-  private cookieString_: string;
-  private rwsMembershipLabel_: string;
-  isRwsFiltered: boolean;
-  listIndex: number;
-  private overallUsageString_: string;
-  private originUsages_: string[];
-  private cookiesNum_: string[];
-  sortMethod?: SortMethod;
-  private rwsEnterprisePref_: chrome.settingsPrivate.PrefObject;
-  private isRelatedWebsiteSetsV2UiEnabled_: boolean;
+  declare siteGroup: SiteGroup;
+  declare private displayName_: string;
+  declare private cookieString_: string;
+  declare private rwsMembershipLabel_: string;
+  declare isRwsFiltered: boolean;
+  declare listIndex: number;
+  declare private overallUsageString_: string;
+  declare private originUsages_: string[];
+  declare private cookiesNum_: string[];
+  declare sortMethod?: SortMethod;
+  declare private rwsEnterprisePref_: chrome.settingsPrivate.PrefObject;
 
   private button_: Element|null = null;
   private eventTracker_: EventTracker = new EventTracker();
@@ -360,13 +354,10 @@ export class SiteEntryElement extends SiteEntryElementBase {
     if (!this.siteGroup.rwsOwner) {
       this.rwsMembershipLabel_ = '';
     } else {
-      if (this.isRelatedWebsiteSetsV2UiEnabled_) {
-        this.rwsMembershipLabel_ = this.i18n('allSitesRwsMembershipLabel');
-      } else {
-        this.browserProxy.getRwsMembershipLabel(
-            this.siteGroup.rwsNumMembers!, this.siteGroup.rwsOwner)
-            .then(label => this.rwsMembershipLabel_ = label);
-      }
+      this.browserProxy
+          .getRwsMembershipLabel(
+              this.siteGroup.rwsNumMembers!, this.siteGroup.rwsOwner)
+          .then(label => this.rwsMembershipLabel_ = label);
     }
   }
 
@@ -524,6 +515,10 @@ export class SiteEntryElement extends SiteEntryElementBase {
   private getSubpageLabel_(target: string): string {
     return this.i18n(
         'siteSettingsSiteDetailsSubpageAccessibilityLabel', target);
+  }
+
+  private getOriginSubpageLabel_(origin: string): string {
+    return this.getSubpageLabel_(this.originRepresentation(origin));
   }
 
   private getRemoveOriginButtonTitle_(origin: string): string {

@@ -116,15 +116,9 @@ void WebGPUTest::Initialize(const Options& options) {
   gpu_service_holder_ =
       std::make_unique<viz::TestGpuServiceHolder>(gpu_preferences);
 
-  ContextCreationAttribs attributes;
-  attributes.bind_generates_resource = false;
-  attributes.enable_gles2_interface = false;
-  attributes.context_type = CONTEXT_TYPE_WEBGPU;
-
   context_ = std::make_unique<WebGPUInProcessContext>();
   ContextResult result =
-      context_->Initialize(gpu_service_holder_->task_executor(), attributes,
-                           options.shared_memory_limits);
+      context_->Initialize(gpu_service_holder_->task_executor());
   ASSERT_EQ(result, ContextResult::kSuccess) << "Context failed to initialize";
 
   cmd_helper_ = std::make_unique<webgpu::WebGPUCmdHelper>(
@@ -198,8 +192,16 @@ void WebGPUTest::WaitForCompletion(wgpu::Device device) {
   // Dawn are that all previous operations will have been completed and more
   // importantly the callbacks will have been called.
   wgpu::FutureWaitInfo wait_info = {device.GetQueue().OnSubmittedWorkDone(
-      wgpu::CallbackMode::WaitAnyOnly, [](wgpu::QueueWorkDoneStatus) {})};
+      wgpu::CallbackMode::WaitAnyOnly,
+      [](wgpu::QueueWorkDoneStatus, wgpu::StringView) {})};
 
+  WaitForFutureCompletion(device, wait_info);
+}
+
+void WebGPUTest::WaitForFutureCompletion(wgpu::Device device,
+                                         wgpu::FutureWaitInfo wait_info) {
+  // Perform a busy loop acting as an event loop checking for the Future to be
+  // completed.
   while (!wait_info.completed) {
     instance_.WaitAny(1, &wait_info, 0);
     webgpu()->FlushCommands();
@@ -467,10 +469,8 @@ TEST_F(WebGPUTest, CompatibilityMode) {
   // Compatibility adapter should be available.
   EXPECT_NE(adapter_, nullptr);
 
-  wgpu::AdapterInfo info;
-  adapter_.GetInfo(&info);
-
-  EXPECT_TRUE(info.compatibilityMode);
+  // A compat defaulting adapter could optionally have the CoreFeaturesAndLimits
+  // feature.
 }
 
 TEST_F(WebGPUTest, NonCompatibilityMode) {
@@ -483,10 +483,8 @@ TEST_F(WebGPUTest, NonCompatibilityMode) {
   // Non-compatibility adapter should be available.
   EXPECT_NE(adapter_, nullptr);
 
-  wgpu::AdapterInfo info;
-  adapter_.GetInfo(&info);
-
-  EXPECT_FALSE(info.compatibilityMode);
+  // A core defaulting adapter must have the CoreFeaturesAndLimits feature.
+  EXPECT_TRUE(adapter_.HasFeature(wgpu::FeatureName::CoreFeaturesAndLimits));
 }
 
 }  // namespace gpu

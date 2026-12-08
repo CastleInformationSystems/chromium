@@ -15,25 +15,29 @@
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
-#include "chrome/browser/enterprise/connectors/analysis/content_analysis_delegate_base.h"
 #include "chrome/browser/enterprise/connectors/analysis/content_analysis_info.h"
 #include "chrome/browser/enterprise/connectors/common.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/binary_upload_service.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/deep_scanning_utils.h"
-#include "components/enterprise/common/proto/connectors.pb.h"
 #include "components/enterprise/connectors/core/analysis_settings.h"
-#include "content/public/browser/clipboard_types.h"
+#include "components/enterprise/connectors/core/common.h"
+#include "components/enterprise/connectors/core/content_analysis_delegate_base.h"
 #include "url/gurl.h"
 
 class Profile;
 
 namespace content {
 class WebContent;
+struct ClipboardPasteData;
 }  // namespace content
+
+namespace safe_browsing {
+class SafeBrowsingNavigationObserverManager;
+}  // namespace safe_browsing
 
 namespace enterprise_connectors {
 
-class ContentAnalysisDialog;
+class BinaryUploadService;
+class ClipboardRequestHandler;
+class ContentAnalysisDialogController;
 class FilesRequestHandler;
 class PagePrintRequestHandler;
 
@@ -115,6 +119,10 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
     // The clipboard source of data being pasted into the browser. Empty for
     // non-clipboard pastes, and clipboard pastes in special cases (ex. OTR).
     ContentMetaData::CopiedTextSource clipboard_source;
+
+    // The email for the content area user of the source of clipboard data.
+    // Only populated for Workspace sites.
+    std::string source_content_area_email;
 
     // The settings to use for the analysis of the data in this struct.
     AnalysisSettings settings;
@@ -203,6 +211,8 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
 
   std::optional<std::u16string> OverrideCancelButtonText() const override;
 
+  std::optional<std::u16string> GetFilename() const override;
+
   // Returns true if the deep scanning feature is enabled in the upload
   // direction via enterprise policies.  If the appropriate enterprise policies
   // are not set this feature is not enabled.
@@ -223,11 +233,10 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   // in the background.
   //
   // Whether the UI is enabled or not, verdicts of the scan will be reported.
-  static void CreateForWebContents(
-      content::WebContents* web_contents,
-      Data data,
-      CompletionCallback callback,
-      safe_browsing::DeepScanAccessPoint access_point);
+  static void CreateForWebContents(content::WebContents* web_contents,
+                                   Data data,
+                                   CompletionCallback callback,
+                                   DeepScanAccessPoint access_point);
 
   // Helper function for calling CreateForWebContents() when the data to
   // process is a collection of files on disk.  This requires first expanding
@@ -237,11 +246,10 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   //
   // `data.paths` is expected to contain the files and/or directories to
   // analyze.  `text` and `page` are expected to be null/empty.
-  static void CreateForFilesInWebContents(
-      content::WebContents* web_contents,
-      Data data,
-      ForFilesCompletionCallback callback,
-      safe_browsing::DeepScanAccessPoint access_point);
+  static void CreateForFilesInWebContents(content::WebContents* web_contents,
+                                          Data data,
+                                          ForFilesCompletionCallback callback,
+                                          DeepScanAccessPoint access_point);
 
   // In tests, sets a factory function for creating fake
   // ContentAnalysisDelegates.
@@ -266,36 +274,34 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
 
   // ContentAnalysisInfo:
   const AnalysisSettings& settings() const override;
+  signin::IdentityManager* identity_manager() const override;
   int user_action_requests_count() const override;
   std::string tab_title() const override;
   std::string user_action_id() const override;
   std::string email() const override;
-  std::string url() const override;
+  const GURL& url() const override;
   const GURL& tab_url() const override;
   ContentAnalysisRequest::Reason reason() const override;
+  google::protobuf::RepeatedPtrField<::safe_browsing::ReferrerChainEntry>
+  referrer_chain() const override;
+  google::protobuf::RepeatedPtrField<std::string> frame_url_chain()
+      const override;
+  content::WebContents* web_contents() const override;
 
  protected:
   ContentAnalysisDelegate(content::WebContents* web_contents,
                           Data data,
                           CompletionCallback callback,
-                          safe_browsing::DeepScanAccessPoint access_point);
+                          DeepScanAccessPoint access_point);
 
   // Callbacks from uploading data. Protected so they can be called from
   // testing derived classes.
-  // TODO(crbug.com/40839522): Adapt once TextRequestHandler and
-  // PageRequestHandler are created and move reporting to the RequestHandlers.
-  void StringRequestCallback(safe_browsing::BinaryUploadService::Result result,
-                             ContentAnalysisResponse response);
-  void ImageRequestCallback(safe_browsing::BinaryUploadService::Result result,
-                            ContentAnalysisResponse response);
+  void TextRequestCallback(RequestHandlerResult result);
+  void ImageRequestCallback(RequestHandlerResult result);
   void PageRequestCallback(RequestHandlerResult result);
 
   // Callback called after all files are scanned by the FilesRequestHandler.
   void FilesRequestCallback(std::vector<RequestHandlerResult> results);
-
-  base::WeakPtr<ContentAnalysisDelegate> GetWeakPtr() {
-    return weak_ptr_factory_.GetWeakPtr();
-  }
 
   FilesRequestHandler* GetFilesRequestHandlerForTesting();
 
@@ -338,7 +344,6 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
 
   // Prepares an upload request for the text in `data_`. If `data_.text` is
   // empty, this method does nothing.
-  // TODO(crbug.com/40839522): Move to TextRequestHandler.
   void PrepareTextRequest();
 
   // Prepares an upload request for the image in `data_`. If `data_.image` is
@@ -347,22 +352,10 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
 
   // Prepares an upload request for the printed page bytes in `data_`. If there
   // aren't any, this method does nothing.
-  // TODO(crbug.com/40839522): Move to PageRequestHandler.
   void PreparePageRequest();
 
   // Fills the arrays in `result_` with the given boolean status.
   void FillAllResultsWith(bool status);
-
-  // Upload the request for deep scanning using the binary upload service.
-  // These methods exist so they can be overridden in tests as needed.
-  // The `result` argument exists as an optimization to finish the request early
-  // when the result is known in advance to avoid using the upload service.
-  // TODO(crbug.com/40839522): Remove once TextRequestHandler and
-  // PageRequestHandler are created.
-  virtual void UploadTextForDeepScanning(
-      std::unique_ptr<safe_browsing::BinaryUploadService::Request> request);
-  virtual void UploadImageForDeepScanning(
-      std::unique_ptr<safe_browsing::BinaryUploadService::Request> request);
 
   // Updates the tab modal dialog to show the scanning results. Returns false if
   // the UI was not enabled to indicate no action was taken. Virtual to override
@@ -392,7 +385,10 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
 
   // Returns the BinaryUploadService used to upload content for deep scanning.
   // Virtual to override in tests.
-  virtual safe_browsing::BinaryUploadService* GetBinaryUploadService();
+  virtual BinaryUploadService* GetBinaryUploadService();
+
+  safe_browsing::SafeBrowsingNavigationObserverManager*
+  GetNavigationObserverManager() const;
 
   // Returns the content transfer method for the action. This is only used for
   // reporting and can be empty if the exact transfer method isn't supported in
@@ -410,6 +406,9 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   // The GURL corresponding to the page where the scan triggered.
   GURL url_;
 
+  // Parent URL chain of the frame from which the action was triggered.
+  google::protobuf::RepeatedPtrField<std::string> frame_url_chain_;
+
   // The title corresponding to the WebContents triggering the scan.
   std::string title_;
 
@@ -419,14 +418,6 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   // Description of the data being scanned and the results of the scan.
   Data data_;
   Result result_;
-
-  // Set to true if the full text got a DLP warning verdict.
-  bool text_warning_ = false;
-  ContentAnalysisResponse text_response_;
-
-  // Set to true if the full image got a DLP warning verdict.
-  bool image_warning_ = false;
-  ContentAnalysisResponse image_response_;
 
   // Indices of warned files.
   std::vector<size_t> warned_file_indices_;
@@ -455,10 +446,10 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   CompletionCallback callback_;
 
   // Pointer to UI when enabled.
-  raw_ptr<ContentAnalysisDialog> dialog_ = nullptr;
+  raw_ptr<ContentAnalysisDialogController> dialog_ = nullptr;
 
   // Access point to use to record UMA metrics.
-  safe_browsing::DeepScanAccessPoint access_point_;
+  DeepScanAccessPoint access_point_;
 
   // Scanning result to be shown to the user once every request is done.
   FinalContentAnalysisResult final_result_ =
@@ -479,6 +470,14 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   // Always nullptr for non-print content scanning.
   std::unique_ptr<PagePrintRequestHandler> page_print_request_handler_;
 
+  // Responsible for managing the scan of pasted text.
+  // Always nullptr for non-text paste content scanning.
+  std::unique_ptr<ClipboardRequestHandler> text_request_handler_;
+
+  // Responsible for managing the scan of a pasted image.
+  // Always nullptr for non-image paste content scanning.
+  std::unique_ptr<ClipboardRequestHandler> image_request_handler_;
+
   // A mapping of request tokens to ack final actions for all requests that make
   // up the user action represented by this ContentAnalysisDelegate.
   std::map<std::string, ContentAnalysisAcknowledgement::FinalAction>
@@ -488,7 +487,7 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   std::vector<RequestHandlerResult> files_request_results_;
 
   // Result updated in `StringRequestCallback()`.
-  RequestHandlerResult string_request_result_;
+  RequestHandlerResult text_request_result_;
 
   // Result updated in `ImageRequestCallback()`.
   RequestHandlerResult image_request_result_;
@@ -510,10 +509,13 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   std::string page_content_type_;
 
   base::TimeTicks upload_start_time_;
+  base::TimeTicks creation_time_;
 
   // Custom message for rule.
   ContentAnalysisResponse::Result::TriggeredRule::CustomRuleMessage
       custom_rule_message_;
+
+  base::WeakPtr<content::WebContents> web_contents_;
 
   base::WeakPtrFactory<ContentAnalysisDelegate> weak_ptr_factory_{this};
 };

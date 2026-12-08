@@ -12,48 +12,66 @@
 #import "base/metrics/user_metrics_action.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
+#import "components/application_locale_storage/application_locale_storage.h"
 #import "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #import "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#import "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+#import "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
+#import "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
+#import "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
 #import "components/autofill/core/browser/data_quality/addresses/profile_requirement_utils.h"
+#import "components/autofill/core/browser/integrators/autofill_ai/autofill_ai_labels.h"
 #import "components/autofill/core/common/autofill_features.h"
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/autofill/ios/browser/personal_data_manager_observer_bridge.h"
 #import "components/autofill/ios/common/features.h"
 #import "components/password_manager/core/common/password_manager_features.h"
-#import "components/plus_addresses/features.h"
-#import "components/plus_addresses/grit/plus_addresses_strings.h"
+#import "components/plus_addresses/core/browser/grit/plus_addresses_strings.h"
+#import "components/plus_addresses/core/common/features.h"
+#import "components/prefs/ios/pref_observer_bridge.h"
+#import "components/prefs/pref_change_registrar.h"
 #import "components/prefs/pref_service.h"
 #import "components/strings/grit/components_strings.h"
 #import "components/sync/service/sync_user_settings.h"
+#import "ios/chrome/browser/autofill/model/autofill_ai_util.h"
+#import "ios/chrome/browser/autofill/model/ios_autofill_entity_data_manager_factory.h"
+#import "ios/chrome/browser/autofill/model/ios_autofill_entity_data_manager_observer_bridge.h"
 #import "ios/chrome/browser/autofill/model/personal_data_manager_factory.h"
+#import "ios/chrome/browser/autofill/ui_bundled/address_editor/autofill_edit_profile_coordinator.h"
+#import "ios/chrome/browser/autofill/ui_bundled/bottom_sheet/settings_autofill_edit_profile_bottom_sheet_handler.h"
 #import "ios/chrome/browser/net/model/crurl.h"
+#import "ios/chrome/browser/settings/autofill/autofill_ai/ui/autofill_ai_entity_item.h"
+#import "ios/chrome/browser/settings/autofill/utils/autofill_settings_ui_util.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_profile_edit_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/cells/autofill_address_profile_record_type.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/cells/autofill_profile_item.h"
+#import "ios/chrome/browser/settings/ui_bundled/autofill/enhanced_autofill_table_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/elements/enterprise_info_popover_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_view_controller+toolbar_add.h"
 #import "ios/chrome/browser/shared/coordinator/alert/action_sheet_coordinator.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
+#import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
+#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_detail_icon_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_detail_text_item.h"
-#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_info_button_cell.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_info_button_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_link_header_footer_item.h"
-#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_switch_cell.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_switch_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_header_footer_item.h"
+#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_model.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_utils.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
+#import "ios/chrome/common/ui/reauthentication/reauthentication_module.h"
 #import "ios/chrome/common/ui/table_view/table_view_cells_constants.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "net/base/apple/url_conversions.h"
@@ -62,13 +80,40 @@
 
 namespace {
 
+// Entity types go into the "Identity docs" section of Settings.
+// This set must be mutually exclusive with kTravel.
+static constexpr autofill::DenseSet<autofill::EntityTypeName> kIdentityDocs = {
+    autofill::EntityTypeName::kDriversLicense,
+    autofill::EntityTypeName::kNationalIdCard,
+    autofill::EntityTypeName::kPassport};
+
+// Entity types go into the "Travel" section of Settings.
+// This set must be mutually exclusive with kIdentityDocs.
+static constexpr autofill::DenseSet<autofill::EntityTypeName> kTravel = {
+    autofill::EntityTypeName::kFlightReservation,
+    autofill::EntityTypeName::kKnownTravelerNumber,
+    autofill::EntityTypeName::kRedressNumber,
+    autofill::EntityTypeName::kVehicle};
+
 // Plus Address Section header height.
 const CGFloat kPlusAddressSectionHeaderHeight = 24;
+
+// TODO(crbug.com/480934103): Update this URL.
+constexpr std::string_view kWalletUrlString =
+    "https://wallet.google.com/wallet/settings/managepassesdata";
+
+// Point size for AI entity icons.
+const CGFloat kEntityIconPointSize = 20;
 
 typedef NS_ENUM(NSInteger, SectionIdentifier) {
   SectionIdentifierSwitches = kSectionIdentifierEnumZero,
   SectionIdentifierProfiles,
-  SectionIdentifierPlusAddress
+  SectionIdentifierPlusAddress,
+  SectionIdentifierEnhancedAutofill,
+  SectionIdentifierVerificationSwitch,
+  SectionIdentifierWalletPromo,
+  SectionIdentifierIdentityDocs,
+  SectionIdentifierTravel
 };
 
 typedef NS_ENUM(NSInteger, ItemType) {
@@ -78,8 +123,44 @@ typedef NS_ENUM(NSInteger, ItemType) {
   ItemTypeHeader,
   ItemTypeFooter,
   ItemTypePlusAddress,
-  ItemTypePlusAddressFooter
+  ItemTypePlusAddressFooter,
+  ItemTypeEnhancedAutofill,
+  ItemTypeVerificationSwitch,
+  ItemTypeVerificationFooter,
+  ItemTypeWalletPromoInfo,
+  ItemTypeWalletPromoButton,
+  ItemTypeIdentityDoc,
+  ItemTypeIdentityDocHeader,
+  ItemTypeTravel,
+  ItemTypeTravelHeader
 };
+
+// Returns the fallback detail text for a local profile when its detail text is
+// empty.
+NSString* GetFallbackDetailTextForLocalProfile(
+    const autofill::AutofillProfile& autofill_profile,
+    const std::string& locale) {
+  const autofill::FieldType fallback_types[] = {
+      autofill::ADDRESS_HOME_CITY, autofill::ADDRESS_HOME_STATE,
+      autofill::ADDRESS_HOME_ZIP, autofill::ADDRESS_HOME_COUNTRY};
+
+  NSString* detail_text;
+
+  for (const autofill::FieldType& type : fallback_types) {
+    detail_text =
+        base::SysUTF16ToNSString(autofill_profile.GetInfo(type, locale));
+    if ([detail_text length] != 0) {
+      return detail_text;
+    }
+  }
+  return @"";
+}
+
+// Returns true if the item type is not user deletable.
+bool CanDeleteItemType(NSInteger itemType) {
+  return itemType == ItemTypeAddress || itemType == ItemTypeIdentityDoc ||
+         itemType == ItemTypeTravel;
+}
 
 }  // namespace
 
@@ -88,11 +169,16 @@ typedef NS_ENUM(NSInteger, ItemType) {
 @interface AutofillProfileTableViewController () <
     AutofillProfileEditCoordinatorDelegate,
     PersonalDataManagerObserver,
+    PrefObserverDelegate,
+    IOSAutofillEntityDataManagerObserver,
     PopoverLabelViewControllerDelegate> {
   raw_ptr<autofill::PersonalDataManager> _personalDataManager;
+  raw_ptr<autofill::EntityDataManager> _entityDataManager;
 
   raw_ptr<Browser> _browser;
   std::unique_ptr<autofill::PersonalDataManagerObserverBridge> _observer;
+  std::unique_ptr<autofill::IOSAutofillEntityDataManagerObserverBridge>
+      _entityDataManagerObserver;
 
   // Deleting profiles updates PersonalDataManager resulting in an observer
   // callback, which handles general data updates with a reloadData.
@@ -101,6 +187,9 @@ typedef NS_ENUM(NSInteger, ItemType) {
   // stop the observer callback from acting on user-initiated changes.
   BOOL _deletionInProgress;
 
+  // Item for the Enhanced Autofill settings menu.
+  TableViewDetailIconItem* _enhancedAutofillItem;
+
   // Whether Settings have been dismissed.
   BOOL _settingsAreDismissed;
 
@@ -108,7 +197,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
   // signed-in user.
   NSString* _userEmail;
 
-  // Coordinator that managers a UIAlertController to delete addresses.
+  // Coordinator that manages a UIAlertController to delete addresses.
   ActionSheetCoordinator* _deletionSheetCoordinator;
 
   // Coordinator to view/edit profile details.
@@ -117,13 +206,31 @@ typedef NS_ENUM(NSInteger, ItemType) {
   // Add button for the toolbar, which allows the user to manually add a new
   // address.
   UIBarButtonItem* _addButtonInToolbar;
+
+  // Handler used to manage the settings workflow for manually adding an
+  // address.
+  SettingsAutofillEditProfileBottomSheetHandler* _addProfileBottomSheetHandler;
+
+  // Coordinator to present and manage the bottom sheet for manually adding an
+  // address.
+  AutofillEditProfileCoordinator* _autofillAddProfileCoordinator;
+
+  // Pref observer to track changes to prefs.
+  std::optional<PrefObserverBridge> _prefObserverBridge;
+  // TODO(crbug.com/40492152): Refactor PrefObserverBridge so it owns the
+  // PrefChangeRegistrar.
+  // Registrar for pref changes notifications.
+  PrefChangeRegistrar _prefChangeRegistrar;
+
+  // A reference to the Wallet promo button item for quick access.
+  TableViewTextItem* _walletPromoButtonItem;
+
+  // Reauthentication module.
+  ReauthenticationModule* _reauthenticationModule;
 }
 
 @property(nonatomic, getter=isAutofillProfileEnabled)
     BOOL autofillProfileEnabled;
-
-// Default NO. YES, when the autofill syncing is enabled.
-@property(nonatomic, assign, getter=isSyncEnabled) BOOL syncEnabled;
 
 @end
 
@@ -139,8 +246,23 @@ typedef NS_ENUM(NSInteger, ItemType) {
     _browser = browser;
     _personalDataManager = autofill::PersonalDataManagerFactory::GetForProfile(
         _browser->GetProfile());
-    _observer.reset(new autofill::PersonalDataManagerObserverBridge(self));
-    _personalDataManager->AddObserver(_observer.get());
+    _observer = std::make_unique<autofill::PersonalDataManagerObserverBridge>(
+        _personalDataManager, self);
+
+    _entityDataManager = IOSAutofillEntityDataManagerFactory::GetForProfile(
+        _browser->GetProfile());
+    if (_entityDataManager) {
+      _entityDataManagerObserver = std::make_unique<
+          autofill::IOSAutofillEntityDataManagerObserverBridge>(
+          _entityDataManager, self);
+    }
+
+    _prefChangeRegistrar.Init(_browser->GetProfile()->GetPrefs());
+    _prefObserverBridge.emplace(self);
+    // Register to observe any changes on Perf backed values displayed by the
+    // screen.
+    _prefObserverBridge->ObserveChangesForPreference(
+        autofill::prefs::kAutofillAiOptInStatus, &_prefChangeRegistrar);
   }
   return self;
 }
@@ -187,7 +309,121 @@ typedef NS_ENUM(NSInteger, ItemType) {
         forSectionWithIdentifier:SectionIdentifierPlusAddress];
   }
 
+  bool isEnhancedAutofillEnabled = base::FeatureList::IsEnabled(
+      autofill::features::kAutofillAiWithDataSchema);
+  if (isEnhancedAutofillEnabled) {
+    [model addSectionWithIdentifier:SectionIdentifierEnhancedAutofill];
+    [model addItem:[self enhancedAutofillItem]
+        toSectionWithIdentifier:SectionIdentifierEnhancedAutofill];
+
+    [self populateVerificationAndWalletSections];
+  }
+
   [self populateProfileSection];
+
+  // Add identity and travel docs sections after profile (addresses) section.
+  if (isEnhancedAutofillEnabled) {
+    [self populateEntitySections];
+  }
+}
+
+- (void)populateEntitySections {
+  if (!_entityDataManager) {
+    return;
+  }
+
+  base::span<const autofill::EntityInstance> instances =
+      _entityDataManager->GetEntityInstances();
+
+  if (instances.empty()) {
+    return;
+  }
+
+  std::vector<const autofill::EntityInstance*> identityDocs;
+  std::vector<const autofill::EntityInstance*> travelDocs;
+
+  for (const autofill::EntityInstance& instance : instances) {
+    if (kIdentityDocs.contains(instance.type().name())) {
+      identityDocs.push_back(&instance);
+    } else if (kTravel.contains(instance.type().name())) {
+      travelDocs.push_back(&instance);
+    }
+  }
+
+  TableViewModel* model = self.tableViewModel;
+  const std::string& locale =
+      GetApplicationContext()->GetApplicationLocaleStorage()->Get();
+  if (!identityDocs.empty()) {
+    [model addSectionWithIdentifier:SectionIdentifierIdentityDocs];
+    [model setHeader:[self identityDocsSectionHeader]
+        forSectionWithIdentifier:SectionIdentifierIdentityDocs];
+
+    std::vector<autofill::EntityLabel> labels = autofill::GetLabelsForEntities(
+        identityDocs, /*attribute_types_to_ignore=*/{},
+        /*only_disambiguating_types=*/true, /*obfuscate_sensitive_types=*/true,
+        locale);
+
+    for (size_t i = 0; i < identityDocs.size(); ++i) {
+      [model addItem:[self itemForEntityInstance:*identityDocs[i]
+                                       withLabel:labels[i]
+                                            type:ItemTypeIdentityDoc]
+          toSectionWithIdentifier:SectionIdentifierIdentityDocs];
+    }
+  }
+
+  if (!travelDocs.empty()) {
+    [model addSectionWithIdentifier:SectionIdentifierTravel];
+    [model setHeader:[self travelSectionHeader]
+        forSectionWithIdentifier:SectionIdentifierTravel];
+
+    std::vector<autofill::EntityLabel> labels = autofill::GetLabelsForEntities(
+        travelDocs, /*attribute_types_to_ignore=*/{},
+        /*only_disambiguating_types=*/true, /*obfuscate_sensitive_types=*/true,
+        locale);
+
+    for (size_t i = 0; i < travelDocs.size(); ++i) {
+      [model addItem:[self itemForEntityInstance:*travelDocs[i]
+                                       withLabel:labels[i]
+                                            type:ItemTypeTravel]
+          toSectionWithIdentifier:SectionIdentifierTravel];
+    }
+  }
+}
+
+- (TableViewItem*)itemForEntityInstance:
+                      (const autofill::EntityInstance&)instance
+                              withLabel:(const autofill::EntityLabel&)label
+                                   type:(ItemType)type {
+  AutofillAIEntityItem* item = [[AutofillAIEntityItem alloc] initWithType:type];
+  item.name = base::SysUTF16ToNSString(
+      base::JoinString(label, autofill::kLabelSeparator));
+  item.typeDescription =
+      base::SysUTF16ToNSString(instance.type().GetNameForI18n());
+  item.guid = instance.guid();
+
+  if (instance.record_type() ==
+      autofill::EntityInstance::RecordType::kServerWallet) {
+    item.isServerWalletItem = YES;
+    // TODO(crbug.com/480934103): handled in upcoming CLs
+  }
+
+  item.icon = DefaultSymbolTemplateWithPointSize(kPersonCropCircleSymbol,
+                                                 kEntityIconPointSize);
+  return item;
+}
+
+- (TableViewHeaderFooterItem*)identityDocsSectionHeader {
+  TableViewTextHeaderFooterItem* header = [[TableViewTextHeaderFooterItem alloc]
+      initWithType:ItemTypeIdentityDocHeader];
+  header.text = l10n_util::GetNSString(IDS_IOS_AUTOFILL_AI_IDENTITY_DOCS_TITLE);
+  return header;
+}
+
+- (TableViewHeaderFooterItem*)travelSectionHeader {
+  TableViewTextHeaderFooterItem* header =
+      [[TableViewTextHeaderFooterItem alloc] initWithType:ItemTypeTravelHeader];
+  header.text = l10n_util::GetNSString(IDS_IOS_AUTOFILL_AI_TRAVEL_TITLE);
+  return header;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -223,6 +459,8 @@ typedef NS_ENUM(NSInteger, ItemType) {
       [[TableViewSwitchItem alloc] initWithType:ItemTypeAutofillAddressSwitch];
   switchItem.text =
       l10n_util::GetNSString(IDS_AUTOFILL_ENABLE_PROFILES_TOGGLE_LABEL);
+  switchItem.target = self;
+  switchItem.selector = @selector(autofillAddressSwitchChanged:);
   switchItem.on = [self isAutofillProfileEnabled];
   switchItem.accessibilityIdentifier = kAutofillAddressSwitchViewId;
   return switchItem;
@@ -246,6 +484,25 @@ typedef NS_ENUM(NSInteger, ItemType) {
   return footer;
 }
 
+- (TableViewItem*)enhancedAutofillItem {
+  NSString* text = l10n_util::GetNSString(IDS_SETTINGS_AUTOFILL_AI_PAGE_TITLE);
+  NSString* detailText =
+      autofill::IsEnhancedAutofillEnabled(_browser->GetProfile())
+          ? l10n_util::GetNSString(IDS_IOS_SETTING_ON)
+          : l10n_util::GetNSString(IDS_IOS_SETTING_OFF);
+
+  _enhancedAutofillItem =
+      [[TableViewDetailIconItem alloc] initWithType:ItemTypeEnhancedAutofill];
+  _enhancedAutofillItem.text = text;
+  _enhancedAutofillItem.detailText = detailText;
+  _enhancedAutofillItem.accessoryType =
+      UITableViewCellAccessoryDisclosureIndicator;
+  _enhancedAutofillItem.accessibilityTraits |= UIAccessibilityTraitButton;
+  _enhancedAutofillItem.accessibilityIdentifier = kEnhancedAutofillTableViewId;
+
+  return _enhancedAutofillItem;
+}
+
 - (TableViewInfoButtonItem*)managedAddressItem {
   TableViewInfoButtonItem* managedAddressItem = [[TableViewInfoButtonItem alloc]
       initWithType:ItemTypeAutofillAddressManaged];
@@ -255,6 +512,8 @@ typedef NS_ENUM(NSInteger, ItemType) {
   managedAddressItem.statusText = l10n_util::GetNSString(IDS_IOS_SETTING_OFF);
   managedAddressItem.accessibilityHint =
       l10n_util::GetNSString(IDS_IOS_TOGGLE_SETTING_MANAGED_ACCESSIBILITY_HINT);
+  managedAddressItem.target = self;
+  managedAddressItem.selector = @selector(didTapManagedUIInfoButton:);
   managedAddressItem.accessibilityIdentifier = kAutofillAddressManagedViewId;
   return managedAddressItem;
 }
@@ -276,38 +535,66 @@ typedef NS_ENUM(NSInteger, ItemType) {
 
 - (TableViewItem*)itemForProfile:
     (const autofill::AutofillProfile&)autofillProfile {
-  std::string guid(autofillProfile.guid());
-  NSString* title = base::SysUTF16ToNSString(
-      autofillProfile.GetInfo(autofill::AutofillType(autofill::NAME_FULL),
-                              GetApplicationContext()->GetApplicationLocale()));
-  NSString* subTitle = base::SysUTF16ToNSString(autofillProfile.GetInfo(
-      autofill::AutofillType(autofill::ADDRESS_HOME_LINE1),
-      GetApplicationContext()->GetApplicationLocale()));
-
   AutofillProfileItem* item =
       [[AutofillProfileItem alloc] initWithType:ItemTypeAddress];
-  item.title = title;
-  item.detailText = subTitle;
+  const auto& locale =
+      GetApplicationContext()->GetApplicationLocaleStorage()->Get();
+  autofill::AutofillProfile::RecordType recordType =
+      autofillProfile.record_type();
+
+  item.title = base::SysUTF16ToNSString(
+      autofillProfile.GetInfo(autofill::NAME_FULL, locale));
+  item.detailText = base::SysUTF16ToNSString(
+      autofillProfile.GetInfo(autofill::ADDRESS_HOME_LINE1, locale));
+  item.GUID = autofillProfile.guid();
+  item.accessibilityIdentifier = item.title;
   item.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-  item.accessibilityIdentifier = title;
-  item.GUID = guid;
   item.showMigrateToAccountButton = NO;
   item.localProfileIconShown = NO;
-  if (autofillProfile.IsAccountProfile()) {
-    item.autofillProfileRecordType =
-        AutofillAddressProfileRecordType::AutofillAccountProfile;
-  } else if (self.syncEnabled) {
-    item.autofillProfileRecordType =
-        AutofillAddressProfileRecordType::AutofillSyncableProfile;
-  } else {
-    item.autofillProfileRecordType = AutofillLocalProfile;
-    if ([self shouldShowCloudOffIconForProfile:autofillProfile]) {
-      item.showMigrateToAccountButton = YES;
-      item.image = CustomSymbolTemplateWithPointSize(
-          kCloudSlashSymbol, kCloudSlashSymbolPointSize);
-      item.localProfileIconShown = YES;
-    }
+
+  switch (recordType) {
+    case autofill::AutofillProfile::RecordType::kAccountHome:
+      item.trailingDetailText =
+          l10n_util::GetNSString(IDS_IOS_PROFILE_RECORD_TYPE_HOME);
+      item.autofillProfileRecordType =
+          AutofillAddressProfileRecordType::AutofillAccountHomeProfile;
+      break;
+
+    case autofill::AutofillProfile::RecordType::kAccountWork:
+      item.trailingDetailText =
+          l10n_util::GetNSString(IDS_IOS_PROFILE_RECORD_TYPE_WORK);
+      item.autofillProfileRecordType =
+          AutofillAddressProfileRecordType::AutofillAccountWorkProfile;
+      break;
+
+    case autofill::AutofillProfile::RecordType::kAccountNameEmail:
+      item.autofillProfileRecordType =
+          AutofillAddressProfileRecordType::AutofillAccountNameEmailProfile;
+      item.detailText = base::SysUTF16ToNSString(
+          autofillProfile.GetInfo(autofill::EMAIL_ADDRESS, locale));
+      break;
+
+    default:
+      if (autofillProfile.IsAccountProfile()) {
+        item.autofillProfileRecordType =
+            AutofillAddressProfileRecordType::AutofillAccountProfile;
+      } else {
+        // This is a local profile.
+        item.autofillProfileRecordType = AutofillLocalProfile;
+        if ([item.detailText length] == 0) {
+          item.detailText =
+              GetFallbackDetailTextForLocalProfile(autofillProfile, locale);
+        }
+        if ([self shouldShowCloudOffIconForProfile:autofillProfile]) {
+          item.showMigrateToAccountButton = YES;
+          item.localProfileIconShown = YES;
+          item.image = CustomSymbolTemplateWithPointSize(
+              kCloudSlashSymbol, kCloudSlashSymbolPointSize);
+        }
+      }
+      break;
   }
+
   return item;
 }
 
@@ -315,6 +602,98 @@ typedef NS_ENUM(NSInteger, ItemType) {
   return !_settingsAreDismissed && !_personalDataManager->address_data_manager()
                                         .GetProfilesForSettings()
                                         .empty();
+}
+
+#pragma mark - LoadModel Helpers for Enhanced Autofill
+
+// Populates the Verification and Wallet related section.
+- (void)populateVerificationAndWalletSections {
+  TableViewModel* model = self.tableViewModel;
+
+  if ([self shouldShowVerificationSwitch]) {
+    [model addSectionWithIdentifier:SectionIdentifierVerificationSwitch];
+    [model addItem:[self verificationSwitchItem]
+        toSectionWithIdentifier:SectionIdentifierVerificationSwitch];
+    [model setFooter:[self verificationFooter]
+        forSectionWithIdentifier:SectionIdentifierVerificationSwitch];
+  }
+
+  if ([self shouldShowWalletPromo]) {
+    [model addSectionWithIdentifier:SectionIdentifierWalletPromo];
+    [model addItem:[self walletPromoInfoItem]
+        toSectionWithIdentifier:SectionIdentifierWalletPromo];
+    [model addItem:[self walletPromoButtonItem]
+        toSectionWithIdentifier:SectionIdentifierWalletPromo];
+  }
+}
+
+// Returns whether to show the Enhanced Autofill toggle to enable
+// reauthentication before filling sensitive information.
+- (BOOL)shouldShowVerificationSwitch {
+  return base::FeatureList::IsEnabled(
+      autofill::features::kAutofillAiReauthRequired);
+}
+
+// Returns YES if the Google Wallet promotion should be shown.
+- (BOOL)shouldShowWalletPromo {
+  return autofill::CanPerformAutofillAiAction(
+      _browser->GetProfile(),
+      autofill::AutofillAiAction::kWalletDataSharingPromotion);
+}
+
+// Returns the verification (reauthentication) switch item.
+- (TableViewItem*)verificationSwitchItem {
+  TableViewSwitchItem* switchItem =
+      [[TableViewSwitchItem alloc] initWithType:ItemTypeVerificationSwitch];
+  switchItem.text =
+      l10n_util::GetNSString(IDS_IOS_AUTOFILL_VERIFICATION_INFO_LABEL);
+  switchItem.on = autofill::prefs::IsAutofillAiReauthBeforeFillingEnabled(
+      _browser->GetProfile()->GetPrefs());
+  switchItem.enabled = [self.reauthenticationModule canAttemptReauth];
+  switchItem.target = self;
+  switchItem.selector = @selector(verificationSwitchChanged:);
+  return switchItem;
+}
+
+// Returns the verification footer item.
+- (TableViewHeaderFooterItem*)verificationFooter {
+  TableViewLinkHeaderFooterItem* footer = [[TableViewLinkHeaderFooterItem alloc]
+      initWithType:ItemTypeVerificationFooter];
+  footer.text =
+      l10n_util::GetNSString(IDS_IOS_AUTOFILL_VERIFICATION_INFO_FOOTER);
+  return footer;
+}
+
+// Returns the Google Wallet promo info item.
+- (TableViewItem*)walletPromoInfoItem {
+  TableViewDetailTextItem* item =
+      [[TableViewDetailTextItem alloc] initWithType:ItemTypeWalletPromoInfo];
+  item.text = l10n_util::GetNSString(IDS_IOS_AUTOFILL_WALLET_PROMO_TITLE);
+  item.detailText =
+      l10n_util::GetNSString(IDS_IOS_AUTOFILL_WALLET_PROMO_DETAIL_TEXT);
+  item.allowMultilineDetailText = YES;
+  return item;
+}
+
+// Returns the Google Wallet promo button item.
+- (TableViewItem*)walletPromoButtonItem {
+  TableViewTextItem* item =
+      [[TableViewTextItem alloc] initWithType:ItemTypeWalletPromoButton];
+  _walletPromoButtonItem = item;
+  item.text = l10n_util::GetNSString(IDS_IOS_AUTOFILL_WALLET_PROMO_LINK_TEXT);
+  item.textColor = [UIColor colorNamed:kBlueColor];
+  item.accessibilityTraits |= UIAccessibilityTraitButton;
+  item.titleNumberOfLines = 0;
+  return item;
+}
+
+- (ReauthenticationModule*)reauthenticationModule {
+  // TODO(crbug.com/480934776): Add scoped reauth module override for EG tests.
+
+  if (!_reauthenticationModule) {
+    _reauthenticationModule = [[ReauthenticationModule alloc] init];
+  }
+  return _reauthenticationModule;
 }
 
 #pragma mark - SettingsControllerProtocol
@@ -330,15 +709,22 @@ typedef NS_ENUM(NSInteger, ItemType) {
 - (void)settingsWillBeDismissed {
   DCHECK(!_settingsAreDismissed);
 
+  [self stopAutofillAddProfileCoordinator];
+
   [self stopAutofillProfileEditCoordinator];
-  _personalDataManager->RemoveObserver(_observer.get());
   [self dismissDeletionSheet];
 
+  // Remove pref changes registrations.
+  _prefChangeRegistrar.RemoveAll();
+
   // Remove observer bridges.
+  _prefObserverBridge.reset();
   _observer.reset();
+  _entityDataManagerObserver.reset();
 
   // Clear C++ ivars.
   _personalDataManager = nullptr;
+  _entityDataManager = nullptr;
   _browser = nullptr;
 
   _settingsAreDismissed = YES;
@@ -358,6 +744,11 @@ typedef NS_ENUM(NSInteger, ItemType) {
   } else if (_deletionSheetCoordinator != nil) {
     return ![_deletionSheetCoordinator isVisible];
   }
+  // TODO(crbug.com/407298266): Temporarily keep the toolbar visible when this
+  // view controller is at the top of the navigation stack.
+  else if (self.navigationController.topViewController == self) {
+    return NO;
+  }
   return YES;
 }
 
@@ -369,6 +760,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
   [super updateUIForEditState];
   [self setSwitchItemEnabled:!self.tableView.editing
                     itemType:ItemTypeAutofillAddressSwitch];
+  [self setWalletPromoButtonItemEnabled:!self.tableView.editing];
   [self updatedToolbarForEditState];
 }
 
@@ -380,14 +772,54 @@ typedef NS_ENUM(NSInteger, ItemType) {
 - (UIBarButtonItem*)customLeftToolbarButton {
   // When in edit mode, a "Delete" button is shown as the left toolbar button.
   // This button shouldn't be overridden with a custom one.
-  if (self.tableView.isEditing || !IsAddAddressManuallyEnabled()) {
+  if (self.tableView.isEditing) {
     return nil;
   }
 
   return self.addButtonInToolbar;
 }
 
+#pragma mark - Helper methods
+
+- (void)setWalletPromoButtonItemEnabled:(BOOL)enabled {
+  if (!_walletPromoButtonItem) {
+    return;
+  }
+
+  // Update the model.
+  _walletPromoButtonItem.enabled = enabled;
+  _walletPromoButtonItem.textColor =
+      enabled ? [UIColor colorNamed:kBlueColor]
+              : [UIColor colorNamed:kTextSecondaryColor];
+
+  // Update the table view.
+  [self reconfigureCellsForItems:@[ _walletPromoButtonItem ]];
+}
+
 #pragma mark - UITableViewDelegate
+
+- (UITableViewCellEditingStyle)tableView:(UITableView*)tableView
+           editingStyleForRowAtIndexPath:(NSIndexPath*)indexPath {
+  TableViewItem* item = [self.tableViewModel itemAtIndexPath:indexPath];
+  if ([item isKindOfClass:[AutofillAIEntityItem class]]) {
+    AutofillAIEntityItem* aiItem =
+        base::apple::ObjCCastStrict<AutofillAIEntityItem>(item);
+    return aiItem.isServerWalletItem ? UITableViewCellEditingStyleNone
+                                     : UITableViewCellEditingStyleDelete;
+  }
+  return UITableViewCellEditingStyleDelete;
+}
+
+- (BOOL)tableView:(UITableView*)tableView
+    shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath*)indexPath {
+  TableViewItem* item = [self.tableViewModel itemAtIndexPath:indexPath];
+  if ([item isKindOfClass:[AutofillAIEntityItem class]]) {
+    AutofillAIEntityItem* aiItem =
+        base::apple::ObjCCastStrict<AutofillAIEntityItem>(item);
+    return !aiItem.isServerWalletItem;
+  }
+  return YES;
+}
 
 - (CGFloat)tableView:(UITableView*)tableView
     heightForHeaderInSection:(NSInteger)section {
@@ -441,14 +873,44 @@ typedef NS_ENUM(NSInteger, ItemType) {
     return;
   }
 
+  NSInteger itemType = [self.tableViewModel itemTypeForIndexPath:indexPath];
+
+  switch (itemType) {
+    case ItemTypePlusAddress: {
+      base::RecordAction(
+          base::UserMetricsAction("Settings.ManageOptionOnSettingsSelected"));
+      OpenNewTabCommand* command = [OpenNewTabCommand
+          commandWithURLFromChrome:
+              GURL(plus_addresses::features::kPlusAddressManagementUrl.Get())];
+      [self.sceneHandler closePresentedViewsAndOpenURL:command];
+      return;
+    }
+    case ItemTypeEnhancedAutofill: {
+      CHECK(self.navigationController);
+      base::RecordAction(base::UserMetricsAction("Settings.EnhancedAutofill"));
+      EnhancedAutofillTableViewController* controller =
+          [[EnhancedAutofillTableViewController alloc]
+              initWithBrowser:_browser];
+      [self configureHandlersForRootViewController:controller];
+      [self.navigationController pushViewController:controller animated:YES];
+      return;
+    }
+    default:
+      break;
+  }
+
   if ([self.tableViewModel itemTypeForIndexPath:indexPath] ==
-      ItemTypePlusAddress) {
-    base::RecordAction(
-        base::UserMetricsAction("Settings.ManageOptionOnSettingsSelected"));
-    OpenNewTabCommand* command = [OpenNewTabCommand
-        commandWithURLFromChrome:
-            GURL(plus_addresses::features::kPlusAddressManagementUrl.Get())];
-    [self.applicationHandler closePresentedViewsAndOpenURL:command];
+      ItemTypeWalletPromoButton) {
+    [self.tableView deselectRowAtIndexPath:indexPath animated:YES];
+    [self openGoogleWallet];
+    return;
+  }
+
+  if ([self.tableViewModel itemTypeForIndexPath:indexPath] ==
+          ItemTypeIdentityDoc ||
+      [self.tableViewModel itemTypeForIndexPath:indexPath] == ItemTypeTravel) {
+    // TODO(crbug.com/480934103): handled in upcoming CLs
+    [self.tableView deselectRowAtIndexPath:indexPath animated:YES];
     return;
   }
 
@@ -503,6 +965,13 @@ typedef NS_ENUM(NSInteger, ItemType) {
       UIPopoverArrowDirectionAny;
 }
 
+// Opens a URL to Google Wallet for users to manage their passes data.
+- (void)openGoogleWallet {
+  OpenNewTabCommand* command =
+      [OpenNewTabCommand commandWithURLFromChrome:GURL(kWalletUrlString)];
+  [self.sceneHandler closePresentedViewsAndOpenURL:command];
+}
+
 #pragma mark - UITableViewDataSource
 
 - (BOOL)tableView:(UITableView*)tableView
@@ -511,8 +980,13 @@ typedef NS_ENUM(NSInteger, ItemType) {
     return NO;
   }
 
-  // Only profile data cells are editable.
   TableViewItem* item = [self.tableViewModel itemAtIndexPath:indexPath];
+  if ([item isKindOfClass:[AutofillAIEntityItem class]]) {
+    AutofillAIEntityItem* aiItem =
+        base::apple::ObjCCastStrict<AutofillAIEntityItem>(item);
+    return !aiItem.isServerWalletItem;
+  }
+
   return [item isKindOfClass:[AutofillProfileItem class]];
 }
 
@@ -532,40 +1006,27 @@ typedef NS_ENUM(NSInteger, ItemType) {
                      cellForRowAtIndexPath:indexPath];
   UIView* selectedBackgroundView = [[UIView alloc] init];
   selectedBackgroundView.backgroundColor =
-      [UIColor colorNamed:kUpdatedTertiaryBackgroundColor];
+      [UIColor colorNamed:kTertiaryBackgroundColor];
   cell.selectedBackgroundView = selectedBackgroundView;
-  if (_settingsAreDismissed) {
-    return cell;
-  }
-
-  switch (static_cast<ItemType>(
-      [self.tableViewModel itemTypeForIndexPath:indexPath])) {
-    case ItemTypeAddress:
-    case ItemTypeHeader:
-    case ItemTypeFooter:
-    case ItemTypePlusAddress:
-    case ItemTypePlusAddressFooter:
-      break;
-    case ItemTypeAutofillAddressSwitch: {
-      TableViewSwitchCell* switchCell =
-          base::apple::ObjCCastStrict<TableViewSwitchCell>(cell);
-      [switchCell.switchView addTarget:self
-                                action:@selector(autofillAddressSwitchChanged:)
-                      forControlEvents:UIControlEventValueChanged];
-      break;
-    }
-    case ItemTypeAutofillAddressManaged: {
-      TableViewInfoButtonCell* managedCell =
-          base::apple::ObjCCastStrict<TableViewInfoButtonCell>(cell);
-      [managedCell.trailingButton
-                 addTarget:self
-                    action:@selector(didTapManagedUIInfoButton:)
-          forControlEvents:UIControlEventTouchUpInside];
-      break;
-    }
-  }
 
   return cell;
+}
+
+- (NSString*)tableView:(UITableView*)tableView
+    titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath*)indexPath {
+  if ([self isItemTypeForIndexPathAddress:indexPath]) {
+    AutofillProfileItem* item =
+        base::apple::ObjCCastStrict<AutofillProfileItem>(
+            [self.tableViewModel itemAtIndexPath:indexPath]);
+    if (item.autofillProfileRecordType == AutofillAccountHomeProfile ||
+        item.autofillProfileRecordType == AutofillAccountWorkProfile ||
+        item.autofillProfileRecordType == AutofillAccountNameEmailProfile) {
+      return l10n_util::GetNSString(
+          IDS_IOS_SETTINGS_AUTOFILL_REMOVE_ADDRESS_LABEL);
+    }
+  }
+
+  return l10n_util::GetNSString(IDS_IOS_DELETE_ACTION_TITLE);
 }
 
 #pragma mark - Switch Callbacks
@@ -577,38 +1038,107 @@ typedef NS_ENUM(NSInteger, ItemType) {
   _addButtonInToolbar.enabled = switchOn;
 }
 
+- (void)verificationSwitchChanged:(UISwitch*)switchView {
+  if (![self.reauthenticationModule canAttemptReauth]) {
+    // This should normally not happen: the switch should not even be enabled.
+    // Early return to fallback gracefully just in case.
+    return;
+  }
+
+  NSString* reauthReason = l10n_util::GetNSString(
+      IDS_IOS_SETTINGS_AUTOFILL_VERIFICATION_TOGGLE_REAUTH_REASON);
+
+  __weak __typeof(self) weakSelf = self;
+
+  // Just capture switchView directly. It will be strongly retained for the
+  // duration of the block, ensuring it isn't deallocated before the callback
+  // fires.
+  auto completionHandler = ^(ReauthenticationResult result) {
+    [weakSelf onReauthCompletedForVerificationSwitch:switchView result:result];
+  };
+
+  [self.reauthenticationModule
+      attemptReauthWithLocalizedReason:reauthReason
+                  canReusePreviousAuth:YES
+                               handler:completionHandler];
+}
+
+// Called when the reauthentication process is completed for the Enhanced
+// Autofill User Verification toggle.
+- (void)onReauthCompletedForVerificationSwitch:(UISwitch*)switchView
+                                        result:(ReauthenticationResult)result {
+  BOOL switchOn = [switchView isOn];
+  if (result == ReauthenticationResult::kFailure) {
+    // Revert the switch if authentication wasn't successful.
+    switchOn = !switchOn;
+  }
+
+  [switchView setOn:switchOn animated:YES];
+  [self setSwitchItemOn:switchOn itemType:ItemTypeVerificationSwitch];
+  autofill::prefs::SetAutofillAiReauthBeforeFillingEnabled(
+      _browser->GetProfile()->GetPrefs(), switchOn);
+}
+
 #pragma mark - Switch Helpers
 
-// Sets switchItem's state to `on`. It is important that there is only one item
-// of `switchItemType` in SectionIdentifierSwitches.
+// Sets switchItem's state to `on`.
 - (void)setSwitchItemOn:(BOOL)on itemType:(ItemType)switchItemType {
-  NSIndexPath* switchPath =
-      [self.tableViewModel indexPathForItemType:switchItemType
-                              sectionIdentifier:SectionIdentifierSwitches];
+  TableViewModel* model = self.tableViewModel;
+  NSIndexPath* switchPath = nil;
+
+  if ([model hasItemForItemType:switchItemType
+              sectionIdentifier:SectionIdentifierSwitches]) {
+    switchPath = [model indexPathForItemType:switchItemType
+                           sectionIdentifier:SectionIdentifierSwitches];
+  } else if ([model hasItemForItemType:switchItemType
+                     sectionIdentifier:SectionIdentifierVerificationSwitch]) {
+    switchPath =
+        [model indexPathForItemType:switchItemType
+                  sectionIdentifier:SectionIdentifierVerificationSwitch];
+  } else {
+    return;
+  }
+
   TableViewSwitchItem* switchItem =
       base::apple::ObjCCastStrict<TableViewSwitchItem>(
-          [self.tableViewModel itemAtIndexPath:switchPath]);
+          [model itemAtIndexPath:switchPath]);
   switchItem.on = on;
 }
 
 // Sets switchItem's enabled status to `enabled` and reconfigures the
-// corresponding cell. It is important that there is no more than one item of
-// `switchItemType` in SectionIdentifierSwitches.
+// corresponding cell.
 - (void)setSwitchItemEnabled:(BOOL)enabled itemType:(ItemType)switchItemType {
   TableViewModel* model = self.tableViewModel;
+  NSIndexPath* switchPath = nil;
 
-  if (![model hasItemForItemType:switchItemType
-               sectionIdentifier:SectionIdentifierSwitches]) {
+  if ([model hasItemForItemType:switchItemType
+              sectionIdentifier:SectionIdentifierSwitches]) {
+    switchPath = [model indexPathForItemType:switchItemType
+                           sectionIdentifier:SectionIdentifierSwitches];
+  } else if ([model hasItemForItemType:switchItemType
+                     sectionIdentifier:SectionIdentifierVerificationSwitch]) {
+    switchPath =
+        [model indexPathForItemType:switchItemType
+                  sectionIdentifier:SectionIdentifierVerificationSwitch];
+  } else {
     return;
   }
-  NSIndexPath* switchPath =
-      [model indexPathForItemType:switchItemType
-                sectionIdentifier:SectionIdentifierSwitches];
+
   TableViewSwitchItem* switchItem =
       base::apple::ObjCCastStrict<TableViewSwitchItem>(
           [model itemAtIndexPath:switchPath]);
   [switchItem setEnabled:enabled];
   [self reconfigureCellsForItems:@[ switchItem ]];
+}
+
+#pragma mark - IOSAutofillEntityDataManagerObserver
+
+- (void)onEntityInstancesChanged {
+  if (_deletionInProgress) {
+    return;
+  }
+
+  [self reloadData];
 }
 
 #pragma mark - PersonalDataManagerObserver
@@ -641,7 +1171,6 @@ typedef NS_ENUM(NSInteger, ItemType) {
 }
 
 - (void)determineUserEmail {
-  self.syncEnabled = NO;
   _userEmail = nil;
   AuthenticationService* authenticationService =
       AuthenticationServiceFactory::GetForProfile(_browser->GetProfile());
@@ -650,8 +1179,6 @@ typedef NS_ENUM(NSInteger, ItemType) {
       authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
   if (identity) {
     _userEmail = identity.userEmail;
-    self.syncEnabled = _personalDataManager->address_data_manager()
-                           .IsSyncFeatureEnabledForAutofill();
   }
 }
 
@@ -662,6 +1189,25 @@ typedef NS_ENUM(NSInteger, ItemType) {
     _addButtonInToolbar.enabled = [self isAutofillProfileEnabled];
   }
   return _addButtonInToolbar;
+}
+
+#pragma mark - PrefObserverDelegate
+
+- (void)onPreferenceChanged:(const std::string&)preferenceName {
+  // If the model hasn't been created yet, no need to update anything.
+  if (!self.tableViewModel) {
+    return;
+  }
+
+  if (preferenceName == autofill::prefs::kAutofillAiOptInStatus) {
+    NSString* detailText =
+        autofill::IsEnhancedAutofillEnabled(_browser->GetProfile())
+            ? l10n_util::GetNSString(IDS_IOS_SETTING_ON)
+            : l10n_util::GetNSString(IDS_IOS_SETTING_OFF);
+    _enhancedAutofillItem.detailText = detailText;
+
+    [self reconfigureCellsForItems:@[ _enhancedAutofillItem ]];
+  }
 }
 
 #pragma mark - PopoverLabelViewControllerDelegate
@@ -679,6 +1225,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
 }
 
 #pragma mark - Private
+
 - (void)dismissDeletionSheet {
   [_deletionSheetCoordinator stop];
   _deletionSheetCoordinator = nil;
@@ -690,6 +1237,12 @@ typedef NS_ENUM(NSInteger, ItemType) {
   _autofillProfileEditCoordinator = nil;
 }
 
+- (void)stopAutofillAddProfileCoordinator {
+  [_autofillAddProfileCoordinator stop];
+  _autofillAddProfileCoordinator = nil;
+  _addProfileBottomSheetHandler = nil;
+}
+
 // Removes the item from the personal data manager model.
 - (void)willDeleteItemsAtIndexPaths:(NSArray*)indexPaths {
   if (_settingsAreDismissed) {
@@ -698,10 +1251,19 @@ typedef NS_ENUM(NSInteger, ItemType) {
 
   _deletionInProgress = YES;
   for (NSIndexPath* indexPath in indexPaths) {
-    AutofillProfileItem* item =
-        base::apple::ObjCCastStrict<AutofillProfileItem>(
-            [self.tableViewModel itemAtIndexPath:indexPath]);
-    _personalDataManager->address_data_manager().RemoveProfile([item GUID]);
+    TableViewItem* item = [self.tableViewModel itemAtIndexPath:indexPath];
+    if ([item isKindOfClass:[AutofillProfileItem class]]) {
+      AutofillProfileItem* profileItem =
+          base::apple::ObjCCastStrict<AutofillProfileItem>(item);
+      _personalDataManager->address_data_manager().RemoveProfile(
+          [profileItem GUID]);
+    } else if ([item isKindOfClass:[AutofillAIEntityItem class]]) {
+      AutofillAIEntityItem* aiItem =
+          base::apple::ObjCCastStrict<AutofillAIEntityItem>(item);
+      if (_entityDataManager) {
+        _entityDataManager->RemoveEntityInstance(aiItem.guid);
+      }
+    }
   }
 
   [self.tableView
@@ -766,40 +1328,68 @@ typedef NS_ENUM(NSInteger, ItemType) {
 // Shows the action sheet asking for the confirmation on delete from the user.
 - (void)showDeletionConfirmationForIndexPaths:
     (NSArray<NSIndexPath*>*)indexPaths {
-  BOOL accountProfiles = NO;
-  BOOL syncProfiles = NO;
-
+  BOOL hasLocalProfile = NO;
+  BOOL hasAccountProfile = NO;
+  BOOL hasHomeProfile = NO;
+  BOOL hasWorkProfile = NO;
+  BOOL hasNameEmailProfile = NO;
   int profileCount = 0;
+  int aiEntityCount = 0;
 
   for (NSIndexPath* indexPath in indexPaths) {
-    if (![self isItemTypeForIndexPathAddress:indexPath]) {
+    NSInteger itemType = [self.tableViewModel itemTypeForIndexPath:indexPath];
+    if (!CanDeleteItemType(itemType)) {
       continue;
     }
-    profileCount++;
-    AutofillProfileItem* item =
-        base::apple::ObjCCastStrict<AutofillProfileItem>(
-            [self.tableViewModel itemAtIndexPath:indexPath]);
-    switch (item.autofillProfileRecordType) {
-      case AutofillAccountProfile:
-        accountProfiles = YES;
-        break;
-      case AutofillSyncableProfile:
-        syncProfiles = YES;
-        break;
-      case AutofillLocalProfile:
-        break;
+
+    TableViewItem* item = [self.tableViewModel itemAtIndexPath:indexPath];
+    if ([item isKindOfClass:[AutofillProfileItem class]]) {
+      profileCount++;
+      AutofillProfileItem* profileItem =
+          base::apple::ObjCCastStrict<AutofillProfileItem>(item);
+
+      switch (profileItem.autofillProfileRecordType) {
+        case AutofillLocalProfile:
+          hasLocalProfile = YES;
+          break;
+        case AutofillAccountProfile:
+          hasAccountProfile = YES;
+          break;
+        case AutofillAccountHomeProfile:
+          hasHomeProfile = YES;
+          break;
+        case AutofillAccountWorkProfile:
+          hasWorkProfile = YES;
+          break;
+        case AutofillAccountNameEmailProfile:
+          hasNameEmailProfile = YES;
+          break;
+      }
+    } else if ([item isKindOfClass:[AutofillAIEntityItem class]]) {
+      AutofillAIEntityItem* aiItem =
+          base::apple::ObjCCastStrict<AutofillAIEntityItem>(item);
+      // Only local entities can be deleted. Server wallet items should not be
+      // selected for deletion.
+      if (!aiItem.isServerWalletItem) {
+        aiEntityCount++;
+      }
     }
   }
 
-  // Can happen if user presses delete in quick succesion.
-  if (!profileCount) {
+  // Can happen if user presses delete in quick succession.
+  if (profileCount == 0 && aiEntityCount == 0) {
     return;
   }
 
-  NSString* deletionConfirmationString =
-      [self getDeletionConfirmationStringUsingProfileCount:profileCount
-                                           accountProfiles:accountProfiles
-                                              syncProfiles:syncProfiles];
+  BOOL hasHomeWorkNameEmailProfile =
+      (hasHomeProfile || hasWorkProfile || hasNameEmailProfile);
+  NSString* deletionConfirmationString = [self
+      getDeletionConfirmationStringForProfileCount:profileCount
+                                       hasEntities:aiEntityCount
+                                   hasLocalProfile:hasLocalProfile
+                                 hasAccountProfile:hasAccountProfile
+                       hasHomeWorkNameEmailProfile:hasHomeWorkNameEmailProfile];
+
   _deletionSheetCoordinator = [[ActionSheetCoordinator alloc]
       initWithBaseViewController:self
                          browser:_browser
@@ -814,16 +1404,44 @@ typedef NS_ENUM(NSInteger, ItemType) {
 
   _deletionSheetCoordinator.popoverArrowDirection = UIPopoverArrowDirectionAny;
   __weak AutofillProfileTableViewController* weakSelf = self;
+  NSString* confirmationButtonText =
+      [self confirmationButtonText:profileCount hasEntities:aiEntityCount > 0];
+
+  // This block shows "Edit in Google Account" button. When the selection is
+  // mixed, meaning AI entities are selected, we are still going to show this
+  // button, and guide the user to edit in Google Account.
+  // In this case, entities selected are ignored.
+  if (hasHomeWorkNameEmailProfile && !hasLocalProfile && !hasAccountProfile) {
+    confirmationButtonText = l10n_util::GetNSString(
+        IDS_IOS_SETTINGS_AUTOFILL_REMOVE_ADDRESS_CONFIRMATION_BUTTON);
+    [_deletionSheetCoordinator
+        addItemWithTitle:
+            l10n_util::GetNSString(
+                IDS_IOS_SETTINGS_AUTOFILL_EDIT_HOME_WORK_ADDRESS_CONFIRMATION_BUTTON)
+                  action:^{
+                    [weakSelf dismissDeletionSheet];
+                    OpenNewTabCommand* command = [OpenNewTabCommand
+                        commandWithURLFromChrome:
+                            GURL(hasHomeProfile ? kGoogleMyAccountHomeAddressURL
+                                 : hasWorkProfile
+                                     ? kGoogleMyAccountWorkAddressURL
+                                     : kGoogleAccountNameEmailAddressEditURL)];
+                    [weakSelf.sceneHandler
+                        closePresentedViewsAndOpenURL:command];
+                  }
+                   style:UIAlertActionStyleDefault];
+  }
   [_deletionSheetCoordinator
-      addItemWithTitle:
-          l10n_util::GetPluralNSStringF(
-              IDS_IOS_SETTINGS_AUTOFILL_DELETE_ADDRESS_CONFIRMATION_BUTTON,
-              profileCount)
+      addItemWithTitle:confirmationButtonText
                 action:^{
                   [weakSelf willDeleteItemsAtIndexPaths:indexPaths];
                   // TODO(crbug.com/41277594) Generalize removing empty sections
                   [weakSelf removeSectionIfEmptyForSectionWithIdentifier:
                                 SectionIdentifierProfiles];
+                  [weakSelf removeSectionIfEmptyForSectionWithIdentifier:
+                                SectionIdentifierIdentityDocs];
+                  [weakSelf removeSectionIfEmptyForSectionWithIdentifier:
+                                SectionIdentifierTravel];
                   [weakSelf dismissDeletionSheet];
                 }
                  style:UIAlertActionStyleDestructive];
@@ -836,30 +1454,42 @@ typedef NS_ENUM(NSInteger, ItemType) {
   [_deletionSheetCoordinator start];
 }
 
+// Returns the confirmation button text.
+- (NSString*)confirmationButtonText:(int)profileCount
+                        hasEntities:(BOOL)hasEntities {
+  // If there are AI entities selected, use the generic delete action title.
+  // It is "Delete" instead of "Delete addresses" or "Delete address".
+  if (hasEntities) {
+    return l10n_util::GetNSString(IDS_IOS_DELETE_ACTION_TITLE);
+  }
+
+  return base::FeatureList::IsEnabled(
+             autofill::features::kAutofillEnableSupportForHomeAndWork)
+             ? l10n_util::GetNSString(
+                   IDS_IOS_SETTINGS_AUTOFILL_DELETE_ADDRESSES_CONFIRMATION_BUTTON)
+             : l10n_util::GetPluralNSStringF(
+                   IDS_IOS_SETTINGS_AUTOFILL_DELETE_ADDRESS_CONFIRMATION_BUTTON,
+                   profileCount);
+}
+
 // Returns the deletion confirmation message string based on
-// `profileCount` and if it the source has any `accountProfiles` or
-// `syncProfiles`.
-- (NSString*)getDeletionConfirmationStringUsingProfileCount:(int)profileCount
-                                            accountProfiles:
-                                                (BOOL)accountProfiles
-                                               syncProfiles:(BOOL)syncProfiles {
-  if (accountProfiles) {
-    std::u16string pattern = l10n_util::GetStringUTF16(
-        IDS_IOS_SETTINGS_AUTOFILL_DELETE_ACCOUNT_ADDRESS_CONFIRMATION_TITLE);
-    std::u16string confirmationString =
-        base::i18n::MessageFormatter::FormatWithNamedArgs(
-            pattern, "email", base::SysNSStringToUTF16(_userEmail), "count",
-            profileCount);
-    return base::SysUTF16ToNSString(confirmationString);
+// `profileCount` and if it the source has any local, account or home/work
+// profiles.
+- (NSString*)getDeletionConfirmationStringForProfileCount:(int)profileCount
+                                              hasEntities:(BOOL)hasEntities
+                                          hasLocalProfile:(BOOL)hasLocalProfile
+                                        hasAccountProfile:
+                                            (BOOL)hasAccountProfile
+                              hasHomeWorkNameEmailProfile:
+                                  (BOOL)hasHomeWorkNameEmailProfile {
+  std::u16string userEmail = base::SysNSStringToUTF16(_userEmail);
+  if (hasEntities) {
+    return GetDeletionConfirmationStringWithEntities(
+        hasAccountProfile || hasHomeWorkNameEmailProfile, userEmail);
   }
-  if (syncProfiles) {
-    return l10n_util::GetPluralNSStringF(
-        IDS_IOS_SETTINGS_AUTOFILL_DELETE_SYNC_ADDRESS_CONFIRMATION_TITLE,
-        profileCount);
-  }
-  return l10n_util::GetPluralNSStringF(
-      IDS_IOS_SETTINGS_AUTOFILL_DELETE_LOCAL_ADDRESS_CONFIRMATION_TITLE,
-      profileCount);
+  return GetDeletionConfirmationString(profileCount, hasLocalProfile,
+                                       hasAccountProfile,
+                                       hasHomeWorkNameEmailProfile, userEmail);
 }
 
 // Returns true when the item type for `indexPath` is Address.
@@ -893,7 +1523,25 @@ typedef NS_ENUM(NSInteger, ItemType) {
 // Opens a new view controller `AutofillAddAddressViewController` for filling
 // and saving an address.
 - (void)handleAddAddress {
-  // TODO(crbug.com/393352820): Implement function.
+  if (_settingsAreDismissed) {
+    return;
+  }
+
+  base::RecordAction(base::UserMetricsAction("AddAddressManually_Opened"));
+
+  autofill::AddressDataManager& addressDataManager =
+      _personalDataManager->address_data_manager();
+
+  _addProfileBottomSheetHandler =
+      [[SettingsAutofillEditProfileBottomSheetHandler alloc]
+          initWithAddressDataManager:&addressDataManager
+                           userEmail:_userEmail];
+
+  _autofillAddProfileCoordinator = [[AutofillEditProfileCoordinator alloc]
+      initWithBaseViewController:self
+                         browser:_browser
+                         handler:_addProfileBottomSheetHandler];
+  [_autofillAddProfileCoordinator start];
 }
 
 @end

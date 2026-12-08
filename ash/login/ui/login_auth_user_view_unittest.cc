@@ -20,20 +20,18 @@
 #include "ash/login/ui/smart_lock_auth_factor_model.h"
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
-#include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/test/scoped_feature_list.h"
 #include "chromeos/dbus/power/fake_power_manager_client.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/compositor/scoped_animation_duration_scale_mode.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/test/event_generator.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/controls/textfield/textfield_test_api.h"
@@ -69,9 +67,6 @@ const std::map<LoginAuthUserView::InputFieldMode, InputFieldVisibility>
         {LoginAuthUserView::InputFieldMode::kPinOnlyAutosubmitOff,
          {/*pwd*/ true, /*pin_input*/ false, /*toggle*/ false,
           /*pin_pad*/ true}},
-        {LoginAuthUserView::InputFieldMode::kPasswordAndPin,
-         {/*pwd*/ true, /*pin_input*/ false, /*toggle*/ false,
-          /*pin_pad*/ true}},
         {LoginAuthUserView::InputFieldMode::kPinWithToggleAutosubmitOn,
          {/*pwd*/ false, /*pin_input*/ true, /*toggle*/ true,
           /*pin_pad*/ true}},
@@ -96,7 +91,11 @@ class LoginAuthUserViewTestBase : public LoginTestBase {
   ~LoginAuthUserViewTestBase() override = default;
 
   // LoginTestBase:
-  void SetUp() override { LoginTestBase::SetUp(); }
+  void TearDown() override {
+    container_ = nullptr;
+    view_ = nullptr;
+    LoginTestBase::TearDown();
+  }
 
   void SetAuthMethods(uint32_t auth_methods,
                       bool show_pinpad_for_pw = false,
@@ -156,7 +155,7 @@ class LoginAuthUserViewTestBase : public LoginTestBase {
     container_ = new views::View();
     container_->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical));
-    container_->AddChildView(view_.get());
+    container_->AddChildViewRaw(view_.get());
     SetWidget(CreateWidgetWithContent(container_));
   }
 
@@ -164,11 +163,10 @@ class LoginAuthUserViewTestBase : public LoginTestBase {
     return view_->disabled_auth_message_;
   }
 
-  base::test::ScopedFeatureList feature_list_;
   LoginUserInfo user_;
-  raw_ptr<views::View, DanglingUntriaged> container_ =
+  raw_ptr<views::View> container_ =
       nullptr;  // Owned by test widget view hierarchy.
-  raw_ptr<LoginAuthUserView, DanglingUntriaged> view_ =
+  raw_ptr<LoginAuthUserView> view_ =
       nullptr;  // Owned by test widget view hierarchy.
 };
 
@@ -186,14 +184,6 @@ class LoginAuthUserViewUnittest : public LoginAuthUserViewTestBase {
   void SetUp() override {
     LoginAuthUserViewTestBase::SetUp();
     InitializeViewForUser(CreateUser("user@domain.com"));
-  }
-};
-
-class LoginAuthUserViewPinOnlyUnittest : public LoginAuthUserViewUnittest {
- public:
-  LoginAuthUserViewPinOnlyUnittest() {
-    feature_list_.Reset();
-    feature_list_.InitAndEnableFeature(features::kAllowPasswordlessSetup);
   }
 };
 
@@ -216,7 +206,7 @@ TEST_F(LoginAuthUserViewUnittest, ShowingPasswordForcesOpaque) {
   // since focus will keep it opaque.
   auto* focus = new views::View();
   focus->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  container_->AddChildView(focus);
+  container_->AddChildViewRaw(focus);
   focus->RequestFocus();
   EXPECT_FALSE(auth_test.user_view()->HasFocus());
 
@@ -254,6 +244,8 @@ TEST_F(LoginAuthUserViewUnittest,
 }
 
 TEST_F(LoginAuthUserViewUnittest, PasswordFieldChangeOnUpdateUser) {
+  SetAuthMethods(LoginAuthUserView::AUTH_PASSWORD);
+
   LoginAuthUserView::TestApi auth_test(view_);
   LoginPasswordView::TestApi password_test(auth_test.password_view());
 
@@ -362,7 +354,7 @@ TEST_F(LoginAuthUserViewUnittest, PasswordOnlyFieldMode) {
   base::RunLoop().RunUntilIdle();
 }
 
-TEST_F(LoginAuthUserViewPinOnlyUnittest, PinOnlyModeWithAutosubmitEnabled) {
+TEST_F(LoginAuthUserViewUnittest, PinOnlyModeWithAutosubmitEnabled) {
   LoginAuthUserView::TestApi auth_test(view_);
   auto client = std::make_unique<MockLoginScreenClient>();
   LoginUserView* user_view(auth_test.user_view());
@@ -398,7 +390,7 @@ TEST_F(LoginAuthUserViewPinOnlyUnittest, PinOnlyModeWithAutosubmitEnabled) {
   base::RunLoop().RunUntilIdle();
 }
 
-TEST_F(LoginAuthUserViewPinOnlyUnittest, PinOnlyModeWithAutosubmitDisabled) {
+TEST_F(LoginAuthUserViewUnittest, PinOnlyModeWithAutosubmitDisabled) {
   LoginAuthUserView::TestApi auth_test(view_);
   ui::test::EventGenerator* generator = GetEventGenerator();
   auto client = std::make_unique<MockLoginScreenClient>();
@@ -558,6 +550,37 @@ TEST_F(LoginAuthUserViewUnittest,
   EXPECT_CALL(*client, AuthenticateUserWithPasswordOrPin_(
                            user_view->current_user().basic_user_info.account_id,
                            /*password=*/"123789",
+                           /*authenticated_by_pin=*/true,
+                           /*callback=*/_));
+
+  generator->PressKey(ui::KeyboardCode::VKEY_RETURN, 0);
+  base::RunLoop().RunUntilIdle();
+}
+
+/**
+ * Verifies that the text entered is used to as a PIN during authentication,
+ * instead of password, in InputFieldMode::kPinWithToggleAutosubmitOff mode.
+ */
+TEST_F(LoginAuthUserViewUnittest,
+       PinWithToggleAutosubmitOffFieldModeWithPasswordInput) {
+  LoginAuthUserView::TestApi auth_test(view_);
+  ui::test::EventGenerator* generator = GetEventGenerator();
+  auto client = std::make_unique<MockLoginScreenClient>();
+  LoginUserView* user_view(auth_test.user_view());
+  LoginPasswordView::TestApi password_test(view_->password_view());
+
+  // PIN length not exposed and thus no auto submit.
+  SetUserCount(1);
+  SetAuthPasswordAndPin(/*autosubmit_length*/ 0);
+  ExpectModeVisibility(
+      LoginAuthUserView::InputFieldMode::kPinWithToggleAutosubmitOff);
+
+  password_test.textfield()->SetText(u"test_password");
+
+  // Checks that the password entered is used as a PIN.
+  EXPECT_CALL(*client, AuthenticateUserWithPasswordOrPin_(
+                           user_view->current_user().basic_user_info.account_id,
+                           /*password=*/"test_password",
                            /*authenticated_by_pin=*/true,
                            /*callback=*/_));
 
@@ -752,8 +775,8 @@ TEST_F(LoginAuthUserViewAuthFactorsUnittest, SmartLockInitialState) {
   user.smart_lock_state = SmartLockState::kConnectingToPhone;
   InitializeViewForUser(user);
 
-  ui::ScopedAnimationDurationScaleMode non_zero_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
+  gfx::ScopedAnimationDurationScaleMode non_zero_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
   GetSessionControllerClient()->SetSessionState(
       session_manager::SessionState::LOCKED);
   Shell::Get()->login_screen_controller()->ShowLockScreen();
@@ -767,8 +790,8 @@ TEST_F(LoginAuthUserViewAuthFactorsUnittest, SmartLockInitialState) {
 TEST_F(LoginAuthUserViewAuthFactorsUnittest, VerifySmartLockArrowTapCallback) {
   auto user = CreateUser("user@domain.com");
   InitializeViewForUser(user);
-  ui::ScopedAnimationDurationScaleMode non_zero_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
+  gfx::ScopedAnimationDurationScaleMode non_zero_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
   GetSessionControllerClient()->SetSessionState(
       session_manager::SessionState::LOCKED);
   Shell::Get()->login_screen_controller()->ShowLockScreen();

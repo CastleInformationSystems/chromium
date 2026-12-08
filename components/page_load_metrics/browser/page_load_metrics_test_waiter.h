@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <unordered_set>
+#include <vector>
 
 #include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
@@ -41,6 +42,8 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
     kRequestAnimationFrameAfterBackForwardCacheRestore = 1 << 11,
     kFirstScrollDelay = 1 << 12,
     kSoftNavigationCountUpdated = 1 << 13,
+    kMonotonicFirstPaint = 1 << 14,
+    kMonotonicFirstContentfulPaint = 1 << 15,
   };
 
   // Identify which frame the layout shift happens.
@@ -52,8 +55,8 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
   };
 
   explicit PageLoadMetricsTestWaiter(content::WebContents* web_contents);
-  explicit PageLoadMetricsTestWaiter(content::WebContents* web_contents,
-                                     const char* observer_name_);
+  PageLoadMetricsTestWaiter(content::WebContents* web_contents,
+                            const char* observer_name);
 
   ~PageLoadMetricsTestWaiter() override;
 
@@ -77,9 +80,9 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
   // TODO(skobes): Unify this API with AddMainFrameIntersectionExpectation.
   void SetMainFrameIntersectionExpectation();
 
-  // Indicates that we expect at least one notification for the
-  // main frame image ad rectangles update, with any rect allowed.
-  void SetMainFrameImageAdRectsExpectation();
+  // Indicates that we expect at least one notification for the main frame ad
+  // rectangles update, with any rect allowed.
+  void SetMainFrameAdRectsExpectation();
 
   // Add a main frame viewport intersection expectation. Expects that the
   // mainframe receives its viewport rectangle in the main frame document's
@@ -103,14 +106,11 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
       int expected_minimum_complete_resources);
 
   // Add aggregate received resource bytes expectation.
-  void AddMinimumNetworkBytesExpectation(int expected_minimum_network_bytes);
+  void AddMinimumNetworkBytesExpectation(
+      base::ByteCount expected_minimum_network_bytes);
 
   // Add aggregate time spent in cpu for page expectation.
   void AddMinimumAggregateCpuTimeExpectation(base::TimeDelta minimum);
-
-  // Inserts `routing_id` into `expected_.memory_update_frame_ids_`, the set of
-  // frame routing IDs expected to receive a memory measurement update.
-  void AddMemoryUpdateExpectation(content::GlobalRenderFrameHostId routing_id);
 
   // Adds all |blink::LoadingBehaviorFlag|s set in |behavior_flags| to the
   // set of expected behaviors.
@@ -128,11 +128,7 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
 
   void AddSoftNavigationCountExpectation(int expected_count);
 
-  void AddSoftNavigationImageLCPExpectation(
-      int expected_soft_nav_image_lcp_update);
-
-  void AddSoftNavigationTextLCPExpectation(
-      int expected_soft_nav_text_lcp_update);
+  void AddSoftNavigationLargestContentfulPaintExpectation(int expected_count);
 
   // Add a main/sub frame layout shift expectation.
   void AddPageLayoutShiftExpectation(
@@ -149,17 +145,19 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
   // Whether the given WebFeature was observed in the page.
   bool DidObserveWebFeature(blink::mojom::WebFeature feature) const;
 
-  // Whether the given image ad rect was observed in the page.
-  bool DidObserveMainFrameImageAdRect(const gfx::Rect& rect) const;
+  // Whether the given ad rect was observed in the page.
+  bool DidObserveMainFrameAdRect(const gfx::Rect& rect) const;
 
   // Waits for PageLoadMetrics events that match the fields set by the add
   // expectation methods. All matching fields must be set to end this wait.
   // All expectations are reset when the wait ends.
   void Wait();
 
-  int64_t current_network_bytes() const { return current_network_bytes_; }
+  base::ByteCount current_network_bytes() const {
+    return current_network_bytes_;
+  }
 
-  int64_t current_network_body_bytes() const {
+  base::ByteCount current_network_body_bytes() const {
     return current_network_body_bytes_;
   }
 
@@ -244,14 +242,18 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
   void OnTimingUpdated(content::RenderFrameHost* subframe_rfh,
                        const page_load_metrics::mojom::PageLoadTiming& timing);
 
-  void OnSoftNavigationMetricsUpdated(
-      const page_load_metrics::mojom::SoftNavigationMetrics&
-          soft_navigation_metrics);
+  // Invoked when a soft navigation is detected by the
+  // PageLoadMetricsUpdateDispatcher.
+  void OnSoftNavigation();
+
+  // Invoked when one or more soft LCPs are detected by the
+  // PageLoadMetricsUpdateDispatcher.
+  void OnSoftNavigationLargestContentfulPaint(uint64_t num_soft_lcps);
 
   // Updates observed page fields when a input timing update is received by the
   // MetricsWebContentsObserver. Stops waiting if expectations are satsfied
   // after update.
-  void OnPageInputTimingUpdated(uint64_t num_interactions);
+  void OnPageEventTimingUpdated(uint64_t num_interactions);
 
   // Updates observed page fields when a timing update is received by the
   // MetricsWebContentsObserver. Stops waiting if expectations are satsfied
@@ -298,16 +300,13 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
   void OnMainFrameViewportRectChanged(
       const gfx::Rect& main_frame_viewport_rect);
 
-  void OnMainFrameImageAdRectsChanged(
-      const base::flat_map<int, gfx::Rect>& main_frame_image_ad_rects);
+  void OnMainFrameAdRectsChanged(
+      const base::flat_map<int, gfx::Rect>& main_frame_ad_rects);
 
   void OnDidFinishSubFrameNavigation(
       content::NavigationHandle* navigation_handle);
 
   void OnComplete(const mojom::PageLoadTiming& timing);
-
-  // Called when V8 per-frame memory usage updates are available.
-  void OnV8MemoryChanged(const std::vector<MemoryUpdate>& memory_updates);
 
   void OnTrackerCreated(page_load_metrics::PageLoadTracker* tracker) override;
 
@@ -325,16 +324,14 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
   bool SubframeDataExpectationsSatisfied() const;
   bool MainFrameIntersectionExpectationsSatisfied() const;
   bool MainFrameViewportRectExpectationsSatisfied() const;
-  bool MainFrameImageAdRectsExpectationsSatisfied() const;
-  bool MemoryUpdateExpectationsSatisfied() const;
+  bool MainFrameAdRectsExpectationsSatisfied() const;
   bool LayoutShiftExpectationsSatisfied() const;
   bool NumInteractionsExpectationsSatisfied() const;
   bool NumLargestContentfulPaintImageSatisfied() const;
   bool NumLargestContentfulPaintTextSatisfied() const;
   bool LargestContentfulPaintGreaterThanExpectationSatisfied() const;
   bool SoftNavigationCountExpectationSatisfied() const;
-  bool SoftNavigationImageLCPExpectationSatisfied() const;
-  bool SoftNavigationTextLCPExpectationSatisfied() const;
+  bool SoftNavigationLargestContentfulPaintExpectationSatisfied() const;
 
   void AddObserver(page_load_metrics::PageLoadTracker* tracker);
 
@@ -354,12 +351,9 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
     bool subframe_data_ = false;
     std::set<gfx::Size, FrameSizeComparator> frame_sizes_;
     bool did_set_main_frame_intersection_ = false;
-    bool did_observed_main_frame_image_ad_rects_ = false;
+    bool did_observed_main_frame_ad_rects_ = false;
     std::vector<gfx::Rect> main_frame_intersections_;
     std::optional<gfx::Rect> main_frame_viewport_rect_;
-    std::unordered_set<content::GlobalRenderFrameHostId,
-                       content::GlobalRenderFrameHostIdHasher>
-        memory_update_frame_ids_;
     uint64_t num_layout_shifts_ = 0;
     bool on_complete_ = false;
   };
@@ -367,16 +361,16 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
   State observed_;
 
   int current_complete_resources_ = 0;
-  int64_t current_network_bytes_ = 0;
+  base::ByteCount current_network_bytes_;
 
-  // The last observed main frame image ad rectangle for each image id. This
-  // doesn't get reset in `ResetExpectations`.
-  base::flat_map<int, gfx::Rect> main_frame_image_ad_rects_;
+  // The last observed main frame ad rectangle for each id. This doesn't
+  // get reset in `ResetExpectations`.
+  base::flat_map<int, gfx::Rect> main_frame_ad_rects_;
 
   // Network body bytes are only counted for complete resources.
-  int64_t current_network_body_bytes_ = 0;
+  base::ByteCount current_network_body_bytes_;
   int expected_minimum_complete_resources_ = 0;
-  int expected_minimum_network_bytes_ = 0;
+  base::ByteCount expected_minimum_network_bytes_;
 
   // Total time spent int the cpu aggregated across the frames on the page.
   base::TimeDelta current_aggregate_cpu_time_;
@@ -398,13 +392,8 @@ class PageLoadMetricsTestWaiter : public MetricsLifecycleObserver {
   uint64_t expected_soft_navigation_count_ = 0;
   uint64_t current_soft_navigation_count_ = 0;
 
-  uint64_t expected_soft_navigation_image_lcp_update_ = 0;
-  uint64_t observed_soft_navigation_image_lcp_update_ = 0;
-  uint64_t observed_soft_navigation_image_lcp_ = 0;
-
-  uint64_t expected_soft_navigation_text_lcp_update_ = 0;
-  uint64_t observed_soft_navigation_text_lcp_update_ = 0;
-  uint64_t observed_soft_navigation_text_lcp_ = 0;
+  uint64_t expected_num_soft_navigation_largest_contentful_paint_ = 0;
+  uint64_t current_num_soft_navigation_largest_contentful_paint_ = 0;
 
   double expected_min_largest_contentful_paint_ = -1.0;
   double observed_largest_contentful_paint_ = 0.0;

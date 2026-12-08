@@ -61,8 +61,9 @@ class SyncableServiceBasedBridge : public DataTypeSyncBridge {
   std::unique_ptr<DataBatch> GetDataForCommit(
       StorageKeyList storage_keys) override;
   std::unique_ptr<DataBatch> GetAllDataForDebugging() override;
-  std::string GetClientTag(const EntityData& entity_data) override;
-  std::string GetStorageKey(const EntityData& entity_data) override;
+  std::string GetClientTag(const EntityData& entity_data) const override;
+  std::string GetStorageKey(const EntityData& entity_data) const override;
+  bool IsEntityDataValid(const EntityData& entity_data) const override;
   bool SupportsGetClientTag() const override;
   bool SupportsGetStorageKey() const override;
   ConflictResolution ResolveConflict(
@@ -88,6 +89,12 @@ class SyncableServiceBasedBridge : public DataTypeSyncBridge {
                                 std::unique_ptr<MetadataBatch> metadata_batch);
   void OnSyncableServiceReady(std::unique_ptr<MetadataBatch> metadata_batch);
   [[nodiscard]] std::optional<ModelError> StartSyncableService();
+  void ProcessRemoteDelete(const EntityChange& change,
+                           DataTypeStore::WriteBatch* batch,
+                           SyncChangeList* output_sync_change_list);
+  void ProcessRemoteAddOrUpdate(const EntityChange& change,
+                                DataTypeStore::WriteBatch* batch,
+                                SyncChangeList* output_sync_change_list);
   SyncChangeList StoreAndConvertRemoteChanges(
       std::unique_ptr<MetadataChangeList> metadata_change_list,
       EntityChangeList input_entity_change_list);

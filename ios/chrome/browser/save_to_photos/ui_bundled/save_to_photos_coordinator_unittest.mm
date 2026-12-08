@@ -7,11 +7,14 @@
 #import <StoreKit/StoreKit.h>
 
 #import "base/apple/foundation_util.h"
-#import "base/test/task_environment.h"
 #import "components/signin/public/identity_manager/identity_test_environment.h"
+#import "components/test/ios/test_utils.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_configuration.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_coordinator.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_coordinator_delegate.h"
+#import "ios/chrome/browser/authentication/add_account_signin/coordinator/add_account_signin_coordinator.h"
+#import "ios/chrome/browser/authentication/add_account_signin/public/add_account_signin_enums.h"
+#import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/photos/model/photos_service_factory.h"
 #import "ios/chrome/browser/save_to_photos/ui_bundled/save_to_photos_coordinator.h"
@@ -21,11 +24,11 @@
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/google_one_commands.h"
 #import "ios/chrome/browser/shared/public/commands/manage_storage_alert_commands.h"
 #import "ios/chrome/browser/shared/public/commands/save_to_photos_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
@@ -38,6 +41,7 @@
 #import "ios/chrome/browser/store_kit/model/store_kit_coordinator.h"
 #import "ios/chrome/test/fakes/fake_ui_view_controller.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
+#import "ios/web/public/test/web_task_environment.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
@@ -80,11 +84,10 @@ class SaveToPhotosCoordinatorTest : public PlatformTest {
     [browser_->GetCommandDispatcher()
         startDispatchingToTarget:mock_snackbar_commands_handler_
                      forProtocol:@protocol(SnackbarCommands)];
-    mock_application_commands_handler_ =
-        OCMStrictProtocolMock(@protocol(ApplicationCommands));
+    mock_scene_handler_ = OCMStrictProtocolMock(@protocol(SceneCommands));
     [browser_->GetCommandDispatcher()
-        startDispatchingToTarget:mock_application_commands_handler_
-                     forProtocol:@protocol(ApplicationCommands)];
+        startDispatchingToTarget:mock_scene_handler_
+                     forProtocol:@protocol(SceneCommands)];
     mock_settings_commands_handler_ =
         OCMStrictProtocolMock(@protocol(SettingsCommands));
     [browser_->GetCommandDispatcher()
@@ -105,18 +108,16 @@ class SaveToPhotosCoordinatorTest : public PlatformTest {
     OCMStub([mock_save_to_photos_mediator_ alloc])
         .andReturn(mock_save_to_photos_mediator_);
     OCMStub([mock_save_to_photos_mediator_
-                    initWithPhotosService:reinterpret_cast<PhotosService*>(
-                                              [OCMArg anyPointer])
-                              prefService:reinterpret_cast<PrefService*>(
-                                              [OCMArg anyPointer])
-                    accountManagerService:reinterpret_cast<
-                                              ChromeAccountManagerService*>(
-                                              [OCMArg anyPointer])
-                          identityManager:reinterpret_cast<
-                                              signin::IdentityManager*>(
-                                              [OCMArg anyPointer])
+                    initWithPhotosService:ios::OCM::AnyPointer<PhotosService>()
+                              prefService:ios::OCM::AnyPointer<PrefService>()
+                    accountManagerService:ios::OCM::AnyPointer<
+                                              ChromeAccountManagerService>()
+                    authenticationService:ios::OCM::AnyPointer<
+                                              AuthenticationService>()
+                          identityManager:ios::OCM::AnyPointer<
+                                              signin::IdentityManager>()
                 manageStorageAlertHandler:[OCMArg any]
-                       applicationHandler:[OCMArg any]
+                             sceneHandler:[OCMArg any]
                          googleOneHandler:[OCMArg any]])
         .andReturn(mock_save_to_photos_mediator_);
   }
@@ -132,13 +133,22 @@ class SaveToPhotosCoordinatorTest : public PlatformTest {
     OCMStub([mock_account_picker_coordinator_
                 initWithBaseViewController:base_view_controller_
                                    browser:browser_.get()
-                             configuration:expected_configuration])
+                             configuration:expected_configuration
+                               accessPoint:signin_metrics::AccessPoint::
+                                               kSaveToPhotosIos])
         .andReturn(mock_account_picker_coordinator_);
     OCMStub([mock_account_picker_coordinator_ viewController])
         .andReturn(view_controller);
   }
 
   void TearDown() final {
+    EXPECT_OCMOCK_VERIFY(mock_save_to_photos_commands_handler_);
+    EXPECT_OCMOCK_VERIFY(mock_snackbar_commands_handler_);
+    EXPECT_OCMOCK_VERIFY(mock_scene_handler_);
+    EXPECT_OCMOCK_VERIFY(mock_settings_commands_handler_);
+    EXPECT_OCMOCK_VERIFY(mock_google_one_commands_handler_);
+    EXPECT_OCMOCK_VERIFY(mock_save_to_photos_mediator_);
+    EXPECT_OCMOCK_VERIFY(mock_account_picker_coordinator_);
     [mock_save_to_photos_mediator_ stopMocking];
     [mock_account_picker_coordinator_ stopMocking];
     PlatformTest::TearDown();
@@ -160,7 +170,7 @@ class SaveToPhotosCoordinatorTest : public PlatformTest {
         browser_->GetWebStateList()->GetActiveWebState());
   }
 
-  base::test::TaskEnvironment task_environment_;
+  web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
   std::unique_ptr<TestBrowser> browser_;
   FakeUIViewController* base_view_controller_;
@@ -169,7 +179,7 @@ class SaveToPhotosCoordinatorTest : public PlatformTest {
   id mock_account_picker_coordinator_;
   id mock_save_to_photos_commands_handler_;
   id mock_snackbar_commands_handler_;
-  id mock_application_commands_handler_;
+  id mock_scene_handler_;
   id mock_settings_commands_handler_;
   id mock_google_one_commands_handler_;
 };
@@ -197,10 +207,12 @@ TEST_F(SaveToPhotosCoordinatorTest, StartsAndDisconnectsMediator) {
               initWithPhotosService:photosService
                         prefService:prefService
               accountManagerService:accountManagerService
+              authenticationService:ios::OCM::AnyPointer<
+                                        AuthenticationService>()
                     identityManager:identityManager
           manageStorageAlertHandler:static_cast<id<ManageStorageAlertCommands>>(
                                         browser_->GetCommandDispatcher())
-                 applicationHandler:static_cast<id<ApplicationCommands>>(
+                       sceneHandler:static_cast<id<SceneCommands>>(
                                         browser_->GetCommandDispatcher())
                    googleOneHandler:static_cast<id<GoogleOneCommands>>(
                                         browser_->GetCommandDispatcher())])
@@ -408,57 +420,6 @@ TEST_F(SaveToPhotosCoordinatorTest, ShowsAndHidesAccountPicker) {
   [static_cast<id<SaveToPhotosMediatorDelegate>>(coordinator)
       hideAccountPicker];
   EXPECT_OCMOCK_VERIFY(mock_account_picker_coordinator_);
-
-  [coordinator stop];
-}
-
-// Tests that the SaveToPhotosCoordinator shows the Add account view when the
-// Account picker requires it.
-TEST_F(SaveToPhotosCoordinatorTest, ShowsAddAccount) {
-  SetUpMediatorStub();
-  AccountPickerConfiguration* account_picker_configuration =
-      [[AccountPickerConfiguration alloc] init];
-  FakeUIViewController* account_picker_view_controller =
-      [[FakeUIViewController alloc] init];
-  SetUpAccountPickerCoordinatorStub(account_picker_configuration,
-                                    account_picker_view_controller);
-
-  SaveToPhotosCoordinator* coordinator = CreateSaveToPhotosCoordinator();
-  [coordinator start];
-
-  ASSERT_TRUE([coordinator
-      conformsToProtocol:@protocol(AccountPickerCoordinatorDelegate)]);
-
-  // Expect that a ShowSigninCommand will be dispatched to present the Add
-  // account view on top of the account picker view.
-  id<SystemIdentity> added_identity = [FakeSystemIdentity fakeIdentity1];
-  OCMExpect([mock_application_commands_handler_
-              showSignin:[OCMArg checkWithBlock:^BOOL(
-                                     ShowSigninCommand* command) {
-                if (command) {
-                  command.completion(SigninCoordinatorResultSuccess,
-                                     added_identity);
-                }
-                EXPECT_EQ(AuthenticationOperation::kAddAccount,
-                          command.operation);
-                EXPECT_FALSE(command.identity);
-                EXPECT_EQ(signin_metrics::AccessPoint::kSaveToPhotosIos,
-                          command.accessPoint);
-                EXPECT_EQ(
-                    signin_metrics::PromoAction::PROMO_ACTION_NO_SIGNIN_PROMO,
-                    command.promoAction);
-                return YES;
-              }]
-      baseViewController:account_picker_view_controller]);
-
-  // Ask the SaveToPhotosCoordinator to open the Add account view and verify the
-  // ShowSigninCommand was dispatched.
-  [static_cast<id<AccountPickerCoordinatorDelegate>>(coordinator)
-          accountPickerCoordinator:mock_account_picker_coordinator_
-      openAddAccountWithCompletion:^(id<SystemIdentity> identity) {
-        EXPECT_EQ(added_identity, identity);
-      }];
-  EXPECT_OCMOCK_VERIFY(mock_application_commands_handler_);
 
   [coordinator stop];
 }

@@ -27,6 +27,7 @@
 #include "third_party/blink/public/platform/web_text_input_info.h"
 #include "third_party/blink/renderer/platform/graphics/lcd_text_preference.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
+#include "third_party/blink/renderer/platform/scheduler/public/widget_scheduler.h"
 #include "third_party/blink/renderer/platform/text/text_direction.h"
 #include "third_party/blink/renderer/platform/timer.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
@@ -65,20 +66,16 @@ class WidgetBaseClient;
 class WidgetInputHandlerManager;
 class WidgetCompositor;
 
-namespace scheduler {
-class WidgetScheduler;
-}
-
 // This class is the foundational class for all widgets that blink creates.
 // (WebPagePopupImpl, WebFrameWidgetImpl) will contain an instance of this
 // class. For simplicity purposes this class will be a member of those classes.
 //
 // Co-orindates handled in this class can be in the "blink coordinate space"
 // which is scaled DSF baked in.
-class PLATFORM_EXPORT WidgetBase
-    : public mojom::blink::Widget,
-      public LayerTreeViewDelegate,
-      public mojom::blink::RenderInputRouterClient {
+class PLATFORM_EXPORT WidgetBase : public mojom::blink::Widget,
+                                   public LayerTreeViewDelegate,
+                                   public mojom::blink::RenderInputRouterClient,
+                                   public scheduler::WidgetScheduler::Delegate {
  public:
   WidgetBase(
       WidgetBaseClient* client,
@@ -120,7 +117,7 @@ class PLATFORM_EXPORT WidgetBase
   // function won't block on doing the release in the compositor thread.
   void Shutdown(bool delay_release);
 
-  void DidFirstVisuallyNonEmptyPaint(base::TimeTicks&);
+  void OnFirstContentfulPaint(const base::TimeTicks& first_paint_time);
 
   // Set the compositor as visible. If |visible| is true, then the compositor
   // will request a new layer frame sink, begin producing frames from the
@@ -142,9 +139,8 @@ class PLATFORM_EXPORT WidgetBase
   // mojom::blink::RenderInputRouterClient overrides;
   void GetWidgetInputHandler(
       mojo::PendingReceiver<mojom::blink::WidgetInputHandler> request,
-      mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> host) override;
-  void GetWidgetInputHandlerForInputOnViz(
-      mojo::PendingReceiver<mojom::blink::WidgetInputHandler> request) override;
+      mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> host,
+      bool from_viz) override;
   void ShowContextMenu(ui::mojom::blink::MenuSourceType source_type,
                        const gfx::Point& location) override;
   void BindInputTargetClient(
@@ -183,6 +179,7 @@ class PLATFORM_EXPORT WidgetBase
       cc::PaintHoldingReason reason,
       std::optional<cc::PaintHoldingCommitTrigger> trigger) override;
   void OnCommitRequested() override;
+  void WillBeginImplCommit() override;
   void DidBeginMainFrame() override;
   void RequestNewLayerTreeFrameSink(
       LayerTreeFrameSinkCallback callback) override;
@@ -209,6 +206,10 @@ class PLATFORM_EXPORT WidgetBase
   void ScheduleAnimationForWebTests() override;
   std::unique_ptr<cc::RenderFrameMetadataObserver> CreateRenderFrameObserver()
       override;
+
+  // scheduler::WidgetScheduler::Delegate overrides:
+  void RequestBeginMainFrameNotExpected(bool) override;
+  bool AreMainFramesPausedOrDeferred() const override;
 
   cc::AnimationHost* AnimationHost() const;
   cc::AnimationTimeline* ScrollAnimationTimeline() const;
@@ -249,7 +250,8 @@ class PLATFORM_EXPORT WidgetBase
 
   // Posts a task with the given delay, then calls ScheduleAnimation() on the
   // WidgetBaseClient.
-  void RequestAnimationAfterDelay(const base::TimeDelta& delay);
+  void RequestAnimationAfterDelay(const base::TimeDelta& delay,
+                                  bool urgent = false);
 
   void ShowVirtualKeyboard();
   void UpdateSelectionBounds();
@@ -270,7 +272,8 @@ class PLATFORM_EXPORT WidgetBase
                          const Vector<ui::ImeTextSpan>& ime_text_spans,
                          const gfx::Range& replacement_range,
                          int selection_start,
-                         int selection_end);
+                         int selection_end,
+                         mojom::blink::ImeState ime_state);
   void ImeCommitText(const String& text,
                      const Vector<ui::ImeTextSpan>& ime_text_spans,
                      const gfx::Range& replacement_range,
@@ -278,7 +281,7 @@ class PLATFORM_EXPORT WidgetBase
   void ImeFinishComposingText(bool keep_selection);
   bool IsForProvisionalFrame();
   void FlushInputProcessedCallback();
-  void CancelCompositionForPepper();
+  void CancelComposition();
 
   void RequestPresentationAfterScrollAnimationEnd(
       mojom::blink::Widget::ForceRedrawCallback callback);
@@ -406,6 +409,10 @@ class PLATFORM_EXPORT WidgetBase
   // Helper to get the non-emulated device scale factor.
   float GetOriginalDeviceScaleFactor() const;
 
+  // Indicates a change in scheduling needs that should be forwarded to viz.
+  void RequestEfficientScheduling(
+      bool prefer_efficient_scheduling) const override;
+
  private:
   static void AssertAreCompatible(const WidgetBase& a, const WidgetBase& b);
 
@@ -432,25 +439,28 @@ class PLATFORM_EXPORT WidgetBase
   // Called after the delay given in `RequestAnimationAfterDelay()`.
   void RequestAnimationAfterDelayTimerFired(TimerBase*);
 
+  // Mojo interfaces and params for a new LayerTreeFrameSink.
+  struct NewLayerTreeFrameSinkParams {
+    KURL url;
+    mojo::PendingReceiver<viz::mojom::blink::CompositorFrameSink>
+        compositor_frame_sink_receiver;
+    mojo::PendingRemote<viz::mojom::blink::CompositorFrameSinkClient>
+        compositor_frame_sink_client;
+    mojo::PendingReceiver<cc::mojom::blink::RenderFrameMetadataObserverClient>
+        render_frame_metadata_observer_client_receiver;
+    mojo::PendingRemote<cc::mojom::blink::RenderFrameMetadataObserver>
+        render_frame_metadata_observer_remote;
+    std::unique_ptr<RenderFrameMetadataObserverImpl>
+        render_frame_metadata_observer;
+    std::unique_ptr<cc::mojo_embedder::AsyncLayerTreeFrameSink::InitParams>
+        embedder_params;
+    LayerTreeFrameSinkCallback callback;
+  };
+
   // Finishes the call to RequestNewLayerTreeFrameSink() once the
   // |gpu_channel_host| is available.
-  // TODO(crbug.com/1278147): Clean up these parameters using either a struct or
-  // saving on WidgetBase if kEstablishGpuChannelAsync launches.
   void FinishRequestNewLayerTreeFrameSink(
-      const KURL& url,
-      mojo::PendingReceiver<viz::mojom::blink::CompositorFrameSink>
-          compositor_frame_sink_receiver,
-      mojo::PendingRemote<viz::mojom::blink::CompositorFrameSinkClient>
-          compositor_frame_sink_client,
-      mojo::PendingReceiver<cc::mojom::blink::RenderFrameMetadataObserverClient>
-          render_frame_metadata_observer_client_receiver,
-      mojo::PendingRemote<cc::mojom::blink::RenderFrameMetadataObserver>
-          render_frame_metadata_observer_remote,
-      std::unique_ptr<RenderFrameMetadataObserverImpl>
-          render_frame_metadata_observer,
-      std::unique_ptr<cc::mojo_embedder::AsyncLayerTreeFrameSink::InitParams>
-          params,
-      LayerTreeFrameSinkCallback callback,
+      NewLayerTreeFrameSinkParams params,
       scoped_refptr<gpu::GpuChannelHost> gpu_channel_host);
 
   // This will do exactly one of these, depending on the params:
@@ -604,7 +614,7 @@ class PLATFORM_EXPORT WidgetBase
   // until a WidgetInputHandlerHost is bound which only happens after Browser
   // side `WidgetInputHandler` call is received.
   std::optional<mojo::PendingReceiver<mojom::blink::WidgetInputHandler>>
-      pending_widget_input_handler_ = std::nullopt;
+      pending_viz_widget_input_handler_ = std::nullopt;
 
   base::WeakPtrFactory<WidgetBase> weak_ptr_factory_{this};
 };

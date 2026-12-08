@@ -9,21 +9,19 @@ import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.UI_TH
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
-import android.os.Build;
 import android.view.ContextThemeWrapper;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.StyleRes;
 
 import org.chromium.base.ResettersForTesting;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 
-import java.util.LinkedHashSet;
-
 /** Helper methods for supporting night mode. */
+@NullMarked
 public class NightModeUtils {
-    private static Boolean sNightModeSupportedForTest;
+    private static @Nullable Boolean sNightModeSupportedForTest;
 
     /**
      * @return Whether night mode is supported.
@@ -35,21 +33,18 @@ public class NightModeUtils {
 
     /**
      * Updates configuration for night mode to ensure night mode settings are applied properly.
-     * Should be called anytime the Activity's configuration changes (e.g. from
-     * {@link Activity#onConfigurationChanged(Configuration)}) if uiMode was not overridden on
-     * the configuration during activity initialization
-     * (see {@link #applyOverridesForNightMode(NightModeStateProvider, Configuration)}).
+     * Should be called anytime the Activity's configuration changes (e.g. from {@link
+     * Activity#onConfigurationChanged(Configuration)}) if uiMode was not overridden on the
+     * configuration during activity initialization (see {@link
+     * #applyOverridesForNightMode(NightModeStateProvider, Configuration)}).
+     *
      * @param activity The {@link Activity} that needs to be updated.
      * @param inNightMode Whether night mode should be set on the activity.
-     * @param newConfig The new {@link Configuration} from
-     *                  {@link Activity#onConfigurationChanged(Configuration)}.
-     * @param themeResIds An ordered set of {@link StyleRes} of the themes applied to the activity.
+     * @param newConfig The new {@link Configuration} from {@link
+     *     Activity#onConfigurationChanged(Configuration)}.
      */
     public static void updateConfigurationForNightMode(
-            Activity activity,
-            boolean inNightMode,
-            Configuration newConfig,
-            LinkedHashSet<Integer> themeResIds) {
+            Activity activity, boolean inNightMode, Configuration newConfig) {
         final int uiNightMode =
                 inNightMode ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
 
@@ -57,16 +52,7 @@ public class NightModeUtils {
 
         // Rebase the theme against the new configuration, so the attributes get resolved to the
         // correct colors based on the night mode setting. See https://crbug.com/1280540.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            activity.getTheme().rebase();
-        } else {
-            // Theme#rebase() is only available on APIs 29+ and the support library of the method
-            // isn't guaranteed to succeed on older versions. So, we manually re-apply all the
-            // cached styles.
-            for (Integer themeResId : themeResIds) {
-                activity.getTheme().applyStyle(themeResId, true);
-            }
-        }
+        activity.getTheme().rebase();
     }
 
     /**
@@ -121,7 +107,7 @@ public class NightModeUtils {
     public static @ThemeType int getThemeSetting() {
         int userSetting = ChromeSharedPreferences.getInstance().readInt(UI_THEME_SETTING, -1);
         if (userSetting == -1) {
-            return isNightModeDefaultToLight() ? ThemeType.LIGHT : ThemeType.SYSTEM_DEFAULT;
+            return ThemeType.SYSTEM_DEFAULT;
         } else {
             return userSetting;
         }
@@ -134,8 +120,7 @@ public class NightModeUtils {
      * @param theme The theme for which to return the title.
      * @return the title to display.
      */
-    public static @NonNull String getThemeSettingTitle(
-            @NonNull Context context, @ThemeType int theme) {
+    public static String getThemeSettingTitle(Context context, @ThemeType int theme) {
         switch (theme) {
             case ThemeType.DARK:
                 return context.getString(R.string.dark_mode);
@@ -150,12 +135,5 @@ public class NightModeUtils {
     public static void setNightModeSupportedForTesting(@Nullable Boolean nightModeSupported) {
         sNightModeSupportedForTest = nightModeSupported;
         ResettersForTesting.register(() -> sNightModeSupportedForTest = null);
-    }
-
-    /**
-     * @return Whether or not to default to the light theme.
-     */
-    public static boolean isNightModeDefaultToLight() {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q;
     }
 }

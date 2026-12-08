@@ -108,8 +108,13 @@ class NET_EXPORT CookieInclusionStatus {
     EXCLUDE_THIRD_PARTY_PHASEOUT = 25,
     // Cookie contains no content or only whitespace.
     EXCLUDE_NO_COOKIE_CONTENT = 26,
+    // Cookie is unpartitioned and being accessed from an anonymous context
+    EXCLUDE_ANONYMOUS_CONTEXT = 27,
+    // Cookie was set with an invalid Path attribute (path was modified during
+    // canonicalization, indicating the original path was malformed).
+    EXCLUDE_INVALID_PATH = 28,
     // This should be kept last.
-    MAX_EXCLUSION_REASON = EXCLUDE_NO_COOKIE_CONTENT
+    MAX_EXCLUSION_REASON = EXCLUDE_INVALID_PATH
   };
 
   // Reason to warn about a cookie. Any information contained in
@@ -308,7 +313,6 @@ class NET_EXPORT CookieInclusionStatus {
   CookieInclusionStatus& operator=(const CookieInclusionStatus& other);
 
   bool operator==(const CookieInclusionStatus& other) const;
-  bool operator!=(const CookieInclusionStatus& other) const;
 
   // Whether the status is to include the cookie, and has no other reasons for
   // exclusion.
@@ -428,8 +432,9 @@ class NET_EXPORT CookieInclusionStatus {
   ExemptionReason exemption_reason_ = ExemptionReason::kNone;
 };
 
-NET_EXPORT inline std::ostream& operator<<(std::ostream& os,
-                                           const CookieInclusionStatus status) {
+NET_EXPORT inline std::ostream& operator<<(
+    std::ostream& os,
+    const CookieInclusionStatus& status) {
   return os << status.GetDebugString();
 }
 

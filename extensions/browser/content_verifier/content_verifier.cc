@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -17,10 +17,10 @@
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/trace_event/typed_macros.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/storage_partition.h"
@@ -31,8 +31,10 @@
 #include "extensions/browser/extension_file_task_runner.h"
 #include "extensions/common/api/declarative_net_request/dnr_manifest_data.h"
 #include "extensions/common/constants.h"
+#include "extensions/common/extension_features.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/extension_l10n_util.h"
+#include "extensions/common/extension_resource.h"
 #include "extensions/common/file_util.h"
 #include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/common/manifest_handlers/content_scripts_handler.h"
@@ -49,31 +51,33 @@ namespace {
 ContentVerifier::TestObserver* g_content_verifier_test_observer = nullptr;
 using content_verifier_utils::CanonicalRelativePath;
 
-// This function converts paths like "//foo/bar", "./foo/bar", and
-// "/foo/bar" to "foo/bar". It also converts path separators to "/".
-base::FilePath NormalizeRelativePath(const base::FilePath& path) {
-  if (path.ReferencesParent())
-    return base::FilePath();
+// This function converts paths like "foo/bar", "./foo/bar", and "foo/x/../bar"
+// to "foo/bar". It also converts path separators to "/".
+base::FilePath NormalizeRelativePath(const base::FilePath& relative_path) {
+  CHECK(!relative_path.IsAbsolute());
 
-  std::vector<base::FilePath::StringType> parts = path.GetComponents();
-  if (parts.empty())
-    return base::FilePath();
+  base::FilePath relative_path_normalized =
+      content_verifier_utils::NormalizePathComponents(relative_path);
 
-  // Remove the first component if it is '.' or '/' or '//'.
-  const base::FilePath::StringType separators(
-      base::FilePath::kSeparators, base::FilePath::kSeparatorsLength);
-  if (!parts[0].empty() &&
-      (parts[0] == base::FilePath::kCurrentDirectory ||
-       parts[0].find_first_not_of(separators) == std::string::npos))
+  std::vector<base::FilePath::StringType> parts =
+      relative_path_normalized.GetComponents();
+
+  // Remove all parent directory components from the beginning of the path,
+  // since they're ignored when using the path in the request url, e.g.
+  // chrome-extension://<extension_id>/../foo/bar.html is resolved as
+  // chrome-extension://<extension_id>/foo/bar.html.
+  while (!parts.empty() && parts[0] == base::FilePath::kParentDirectory) {
     parts.erase(parts.begin());
+  }
 
   // Note that elsewhere we always normalize path separators to '/' so this
   // should work for all platforms.
   base::FilePath::StringType normalized_relative_path =
       base::JoinString(parts, base::FilePath::StringType(1, '/'));
   // Preserve trailing separator, if present.
-  if (path.EndsWithSeparator())
-    normalized_relative_path.append(1, '/');
+  if (relative_path.EndsWithSeparator() && !normalized_relative_path.empty()) {
+    normalized_relative_path.push_back('/');
+  }
   return base::FilePath(normalized_relative_path);
 }
 
@@ -85,9 +89,9 @@ std::unique_ptr<ContentVerifierIOData::ExtensionData> CreateIOData(
   if (source_type == ContentVerifierDelegate::VerifierSourceType::NONE)
     return nullptr;
 
-  // The browser image paths from the extension may not be relative (eg
-  // they might have leading '/' or './'), so we strip those to make
-  // comparing to actual relative paths work later on.
+  // The browser image paths from the extension might have '.' or '..'
+  // components, so we strip those to make comparing to actual relative
+  // paths work later on.
   std::set<base::FilePath> original_image_paths =
       delegate->GetBrowserImagePaths(extension);
   auto canonicalize_path = [](const base::FilePath& relative_path) {
@@ -101,23 +105,28 @@ std::unique_ptr<ContentVerifierIOData::ExtensionData> CreateIOData(
     result->canonical_browser_image_paths.insert(canonicalize_path(path));
   }
 
-  for (const std::string& script :
+  for (const ExtensionResource& script :
        BackgroundInfo::GetBackgroundScripts(extension)) {
     result->canonical_background_scripts_paths.insert(
-        canonicalize_path(extension->GetResource(script).relative_path()));
+        canonicalize_path(script.relative_path()));
   }
 
   if (BackgroundInfo::HasBackgroundPage(extension)) {
+    // Note: `NormalizeRelativePath` isn't necessary for relative paths that are
+    // retrieved from URLs since they don't start with a leading '/', and don't
+    // have any '.' or '..' components.
     result->canonical_background_page_path =
-        canonicalize_path(extensions::file_util::ExtensionURLToRelativeFilePath(
-            BackgroundInfo::GetBackgroundURL(extension)));
+        content_verifier_utils::CanonicalizeRelativePath(
+            extensions::file_util::ExtensionURLToRelativeFilePath(
+                BackgroundInfo::GetBackgroundURL(extension)));
   }
 
   if (BackgroundInfo::IsServiceWorkerBased(extension)) {
-    const std::string& script_path =
-        BackgroundInfo::GetBackgroundServiceWorkerScript(extension);
     result->canonical_service_worker_script_path =
-        canonicalize_path(extension->GetResource(script_path).relative_path());
+        content_verifier_utils::CanonicalizeRelativePath(
+            file_util::ExtensionURLToRelativeFilePath(
+                BackgroundInfo::GetBackgroundServiceWorkerScriptURL(
+                    extension)));
   }
 
   for (const std::unique_ptr<UserScript>& script :
@@ -137,10 +146,19 @@ std::unique_ptr<ContentVerifierIOData::ExtensionData> CreateIOData(
   }
 
   result->version = extension->version();
+  result->extension_root = extension->path();
   result->manifest_version = extension->manifest_version();
   result->source_type = source_type;
 
   return result;
+}
+
+base::FilePath GetExtensionRootToUse(const base::FilePath& extension_root) {
+  return base::FeatureList::IsEnabled(
+             extensions_features::
+                 kExtensionContentVerificationUsesExtensionRoot)
+             ? extension_root
+             : base::FilePath();
 }
 
 }  // namespace
@@ -148,21 +166,24 @@ std::unique_ptr<ContentVerifierIOData::ExtensionData> CreateIOData(
 struct ContentVerifier::CacheKey {
   CacheKey(const ExtensionId& extension_id,
            const base::Version& version,
+           const base::FilePath& extension_root,
            bool needs_force_missing_computed_hashes_creation)
       : extension_id(extension_id),
         version(version),
+        extension_root(GetExtensionRootToUse(extension_root)),
         needs_force_missing_computed_hashes_creation(
             needs_force_missing_computed_hashes_creation) {}
 
   bool operator<(const CacheKey& other) const {
-    return std::tie(extension_id, version,
+    return std::tie(extension_id, version, extension_root,
                     needs_force_missing_computed_hashes_creation) <
-           std::tie(other.extension_id, other.version,
+           std::tie(other.extension_id, other.version, other.extension_root,
                     other.needs_force_missing_computed_hashes_creation);
   }
 
   ExtensionId extension_id;
   base::Version version;
+  base::FilePath extension_root;
   // TODO(lazyboy): This shouldn't be necessary as key. For the common
   // case, we'd only want to cache successful ContentHash instances regardless
   // of whether force creation was requested.
@@ -176,7 +197,7 @@ struct ContentVerifier::CacheKey {
 //
 // This class makes sure we do not have more than one ContentHash request in
 // flight for a particular version of an extension. If a call to retrieve an
-// extensions's ContentHash is made while another retieval for the same
+// extension's ContentHash is made while another retrieval for the same
 // version of the extension is in flight, this class will queue up the
 // callback(s) and respond to all of them when ContentHash is available.
 class ContentVerifier::HashHelper {
@@ -194,9 +215,11 @@ class ContentVerifier::HashHelper {
 
   // Cancels any ongoing computed_hashes.json disk write for an extension.
   void Cancel(const ExtensionId& extension_id,
-              const base::Version& extension_version) {
+              const base::Version& extension_version,
+              const base::FilePath& extension_root) {
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
-    auto callback_key = std::make_pair(extension_id, extension_version);
+    auto callback_key = std::make_tuple(extension_id, extension_version,
+                                        GetExtensionRootToUse(extension_root));
     auto iter = callback_infos_.find(callback_key);
     if (iter == callback_infos_.end())
       return;
@@ -214,7 +237,8 @@ class ContentVerifier::HashHelper {
                       ContentHashCallback callback) {
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
     auto callback_key =
-        std::make_pair(fetch_key.extension_id, fetch_key.extension_version);
+        std::make_tuple(fetch_key.extension_id, fetch_key.extension_version,
+                        GetExtensionRootToUse(fetch_key.extension_root));
     auto iter = callback_infos_.find(callback_key);
     if (iter != callback_infos_.end()) {
       iter->second.callbacks.push_back(std::move(callback));
@@ -241,7 +265,7 @@ class ContentVerifier::HashHelper {
   }
 
  private:
-  using CallbackKey = std::pair<ExtensionId, base::Version>;
+  using CallbackKey = std::tuple<ExtensionId, base::Version, base::FilePath>;
 
   class IsCancelledChecker
       : public base::RefCountedThreadSafe<IsCancelledChecker> {
@@ -318,6 +342,12 @@ class ContentVerifier::HashHelper {
       ContentVerifierDelegate::VerifierSourceType source_type,
       const IsCancelledCallback& is_cancelled,
       ContentHash::CreatedCallback created_callback) {
+    TRACE_EVENT("extensions.content_verifier.debug",
+                "HashHelper::ReadHashOnFileTaskRunner",
+                "fetch_key_extension_id", fetch_key.extension_id,
+                "fetch_key_extension_root", fetch_key.extension_root,
+                "fetch_key_extension_version",
+                fetch_key.extension_version.GetString());
     ContentHash::Create(
         std::move(fetch_key), source_type, is_cancelled,
         base::BindOnce(&HashHelper::ForwardToIO, std::move(created_callback)));
@@ -327,6 +357,10 @@ class ContentVerifier::HashHelper {
       const scoped_refptr<ContentHash> content_hash,
       const IsCancelledCallback& is_cancelled,
       ContentHash::CreatedCallback created_callback) {
+    TRACE_EVENT("extensions.content_verifier.debug",
+                "HashHelper::ForceBuildComputedHashesOnFileTaskRuner",
+                "hash_extension_id", content_hash->extension_id(),
+                "hash_extension_root", content_hash->extension_root());
     content_hash->ForceBuildComputedHashes(
         is_cancelled,
         base::BindOnce(&HashHelper::ForwardToIO, std::move(created_callback)));
@@ -336,18 +370,22 @@ class ContentVerifier::HashHelper {
                    const scoped_refptr<IsCancelledChecker>& checker,
                    scoped_refptr<ContentHash> content_hash,
                    bool was_cancelled) {
+    TRACE_EVENT("extensions.content_verifier.debug", "HashHelper::DidReadHash",
+                "hash_extension_id", content_hash->extension_id(),
+                "hash_extension_root", content_hash->extension_root(),
+                "was_cancelled", (was_cancelled ? "true" : "false"));
     DCHECK(checker);
     if (was_cancelled ||
         // The request might have been cancelled on IO after |content_hash| was
         // built.
         // TODO(lazyboy): Add a specific test case for this. See
-        // https://crbug.com/825470 for a likely example of this.
+        // https://crbug.com/41378691 for a likely example of this.
         checker->IsCancelled()) {
       return;
     }
 
     auto iter = callback_infos_.find(key);
-    CHECK(iter != callback_infos_.end(), base::NotFatalUntil::M130);
+    CHECK(iter != callback_infos_.end());
     auto& callback_info = iter->second;
 
     // Force creation of computed_hashes.json if all of the following are true:
@@ -376,6 +414,11 @@ class ContentVerifier::HashHelper {
                            const scoped_refptr<IsCancelledChecker>& checker,
                            scoped_refptr<ContentHash> content_hash,
                            bool was_cancelled) {
+    TRACE_EVENT("extensions.content_verifier.debug",
+                "HashHelper::CompleteDidReadHash", "hash_extension_id",
+                content_hash->extension_id(), "hash_extension_root",
+                content_hash->extension_root(), "was_cancelled",
+                (was_cancelled ? "true" : "false"));
     DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
     DCHECK(checker);
     if (was_cancelled ||
@@ -386,7 +429,7 @@ class ContentVerifier::HashHelper {
     }
 
     auto iter = callback_infos_.find(key);
-    CHECK(iter != callback_infos_.end(), base::NotFatalUntil::M130);
+    CHECK(iter != callback_infos_.end());
     auto& callback_info = iter->second;
 
     for (auto& callback : callback_info.callbacks)
@@ -438,41 +481,36 @@ class ContentVerifier::VerifiedFileTypeHelper {
     if (canonical_path_value == data_->canonical_service_worker_script_path) {
       return ContentVerifier::VerifiedFileType::kServiceWorkerScript;
     }
-    if (base::Contains(data_->canonical_background_scripts_paths,
-                       canonical_path_value)) {
+    if (data_->canonical_background_scripts_paths.contains(
+            canonical_path_value)) {
       return ContentVerifier::VerifiedFileType::kBackgroundScript;
     }
-    if (base::Contains(data_->canonical_content_scripts_paths,
-                       canonical_path_value)) {
+    if (data_->canonical_content_scripts_paths.contains(canonical_path_value)) {
       return ContentVerifier::VerifiedFileType::kContentScript;
     }
 
     const base::FilePath canonical_path(canonical_path_value.value());
 
     // JavaScript and HTML files should always be verified.
-    if (const auto ext = canonical_path.Extension(); !ext.empty()) {
-      std::string mime_type;
-      if (net::GetWellKnownMimeTypeFromExtension(ext.substr(1), &mime_type)) {
-        if (blink::IsSupportedJavascriptMimeType(mime_type)) {
-          return ContentVerifier::VerifiedFileType::kMiscJsFile;
-        }
+    std::string mime_type;
+    if (net::GetWellKnownMimeTypeFromFile(canonical_path, &mime_type)) {
+      if (blink::IsSupportedJavascriptMimeType(mime_type)) {
+        return ContentVerifier::VerifiedFileType::kMiscJsFile;
+      }
 
-        if (mime_type == "text/html") {
-          return ContentVerifier::VerifiedFileType::kMiscHtmlFile;
-        }
+      if (mime_type == "text/html") {
+        return ContentVerifier::VerifiedFileType::kMiscHtmlFile;
       }
     }
 
     // The browser re-writes image files during extension load, so they can't
     // be verified.
-    if (base::Contains(data_->canonical_browser_image_paths,
-                       canonical_path_value)) {
+    if (data_->canonical_browser_image_paths.contains(canonical_path_value)) {
       return ContentVerifier::VerifiedFileType::kNone;
     }
 
     // Skip indexed rulesets since these are generated.
-    if (base::Contains(data_->canonical_indexed_ruleset_paths,
-                       canonical_path_value)) {
+    if (data_->canonical_indexed_ruleset_paths.contains(canonical_path_value)) {
       return ContentVerifier::VerifiedFileType::kNone;
     }
 
@@ -526,6 +564,7 @@ ContentVerifier::ContentVerifier(
     : context_(context), delegate_(std::move(delegate)) {}
 
 ContentVerifier::~ContentVerifier() {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
 }
 
 void ContentVerifier::Start() {
@@ -559,6 +598,7 @@ void ContentVerifier::ShutdownOnIO() {
 scoped_refptr<ContentVerifyJob> ContentVerifier::CreateAndStartJobFor(
     const ExtensionId& extension_id,
     const base::FilePath& extension_root,
+    const base::Version& extension_version,
     const base::FilePath& relative_path,
     scoped_refptr<ContentVerifier> verifier) {
   base::FilePath normalized_unix_path = NormalizeRelativePath(relative_path);
@@ -566,7 +606,7 @@ scoped_refptr<ContentVerifyJob> ContentVerifier::CreateAndStartJobFor(
   // TODO(asargent) - we can probably get some good performance wins by having
   // a cache of ContentHashReader's that we hold onto past the end of each job.
   scoped_refptr<ContentVerifyJob> job = base::MakeRefCounted<ContentVerifyJob>(
-      extension_id, extension_root, normalized_unix_path);
+      extension_id, extension_version, extension_root, normalized_unix_path);
 
   // Priority set explicitly to avoid unwanted task priority inheritance.
   content::GetIOThreadTaskRunner({base::TaskPriority::USER_BLOCKING})
@@ -598,6 +638,12 @@ void ContentVerifier::CreateContentHash(
     const base::Version& extension_version,
     bool force_missing_computed_hashes_creation,
     ContentHashCallback callback) {
+  TRACE_EVENT("extensions.content_verifier.debug",
+              "ContentVerifier::CreateContentHash", "extension_id",
+              extension_id, "extension_root", extension_root,
+              "extension_version", extension_version.GetString(),
+              "force_missing_computed_hashes_creation",
+              (force_missing_computed_hashes_creation ? "true" : "false"));
   DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
   if (shutdown_on_io_) {
     return;
@@ -608,7 +654,7 @@ void ContentVerifier::CreateContentHash(
   DCHECK(data);
   ContentHash::FetchKey fetch_key =
       GetFetchKey(extension_id, extension_root, extension_version);
-  CacheKey cache_key(extension_id, extension_version,
+  CacheKey cache_key(extension_id, extension_version, extension_root,
                      force_missing_computed_hashes_creation);
   // Since |shutdown_on_io_| = false, GetOrCreateHashHelper() must return
   // non-nullptr instance of HashHelper.
@@ -622,13 +668,19 @@ void ContentVerifier::CreateContentHash(
 scoped_refptr<const ContentHash> ContentVerifier::GetCachedContentHash(
     const ExtensionId& extension_id,
     const base::Version& extension_version,
+    const base::FilePath& extension_root,
     bool force_missing_computed_hashes_creation) {
+  TRACE_EVENT("extensions.content_verifier.debug",
+              "ContentVerifier::GetCachedContentHash", "extension_id",
+              extension_id, "extension_version", extension_version.GetString(),
+              "force_missing_computed_hashes_creation",
+              (force_missing_computed_hashes_creation ? "true" : "false"));
   DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
   if (shutdown_on_io_) {
     return nullptr;
   }
 
-  CacheKey cache_key(extension_id, extension_version,
+  CacheKey cache_key(extension_id, extension_version, extension_root,
                      force_missing_computed_hashes_creation);
   auto cache_iter = cache_.find(cache_key);
   return cache_iter != cache_.end() ? cache_iter->second : nullptr;
@@ -644,6 +696,9 @@ void ContentVerifier::VerifyFailed(
     const std::vector<VerifiedFileType>& failed_file_types,
     int manifest_version,
     ContentVerifyJob::FailureReason reason) {
+  TRACE_EVENT("extensions.content_verifier.debug",
+              "ContentVerifier::VerifyFailed", "extension_id", extension_id,
+              "ContentVerifyJob::FailureReason", reason);
   if (!content::BrowserThread::CurrentlyOn(content::BrowserThread::UI)) {
     content::GetUIThreadTaskRunner({})->PostTask(
         FROM_HERE,
@@ -705,21 +760,6 @@ void ContentVerifier::VerifyFailed(
           "Extensions.ContentVerification.VerifyFailedOnFileTypeMV3",
           file_type);
     }
-
-    // TODO(crbug.com/325613709): Remove docs offline specific logging after a
-    // few milestones.
-    if (extension_id == extension_misc::kDocsOfflineExtensionId &&
-        manifest_version == 3) {
-      base::UmaHistogramEnumeration(
-          base::StringPrintf("Extensions.ContentVerification."
-                             "VerifyFailedOnFileMV3.GoogleDocsOffline.%s",
-                             histogram_suffix),
-          reason, ContentVerifyJob::FAILURE_REASON_MAX);
-      base::UmaHistogramEnumeration(
-          "Extensions.ContentVerification.VerifyFailedOnFileTypeMV3."
-          "GoogleDocsOffline",
-          file_type);
-    }
   }
 
   delegate_->VerifyFailed(extension_id, reason);
@@ -728,6 +768,10 @@ void ContentVerifier::VerifyFailed(
 void ContentVerifier::OnExtensionLoaded(
     content::BrowserContext* browser_context,
     const Extension* extension) {
+  TRACE_EVENT("extensions.content_verifier.debug",
+              "ContentVerifier::OnExtensionLoaded", "extension_id",
+              extension->id(), "extension_root", extension->path(),
+              "extension_version", extension->version().GetString());
   if (shutdown_on_ui_)
     return;
 
@@ -744,6 +788,10 @@ void ContentVerifier::OnExtensionLoadedOnIO(
     const base::FilePath& extension_root,
     const base::Version& extension_version,
     std::unique_ptr<ContentVerifierIOData::ExtensionData> data) {
+  TRACE_EVENT("extensions.content_verifier.debug",
+              "ContentVerifier::OnExtensionLoadedOnIO", "extension_id",
+              extension_id, "extension_root", extension_root,
+              "extension_version", extension_version.GetString());
   if (shutdown_on_io_)
     return;
 
@@ -764,11 +812,17 @@ void ContentVerifier::OnExtensionUnloaded(
     content::BrowserContext* browser_context,
     const Extension* extension,
     UnloadedExtensionReason reason) {
+  TRACE_EVENT("extensions.content_verifier.debug",
+              "ContentVerifier::OnExtensionUnloaded", "extension_id",
+              extension->id(), "extension_root", extension->path(),
+              "extension_version", extension->version().GetString(),
+              "UnloadedExtensionReason", reason);
   if (shutdown_on_ui_)
     return;
   content::GetIOThreadTaskRunner({})->PostTask(
-      FROM_HERE, base::BindOnce(&ContentVerifier::OnExtensionUnloadedOnIO, this,
-                                extension->id(), extension->version()));
+      FROM_HERE,
+      base::BindOnce(&ContentVerifier::OnExtensionUnloadedOnIO, this,
+                     extension->id(), extension->version(), extension->path()));
 }
 
 ContentVerifierKey ContentVerifier::GetContentVerifierKey() {
@@ -795,18 +849,25 @@ void ContentVerifier::ClearCacheForTesting() {
 
 void ContentVerifier::OnExtensionUnloadedOnIO(
     const ExtensionId& extension_id,
-    const base::Version& extension_version) {
+    const base::Version& extension_version,
+    const base::FilePath& extension_root) {
+  TRACE_EVENT("extensions.content_verifier.debug",
+              "ContentVerifier::OnExtensionUnloadedOnIO", "extension_id",
+              extension_id, "extension_version", extension_version.GetString());
   if (shutdown_on_io_)
     return;
   io_data_.RemoveData(extension_id);
 
   // Remove all possible cache entries for this extension version.
-  cache_.erase(CacheKey(extension_id, extension_version, true));
-  cache_.erase(CacheKey(extension_id, extension_version, false));
+  cache_.erase(CacheKey(extension_id, extension_version, extension_root,
+                        /*needs_force_missing_computed_hashes_creation=*/true));
+  cache_.erase(
+      CacheKey(extension_id, extension_version, extension_root,
+               /*needs_force_missing_computed_hashes_creation=*/false));
 
   HashHelper* hash_helper = GetOrCreateHashHelper();
   if (hash_helper)
-    hash_helper->Cancel(extension_id, extension_version);
+    hash_helper->Cancel(extension_id, extension_version, extension_root);
 
   ready_extensions_.erase(extension_id);
   pending_jobs_.erase(extension_id);
@@ -824,19 +885,26 @@ void ContentVerifier::OnExtensionDataReady(const ExtensionId& extension_id) {
   }
 }
 
-bool ContentVerifier::StartJob(const scoped_refptr<ContentVerifyJob>& job) {
+void ContentVerifier::StartJob(const scoped_refptr<ContentVerifyJob>& job) {
+  TRACE_EVENT("extensions.content_verifier.debug", "ContentVerifier::StartJob",
+              "job_extension_id", job->extension_id());
   const ContentVerifierIOData::ExtensionData* data =
       io_data_.GetData(job->extension_id());
   // The absence of |data| means that we don't have to verify the extension
   // resource.
   if (!data) {
-    return false;
+    return;
   }
+
+  TRACE_EVENT_INSTANT("extensions.content_verifier.debug",
+                      "ContentVerifier::StartJob", "job_extension_id",
+                      job->extension_id(), "data_extension_version",
+                      data->version.GetString());
 
   VerifiedFileType verified_file_type =
       VerifiedFileTypeHelper(*data).GetVerifiedFileType(job->relative_path());
   if (verified_file_type == VerifiedFileType::kNone) {
-    return false;  // Not a file to be verified.
+    return;  // Not a file to be verified.
   }
 
   std::vector<VerifiedFileType> file_types({verified_file_type});
@@ -844,8 +912,32 @@ bool ContentVerifier::StartJob(const scoped_refptr<ContentVerifyJob>& job) {
       base::BindOnce(&ContentVerifier::VerifyFailed, this, job->extension_id(),
                      file_types, data->manifest_version);
 
-  job->Start(this, data->version, data->manifest_version, std::move(callback));
-  return true;
+  const base::Version& current_extension_version = data->version;
+  if (base::FeatureList::IsEnabled(
+          extensions_features::kContentVerifyJobUseJobVersionForHashing) &&
+      current_extension_version != job->extension_version()) {
+    // This verify job must've started after a newer version of the extension
+    // has been loaded so let's not start the job since it'll try to check for a
+    // non-existent `ContentHash` and/or create a `ContentHash` for an unloaded
+    // extension version.
+    return;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          extensions_features::
+              kExtensionContentVerificationUsesExtensionRoot) &&
+      data->extension_root != job->extension_root()) {
+    // Since this extension version is the same this verify job must've
+    // started during an extension corruption repair (which changes the root
+    // directory but the extension version remains the same). This check
+    // prevents starting jobs for old root directories that could lead to
+    // memory leaks (stale cache entries) and false-positive corruption
+    // reports for the currently loaded extension.
+    return;
+  }
+
+  job->Start(this, current_extension_version, data->manifest_version,
+             std::move(callback));
 }
 
 void ContentVerifier::OnFetchComplete(
@@ -874,29 +966,6 @@ void ContentVerifier::OnFetchComplete(
   if (g_content_verifier_test_observer) {
     g_content_verifier_test_observer->OnFetchComplete(content_hash,
                                                       did_hash_mismatch);
-  }
-
-  auto record_hash_mismatch = [&data, &did_hash_mismatch](
-                                  const char* mv2_histogram,
-                                  const char* mv3_histogram) {
-    if (mv2_histogram && data->manifest_version == 2) {
-      base::UmaHistogramBoolean(mv2_histogram, did_hash_mismatch);
-    } else if (data->manifest_version == 3) {
-      base::UmaHistogramBoolean(mv3_histogram, did_hash_mismatch);
-    }
-  };
-
-  record_hash_mismatch(
-      "Extensions.ContentVerification.DidHashMismatchOnFetchCompleteMV2",
-      "Extensions.ContentVerification.DidHashMismatchOnFetchCompleteMV3");
-
-  // TODO(crbug.com/325613709): Remove docs offline specific logging after a few
-  // milestones.
-  if (extension_id == extension_misc::kDocsOfflineExtensionId) {
-    record_hash_mismatch(
-        nullptr,  // No MV2 Google Docs Offline version.
-        "Extensions.ContentVerification.DidHashMismatchOnFetchCompleteMV3."
-        "GoogleDocsOffline");
   }
 
   if (!did_hash_mismatch)
@@ -968,9 +1037,7 @@ ContentVerifier::HashHelper* ContentVerifier::GetOrCreateHashHelper() {
   // case.
   if (!hash_helper_created_) {
     DCHECK(!hash_helper_);
-    hash_helper_ =
-        std::unique_ptr<HashHelper, content::BrowserThread::DeleteOnIOThread>(
-            new HashHelper(this));
+    hash_helper_ = std::make_unique<HashHelper>(this);
     hash_helper_created_ = true;
   }
   return hash_helper_.get();

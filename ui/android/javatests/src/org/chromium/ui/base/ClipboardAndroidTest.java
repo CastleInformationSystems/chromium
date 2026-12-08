@@ -188,6 +188,7 @@ public class ClipboardAndroidTest {
 
     @Test
     @SmallTest
+    @DisabledTest(message = "https://crbug.com/383804517")
     public void hasUrlAndGetUrlTest() {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -205,6 +206,7 @@ public class ClipboardAndroidTest {
     @Test
     @SmallTest
     @MinAndroidSdkLevel(Build.VERSION_CODES.S)
+    @DisabledTest(message = "crbug.com/402756726")
     public void hasUrlAndGetUrlMixTextAndLinkTest() {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -233,6 +235,17 @@ public class ClipboardAndroidTest {
                 () -> {
                     Criteria.checkThat(Clipboard.getInstance().hasUrl(), Matchers.is(true));
                     Criteria.checkThat(Clipboard.getInstance().getUrl(), Matchers.is(TEXT_URL));
+                });
+    }
+
+    @Test
+    @SmallTest
+    public void testNativeWriteToClipboardFiresNativeNotification() throws TimeoutException {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    Assert.assertTrue(
+                            "Native write to clipboard should trigger change notifications",
+                            ClipboardAndroidTestSupport.testNativeClipboardNotifications());
                 });
     }
 }

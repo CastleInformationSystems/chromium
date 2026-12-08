@@ -9,12 +9,15 @@
 #include <string>
 #include <vector>
 
+#include "base/logging.h"
+#include "base/rand_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "net/base/features.h"
 #include "net/cookies/canonical_cookie_test_helpers.h"
+#include "net/cookies/cookie_access_params.h"
 #include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_inclusion_status.h"
 #include "net/cookies/cookie_options.h"
@@ -375,7 +378,9 @@ TEST(CanonicalCookieTest, CreateNonAsciiCookieNameAndValue) {
       {net::features::kDisallowNonAsciiCookies}, {});
 
   // Now that feature is enabled this should return false.
-  EXPECT_FALSE(cc->IsCanonical());
+  EXPECT_EQ(
+      cc->IsCanonical(),
+      CanonicalCookie::CanonicalizationFailure::kNonAsciiCharactersDisallowed);
 
   // Valid cookie which should be included.
   cc = CanonicalCookie::Create(GURL("https://www.foo.com/path"), "A=2",
@@ -459,7 +464,9 @@ TEST(CanonicalCookieTest, CreateSanitizedNonAsciiCookieNameAndValue) {
       {net::features::kDisallowNonAsciiCookies}, {});
 
   // Now that feature is enabled this should return false.
-  EXPECT_FALSE(cc->IsCanonical());
+  EXPECT_EQ(
+      cc->IsCanonical(),
+      CanonicalCookie::CanonicalizationFailure::kNonAsciiCharactersDisallowed);
 
   // Valid cookie which should be included.
   cc = CanonicalCookie::CreateSanitizedCookie(
@@ -583,7 +590,8 @@ TEST(CanonicalCookieTest, CreateWithInvalidDomain) {
       &status);
   EXPECT_EQ(nullptr, cookie.get());
   EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
-      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_DOMAIN_MISMATCH,
+       CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
 }
 
 // Creating a cookie for an eTLD is possible, but it must match the hostname and
@@ -778,7 +786,7 @@ TEST(CanonicalCookieTest, CreateWithDomainAsIP) {
                                 CookieSourceType::kUnknown, &status);
     if (test.expectedResult) {
       ASSERT_TRUE(cookie.get());
-      EXPECT_EQ(test.url.host(), cookie->Domain());
+      EXPECT_EQ(test.url.GetHost(), cookie->Domain());
     } else {
       EXPECT_EQ(nullptr, cookie.get());
       EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
@@ -1038,7 +1046,7 @@ TEST(CanonicalCookieTest, CreateWithExpires) {
 
   // Expires in the far future using CreateUnsafeCookieForTesting.
   cookie = CanonicalCookie::CreateUnsafeCookieForTesting(
-      "A", "1", url.host(), url.path(), creation_time, base::Time::Max(),
+      "A", "1", url.GetHost(), url.GetPath(), creation_time, base::Time::Max(),
       base::Time(), base::Time(), true, false, CookieSameSite::UNSPECIFIED,
       COOKIE_PRIORITY_HIGH, std::nullopt /* cookie_partition_key */,
       CookieSourceScheme::kSecure, 443);
@@ -1047,21 +1055,23 @@ TEST(CanonicalCookieTest, CreateWithExpires) {
   EXPECT_FALSE(cookie->IsExpired(creation_time));
   EXPECT_EQ(base::Time::Max(), cookie->ExpiryDate());
   EXPECT_EQ(base::Time(), cookie->LastUpdateDate());
-  EXPECT_FALSE(cookie->IsCanonical());
+  EXPECT_EQ(cookie->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidExpiryDate);
 
   // Expires in the far future using FromStorage.
   cookie = CanonicalCookie::FromStorage(
       "A", "B", "www.foo.com", "/bar", creation_time, base::Time::Max(),
-      base::Time(), base::Time(), false /*secure*/, false /*httponly*/,
+      base::Time(), base::Time(), /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure, 443,
-      CookieSourceType::kUnknown);
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 443,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests);
   EXPECT_TRUE(cookie.get());
   EXPECT_TRUE(cookie->IsPersistent());
   EXPECT_FALSE(cookie->IsExpired(creation_time));
   EXPECT_EQ(base::Time::Max(), cookie->ExpiryDate());
   EXPECT_EQ(base::Time(), cookie->LastUpdateDate());
-  EXPECT_FALSE(cookie->IsCanonical());
+  EXPECT_EQ(cookie->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidExpiryDate);
 }
 
 TEST(CanonicalCookieTest, EmptyExpiry) {
@@ -1113,7 +1123,7 @@ TEST(CanonicalCookieTest, CreateWithLastUpdate) {
 
   // Creating a sanitized cookie sets the last update date as now.
   cookie = CanonicalCookie::CreateSanitizedCookie(
-      url, "A", "1", url.host(), url.path(), creation_time, base::Time(),
+      url, "A", "1", url.GetHost(), url.GetPath(), creation_time, base::Time(),
       creation_time, /*secure=*/true,
       /*http_only=*/false, CookieSameSite::NO_RESTRICTION,
       COOKIE_PRIORITY_DEFAULT,
@@ -1124,7 +1134,7 @@ TEST(CanonicalCookieTest, CreateWithLastUpdate) {
 
   // Creating an unsafe cookie allows us to set the last update date.
   cookie = CanonicalCookie::CreateUnsafeCookieForTesting(
-      "A", "1", url.host(), url.path(), creation_time, base::Time(),
+      "A", "1", url.GetHost(), url.GetPath(), creation_time, base::Time(),
       base::Time(), last_update_time, /*secure=*/true,
       /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
       COOKIE_PRIORITY_DEFAULT,
@@ -1135,12 +1145,13 @@ TEST(CanonicalCookieTest, CreateWithLastUpdate) {
 
   // Loading a cookie from storage allows us to set the last update date.
   cookie = CanonicalCookie::FromStorage(
-      "A", "1", url.host(), url.path(), creation_time, base::Time(),
+      "A", "1", url.GetHost(), url.GetPath(), creation_time, base::Time(),
       base::Time(), last_update_time, /*secure=*/true,
       /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
       COOKIE_PRIORITY_DEFAULT,
       /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure,
-      /*source_port=*/443, CookieSourceType::kUnknown);
+      /*source_port=*/443, CookieSourceType::kUnknown,
+      CanonicalCookieFromStorageCallSite::kTests);
   ASSERT_TRUE(cookie.get());
   EXPECT_EQ(last_update_time, cookie->LastUpdateDate());
 }
@@ -2154,8 +2165,7 @@ TEST(CanonicalCookieTest, IncludeForRequestURLSameSite) {
        CookieInclusionStatus(), kLongAge},
   };
 
-  // Test cases that require LEGACY semantics or Schemeful Same-Site to be
-  // disabled.
+  // Test cases that require LEGACY semantics.
   std::vector<IncludeForRequestURLTestCase> schemeful_disabled_test_cases = {
       {"LEGACY_Schemeful=1;SameSite=Strict", CookieSameSite::STRICT_MODE,
        CookieEffectiveSameSite::STRICT_MODE,
@@ -2206,8 +2216,7 @@ TEST(CanonicalCookieTest, IncludeForRequestURLSameSite) {
                     WARN_LAX_CROSS_DOWNGRADE_LAX_SAMESITE})},
   };
 
-  // Test cases that require NONLEGACY or UNKNOWN semantics with Schemeful
-  // Same-Site enabled
+  // Test cases that require NONLEGACY or UNKNOWN semantics.
   std::vector<IncludeForRequestURLTestCase> schemeful_enabled_test_cases = {
       {"NONLEGACY_Schemeful=1;SameSite=Strict", CookieSameSite::STRICT_MODE,
        CookieEffectiveSameSite::STRICT_MODE,
@@ -2264,125 +2273,27 @@ TEST(CanonicalCookieTest, IncludeForRequestURLSameSite) {
                 WARN_LAX_CROSS_DOWNGRADE_LAX_SAMESITE})},
   };
 
-  auto SchemefulIndependentCases = [&]() {
-    // Run the test cases that are independent of Schemeful Same-Site.
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::UNKNOWN,
-                                        common_test_cases);
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::UNKNOWN,
-                                        default_lax_test_cases);
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::LEGACY,
-                                        common_test_cases);
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::LEGACY,
-                                        default_none_test_cases);
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::NONLEGACY,
-                                        common_test_cases);
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::NONLEGACY,
-                                        default_lax_test_cases);
-  };
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::UNKNOWN,
+                                      common_test_cases);
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::UNKNOWN,
+                                      default_lax_test_cases);
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::LEGACY,
+                                      common_test_cases);
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::LEGACY,
+                                      default_none_test_cases);
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::NONLEGACY,
+                                      common_test_cases);
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::NONLEGACY,
+                                      default_lax_test_cases);
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::LEGACY,
+                                      schemeful_disabled_test_cases);
 
-  {
-    // Schemeful Same-Site disabled.
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndDisableFeature(features::kSchemefulSameSite);
-
-    SchemefulIndependentCases();
-
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::LEGACY,
-                                        schemeful_disabled_test_cases);
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::NONLEGACY,
-                                        schemeful_disabled_test_cases);
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::UNKNOWN,
-                                        schemeful_disabled_test_cases);
-  }
-  {
-    // Schemeful Same-Site enabled.
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndEnableFeature(features::kSchemefulSameSite);
-
-    SchemefulIndependentCases();
-
-    // With LEGACY access the cases should act as if schemeful is disabled, even
-    // when it's not.
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::LEGACY,
-                                        schemeful_disabled_test_cases);
-
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::NONLEGACY,
-                                        schemeful_enabled_test_cases);
-    VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::UNKNOWN,
-                                        schemeful_enabled_test_cases);
-  }
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::NONLEGACY,
+                                      schemeful_enabled_test_cases);
+  VerifyIncludeForRequestURLTestCases(CookieAccessSemantics::UNKNOWN,
+                                      schemeful_enabled_test_cases);
 }
 
-TEST(CanonicalCookieTest, TestFirstPartyPartitionedAndCrossSiteContext) {
-  std::string histogram_name =
-      "Cookie.FirstPartyPartitioned.HasCrossSiteAncestor";
-  base::Time current_time = base::Time::Now();
-  base::HistogramTester histogram_tester;
-  GURL url("https://www.example.com");
-  GURL url2("https://wwwnottheSame.com");
-  CookieOptions options;
-
-  auto make_cookie = [current_time](const auto& partition_key) {
-    return CanonicalCookie::CreateUnsafeCookieForTesting(
-        "A", "2", "www.example.com", "/test", current_time, base::Time(),
-        base::Time(), base::Time(), true /*secure*/, true /*httponly*/,
-        CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT, partition_key);
-  };
-
-  auto no_partition_key_cookie = make_cookie(std::nullopt);
-  auto partitioned_cookie =
-      make_cookie(CookiePartitionKey::FromURLForTesting(GURL(url)));
-  auto nonced_partition_key_cookie =
-      make_cookie(CookiePartitionKey::FromURLForTesting(
-          GURL(url), CookiePartitionKey::AncestorChainBit::kCrossSite,
-          base::UnguessableToken::Create()));
-  auto different_site_partition_key_cookie =
-      make_cookie(CookiePartitionKey::FromURLForTesting(GURL(url2)));
-
-  histogram_tester.ExpectBucketCount(histogram_name, true, 0);
-  histogram_tester.ExpectBucketCount(histogram_name, false, 0);
-  no_partition_key_cookie->IncludeForRequestURL(
-      url, options,
-      CookieAccessParams{CookieAccessSemantics::NONLEGACY,
-                         CookieScopeSemantics::UNKNOWN, false});
-
-  histogram_tester.ExpectBucketCount(histogram_name, true, 0);
-  histogram_tester.ExpectBucketCount(histogram_name, false, 0);
-
-  partitioned_cookie->IncludeForRequestURL(
-      url, options,
-      CookieAccessParams{CookieAccessSemantics::NONLEGACY,
-                         CookieScopeSemantics::UNKNOWN, false});
-  histogram_tester.ExpectBucketCount(histogram_name, true, 1);
-  histogram_tester.ExpectBucketCount(histogram_name, false, 0);
-
-  nonced_partition_key_cookie->IncludeForRequestURL(
-      url, options,
-      CookieAccessParams{CookieAccessSemantics::NONLEGACY,
-                         CookieScopeSemantics::UNKNOWN, false});
-  histogram_tester.ExpectBucketCount(histogram_name, true, 1);
-  histogram_tester.ExpectBucketCount(histogram_name, false, 0);
-
-  different_site_partition_key_cookie->IncludeForRequestURL(
-      url, options,
-      CookieAccessParams{CookieAccessSemantics::NONLEGACY,
-                         CookieScopeSemantics::UNKNOWN, false});
-  histogram_tester.ExpectBucketCount(histogram_name, true, 1);
-  histogram_tester.ExpectBucketCount(histogram_name, false, 0);
-
-  // Show that a cookie in a non-CROSS_SITE context registers as false.
-  options.set_same_site_cookie_context(
-      net::CookieOptions::SameSiteCookieContext(
-          net::CookieOptions::SameSiteCookieContext::ContextType::
-              SAME_SITE_LAX));
-
-  partitioned_cookie->IncludeForRequestURL(
-      url, options,
-      CookieAccessParams{CookieAccessSemantics::NONLEGACY,
-                         CookieScopeSemantics::UNKNOWN, false});
-  histogram_tester.ExpectBucketCount(histogram_name, true, 1);
-  histogram_tester.ExpectBucketCount(histogram_name, false, 1);
-}
 // Test that SameSite=None requires Secure.
 TEST(CanonicalCookieTest, IncludeCookiesWithoutSameSiteMustBeSecure) {
   GURL url("https://www.example.com");
@@ -3045,6 +2956,7 @@ TEST(CanonicalCookieTest, MultipleExclusionReasons) {
   ASSERT_FALSE(cookie2);
   EXPECT_TRUE(create_status.HasExactlyExclusionReasonsForTesting(
       {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX,
+       CookieInclusionStatus::ExclusionReason::EXCLUDE_DOMAIN_MISMATCH,
        CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
 
   // Test IsSetPermittedInContext()
@@ -3144,7 +3056,7 @@ TEST(CanonicalCookieTest, HostCookiePrefix) {
   GURL http_url("http://www.example.test");
   base::Time creation_time = base::Time::Now();
   std::optional<base::Time> server_time = std::nullopt;
-  std::string domain = https_url.host();
+  std::string domain = https_url.GetHost();
   CookieInclusionStatus status;
 
   // A __Host- cookie must be Secure.
@@ -3271,6 +3183,60 @@ TEST(CanonicalCookieTest, HostCookiePrefix) {
       https_url, "A=__Host-A=B; Path=/; Secure;", creation_time, server_time));
 }
 
+TEST(CanonicalCookieTest, HiddenHttpCookiePrefix) {
+  // Test that hidden __Http- prefixes in cookie values are rejected.
+  // This prevents an attacker from setting an empty-name cookie with a value
+  // like "__Http-session=token" which would later be sent as
+  // "Cookie: __Http-session=token", bypassing the __Http- prefix protections.
+  GURL https_url("https://www.example.test");
+  base::Time creation_time = base::Time::Now();
+  std::optional<base::Time> server_time = std::nullopt;
+  CookieInclusionStatus status;
+
+  // Hidden __Http- prefixes should be rejected.
+  EXPECT_FALSE(CanonicalCookie::Create(
+      https_url, "=__Http-session=writer; Secure; HttpOnly;", creation_time,
+      server_time, /*cookie_partition_key=*/std::nullopt,
+      CookieSourceType::kUnknown, &status));
+  EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX}));
+
+  EXPECT_FALSE(CanonicalCookie::Create(
+      https_url, "=__Http-A; Secure; HttpOnly;", creation_time, server_time,
+      /*cookie_partition_key=*/std::nullopt, CookieSourceType::kUnknown,
+      &status));
+  EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX}));
+
+  // While tricky, this isn't considered hidden and is fine.
+  EXPECT_TRUE(CanonicalCookie::CreateForTesting(
+      https_url, "A=__Http-A=B; Secure; HttpOnly;", creation_time,
+      server_time));
+}
+
+TEST(CanonicalCookieTest, HiddenHostHttpCookiePrefix) {
+  // Test that hidden __Host-Http- prefixes in cookie values are rejected.
+  GURL https_url("https://www.example.test");
+  base::Time creation_time = base::Time::Now();
+  std::optional<base::Time> server_time = std::nullopt;
+  CookieInclusionStatus status;
+
+  // Hidden __Host-Http- prefixes should be rejected.
+  // Note: __Host- is always checked regardless of the feature flag, but
+  // __Host-Http- specific behavior is feature-gated.
+  EXPECT_FALSE(CanonicalCookie::Create(
+      https_url, "=__Host-Http-session=writer; Path=/; Secure; HttpOnly;",
+      creation_time, server_time, /*cookie_partition_key=*/std::nullopt,
+      CookieSourceType::kUnknown, &status));
+  EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX}));
+
+  // While tricky, this isn't considered hidden and is fine.
+  EXPECT_TRUE(CanonicalCookie::CreateForTesting(
+      https_url, "A=__Host-Http-A=B; Path=/; Secure; HttpOnly;", creation_time,
+      server_time));
+}
+
 TEST(CanonicalCookieTest, CanCreateSecureCookiesFromAnyScheme) {
   GURL http_url("http://www.example.com");
   GURL https_url("https://www.example.com");
@@ -3305,39 +3271,44 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Newline in name.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A\n", "B", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A\n", "B", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableName);
 
   // Carriage return in name.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A\r", "B", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A\r", "B", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableName);
 
   // Null character in name.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   std::string("A\0Z", 3), "B", "x.y", "/path", base::Time(),
-                   base::Time(), base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                std::string("A\0Z", 3), "B", "x.y", "/path", base::Time(),
+                base::Time(), base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableName);
 
   // Name begins with whitespace.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   " A", "B", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                " A", "B", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableName);
 
   // Name ends with whitespace.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A ", "B", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A ", "B", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableName);
 
   // Empty name.  (Note this is against the spec but compatible with other
   // browsers.)
@@ -3355,25 +3326,28 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Extra space suffixing name.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A ", "B", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A ", "B", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableName);
 
   // '=' character in name.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A=", "B", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A=", "B", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableName);
 
   // Separator in name.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A;", "B", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A;", "B", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableName);
 
   // '=' character in value.
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3383,18 +3357,19 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Separator in value.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B;", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B;", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kUnparseableValue);
 
   // Separator in domain.
   //
-  // TODO(crbug.com/40256677): The character ';' is permitted in the URL
-  // host. That makes IsCanonical() return true here. However, previously,
-  // IsCanonical() used to false because ';' was a forbidden character. We need
-  // to verify whether this change is acceptable or not.
+  // TODO(crbug.com/40256677): The character ';' is permitted in the URL host.
+  // That makes IsCanonical() succeed here. However, previously, IsCanonical()
+  // used to fail because ';' was a forbidden character. We need to verify
+  // whether this change is acceptable or not.
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
                   "A", "B", ";x.y", "/path", base::Time(), base::Time(),
                   base::Time(), base::Time(), false, false,
@@ -3402,18 +3377,20 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Garbage in domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "@:&", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "@:&", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Space in domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "x.y ", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "x.y ", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Empty domain.  (This is against cookie spec, but needed for Chrome's
   // out-of-spec use of cookies for extensions; see http://crbug.com/730633.
@@ -3424,18 +3401,20 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Path does not start with a "/".
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "x.y", "path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "x.y", "path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidPath);
 
   // Empty path.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "x.y", "", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "x.y", "", base::Time(), base::Time(), base::Time(),
+                base::Time(), false, false, CookieSameSite::NO_RESTRICTION,
+                COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidPath);
 
   // "localhost" as domain.
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3445,11 +3424,12 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // non-ASCII domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "\xC3\xA9xample.com", "/path", base::Time(),
-                   base::Time(), base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "\xC3\xA9xample.com", "/path", base::Time(),
+                base::Time(), base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // punycode domain.
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3473,46 +3453,52 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // period-prefixed IPv4 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", ".1.3.2.4", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", ".1.3.2.4", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // period-prefixed truncated IPv4 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", ".3.2.4", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", ".3.2.4", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), true, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // truncated IPv4 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "3.2.4", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "3.2.4", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), true, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Non-canonical IPv4 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "01.2.03.4", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "01.2.03.4", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Non-canonical IPv4 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "16843009", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "16843009", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Non-canonical IPv4 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "0x1010101", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "0x1010101", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Null IPv6 address as domain.
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3529,28 +3515,30 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Fully speced IPv6 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "[2001:0DB8:AC10:FE01:0000:0000:0000:0000]",
-                   "/path", base::Time(), base::Time(), base::Time(),
-                   base::Time(), false, false, CookieSameSite::NO_RESTRICTION,
-                   COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "[2001:0DB8:AC10:FE01:0000:0000:0000:0000]", "/path",
+                base::Time(), base::Time(), base::Time(), base::Time(), false,
+                false, CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Zero abbreviated IPv6 address as domain.  Not canonical because of leading
   // zeros & uppercase hex letters.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "[2001:0DB8:AC10:FE01::]", "/path", base::Time(),
-                   base::Time(), base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "[2001:0DB8:AC10:FE01::]", "/path", base::Time(),
+                base::Time(), base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Zero prefixes removed IPv6 address as domain.  Not canoncial because of
   // uppercase hex letters.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "[2001:DB8:AC10:FE01::]", "/path", base::Time(),
-                   base::Time(), base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "[2001:DB8:AC10:FE01::]", "/path", base::Time(),
+                base::Time(), base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Lowercased hex IPv6 address as domain.
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3560,26 +3548,28 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Lowercased hex IPv6 address as domain for domain cookie.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", ".[2001:db8:ac10:fe01::]", "/path", base::Time(),
-                   base::Time(), base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", ".[2001:db8:ac10:fe01::]", "/path", base::Time(),
+                base::Time(), base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Incomplete lowercased hex IPv6 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "[2001:db8:ac10:fe01:]", "/path", base::Time(),
-                   base::Time(), base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "[2001:db8:ac10:fe01:]", "/path", base::Time(),
+                base::Time(), base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Missing square brackets in IPv6 address as domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "2606:2800:220:1:248:1893:25c8:1946", "/path",
-                   base::Time(), base::Time(), base::Time(), base::Time(),
-                   false, false, CookieSameSite::NO_RESTRICTION,
-                   COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "A", "B", "2606:2800:220:1:248:1893:25c8:1946", "/path",
+                base::Time(), base::Time(), base::Time(), base::Time(), false,
+                false, CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidDomain);
 
   // Properly formatted host cookie.
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3589,32 +3579,36 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Insecure host cookie.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "__Host-A", "B", "x.y", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Host-A", "B", "x.y", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHostPrefix);
 
   // Host cookie with non-null path.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "__Host-A", "B", "x.y", "/path", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Host-A", "B", "x.y", "/path", base::Time(), base::Time(),
+                base::Time(), base::Time(), true, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHostPrefix);
 
   // Host cookie with empty domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "__Host-A", "B", "", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Host-A", "B", "", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), true, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHostPrefix);
 
   // Host cookie with period prefixed domain.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "__Host-A", "B", ".x.y", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Host-A", "B", ".x.y", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), true, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHostPrefix);
 
   // Properly formatted secure cookie.
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3624,11 +3618,77 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Insecure secure cookie.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "__Secure-A", "B", "x.y", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), false, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Secure-A", "B", "x.y", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), false, false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidSecurePrefix);
+
+  // __Http- prefix cookie with Secure and HttpOnly is valid.
+  EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
+                  "__Http-A", "B", "x.y", "/", base::Time(), base::Time(),
+                  base::Time(), base::Time(), /*secure=*/true,
+                  /*httponly=*/true, CookieSameSite::NO_RESTRICTION,
+                  COOKIE_PRIORITY_LOW)
+                  ->IsCanonical());
+
+  // __Http- prefix cookie without Secure is invalid.
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Http-A", "B", "x.y", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), /*secure=*/false, /*httponly=*/true,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHttpPrefix);
+
+  // __Http- prefix cookie without HttpOnly is invalid.
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Http-A", "B", "x.y", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), /*secure=*/true, /*httponly=*/false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHttpPrefix);
+
+  // __Host-Http- prefix cookie with Secure, HttpOnly, Path=/, no Domain is
+  // valid.
+  EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
+                  "__Host-Http-A", "B", "x.y", "/", base::Time(), base::Time(),
+                  base::Time(), base::Time(), /*secure=*/true,
+                  /*httponly=*/true, CookieSameSite::NO_RESTRICTION,
+                  COOKIE_PRIORITY_LOW)
+                  ->IsCanonical());
+
+  // __Host-Http- prefix cookie without Secure is invalid.
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Host-Http-A", "B", "x.y", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), /*secure=*/false, /*httponly=*/true,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHostHttpPrefix);
+
+  // __Host-Http- prefix cookie without HttpOnly is invalid.
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Host-Http-A", "B", "x.y", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), /*secure=*/true, /*httponly=*/false,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHostHttpPrefix);
+
+  // __Host-Http- prefix cookie with wrong Path is invalid.
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Host-Http-A", "B", "x.y", "/foo", base::Time(), base::Time(),
+                base::Time(), base::Time(), /*secure=*/true, /*httponly=*/true,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHostHttpPrefix);
+
+  // __Host-Http- prefix cookie with Domain prefix is invalid.
+  EXPECT_EQ(CanonicalCookie::CreateUnsafeCookieForTesting(
+                "__Host-Http-A", "B", ".x.y", "/", base::Time(), base::Time(),
+                base::Time(), base::Time(), /*secure=*/true, /*httponly=*/true,
+                CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+                ->IsCanonical(),
+            CanonicalCookie::CanonicalizationFailure::kInvalidHostHttpPrefix);
 
   // Partitioned attribute used correctly (__Host- prefix).
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3652,14 +3712,15 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Partitioned attribute invalid, not Secure.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "A", "B", "x.y", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), /*secure=*/false,
-                   /*httponly=*/false, CookieSameSite::UNSPECIFIED,
-                   COOKIE_PRIORITY_LOW,
-                   CookiePartitionKey::FromURLForTesting(
-                       GURL("https://toplevelsite.com")))
-                   ->IsCanonical());
+  EXPECT_EQ(
+      CanonicalCookie::CreateUnsafeCookieForTesting(
+          "A", "B", "x.y", "/", base::Time(), base::Time(), base::Time(),
+          base::Time(), /*secure=*/false,
+          /*httponly=*/false, CookieSameSite::UNSPECIFIED, COOKIE_PRIORITY_LOW,
+          CookiePartitionKey::FromURLForTesting(
+              GURL("https://toplevelsite.com")))
+          ->IsCanonical(),
+      CanonicalCookie::CanonicalizationFailure::kPartitionedInsecure);
 
   // Partitioned attribute is valid when Path != "/".
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
@@ -3682,29 +3743,37 @@ TEST(CanonicalCookieTest, IsCanonical) {
                   ->IsCanonical());
 
   // Hidden cookie prefixes.
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "", "__Secure-a=b", "x.y", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(
+      CanonicalCookie::CreateUnsafeCookieForTesting(
+          "", "__Secure-a=b", "x.y", "/", base::Time(), base::Time(),
+          base::Time(), base::Time(), true, false,
+          CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+          ->IsCanonical(),
+      CanonicalCookie::CanonicalizationFailure::kEmptyNameWithHiddenPrefix);
 
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "", "__Secure-a", "x.y", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(
+      CanonicalCookie::CreateUnsafeCookieForTesting(
+          "", "__Secure-a", "x.y", "/", base::Time(), base::Time(),
+          base::Time(), base::Time(), true, false,
+          CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+          ->IsCanonical(),
+      CanonicalCookie::CanonicalizationFailure::kEmptyNameWithHiddenPrefix);
 
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "", "__Host-a=b", "x.y", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(
+      CanonicalCookie::CreateUnsafeCookieForTesting(
+          "", "__Host-a=b", "x.y", "/", base::Time(), base::Time(),
+          base::Time(), base::Time(), true, false,
+          CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
+          ->IsCanonical(),
+      CanonicalCookie::CanonicalizationFailure::kEmptyNameWithHiddenPrefix);
 
-  EXPECT_FALSE(CanonicalCookie::CreateUnsafeCookieForTesting(
-                   "", "__Host-a", "x.y", "/", base::Time(), base::Time(),
-                   base::Time(), base::Time(), true, false,
-                   CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_LOW)
-                   ->IsCanonical());
+  EXPECT_EQ(
+      CanonicalCookie::CreateUnsafeCookieForTesting(
+          "", "__Host-a", "x.y", "/", base::Time(), base::Time(), base::Time(),
+          base::Time(), true, false, CookieSameSite::NO_RESTRICTION,
+          COOKIE_PRIORITY_LOW)
+          ->IsCanonical(),
+      CanonicalCookie::CanonicalizationFailure::kEmptyNameWithHiddenPrefix);
 
   EXPECT_TRUE(CanonicalCookie::CreateUnsafeCookieForTesting(
                   "a", "__Secure-a=b", "x.y", "/", base::Time(), base::Time(),
@@ -3732,8 +3801,9 @@ TEST(CanonicalCookieTest, TestSetCreationDate) {
 }
 
 TEST(CanonicalCookieTest, TestPrefixHistograms) {
+  base::MetricsSubSampler::ScopedAlwaysSampleForTesting always_sample;
   base::HistogramTester histograms;
-  const char kCookiePrefixHistogram[] = "Cookie.CookiePrefix";
+  const char kCookiePrefixHistogram[] = "Cookie.CookiePrefix.Subsampled";
   GURL https_url("https://www.example.test");
   base::Time creation_time = base::Time::Now();
   std::optional<base::Time> server_time = std::nullopt;
@@ -3741,40 +3811,47 @@ TEST(CanonicalCookieTest, TestPrefixHistograms) {
   EXPECT_FALSE(CanonicalCookie::CreateForTesting(https_url, "__Host-A=B;",
                                                  creation_time, server_time));
 
-  histograms.ExpectBucketCount(kCookiePrefixHistogram, COOKIE_PREFIX_HOST, 1);
+  histograms.ExpectBucketCount(kCookiePrefixHistogram, CookiePrefix::kHost, 1);
 
   EXPECT_TRUE(CanonicalCookie::CreateForTesting(
       https_url, "__Host-A=B; Path=/; Secure", creation_time, server_time));
-  histograms.ExpectBucketCount(kCookiePrefixHistogram, COOKIE_PREFIX_HOST, 2);
+  histograms.ExpectBucketCount(kCookiePrefixHistogram, CookiePrefix::kHost, 2);
   EXPECT_TRUE(CanonicalCookie::CreateForTesting(
       https_url, "__HostA=B; Path=/; Secure", creation_time, server_time));
-  histograms.ExpectBucketCount(kCookiePrefixHistogram, COOKIE_PREFIX_HOST, 2);
+  histograms.ExpectBucketCount(kCookiePrefixHistogram, CookiePrefix::kHost, 2);
 
   EXPECT_FALSE(CanonicalCookie::CreateForTesting(https_url, "__Secure-A=B;",
                                                  creation_time, server_time));
 
-  histograms.ExpectBucketCount(kCookiePrefixHistogram, COOKIE_PREFIX_SECURE, 1);
+  histograms.ExpectBucketCount(kCookiePrefixHistogram, CookiePrefix::kSecure,
+                               1);
   EXPECT_TRUE(CanonicalCookie::CreateForTesting(
       https_url, "__Secure-A=B; Path=/; Secure", creation_time, server_time));
-  histograms.ExpectBucketCount(kCookiePrefixHistogram, COOKIE_PREFIX_SECURE, 2);
+  histograms.ExpectBucketCount(kCookiePrefixHistogram, CookiePrefix::kSecure,
+                               2);
   EXPECT_TRUE(CanonicalCookie::CreateForTesting(
       https_url, "__SecureA=B; Path=/; Secure", creation_time, server_time));
-  histograms.ExpectBucketCount(kCookiePrefixHistogram, COOKIE_PREFIX_SECURE, 2);
+  histograms.ExpectBucketCount(kCookiePrefixHistogram, CookiePrefix::kSecure,
+                               2);
 
   // Prefix case variants will also increment the histogram.
   EXPECT_TRUE(CanonicalCookie::CreateForTesting(
       https_url, "__SECURE-A=B; Path=/; Secure", creation_time, server_time));
-  histograms.ExpectBucketCount(kCookiePrefixHistogram, COOKIE_PREFIX_SECURE, 3);
+  histograms.ExpectBucketCount(kCookiePrefixHistogram, CookiePrefix::kSecure,
+                               3);
 
   EXPECT_TRUE(CanonicalCookie::CreateForTesting(
       https_url, "__HOST-A=B; Path=/; Secure", creation_time, server_time));
-  histograms.ExpectBucketCount(kCookiePrefixHistogram, COOKIE_PREFIX_HOST, 3);
+  histograms.ExpectBucketCount(kCookiePrefixHistogram, CookiePrefix::kHost, 3);
 }
 
 TEST(CanonicalCookieTest, TestHasNonASCIIHistograms) {
+  base::MetricsSubSampler::ScopedAlwaysSampleForTesting always_sample;
   base::HistogramTester histograms;
-  const char kCookieNonASCIINameHistogram[] = "Cookie.HasNonASCII.Name";
-  const char kCookieNonASCIIValueHistogram[] = "Cookie.HasNonASCII.Value";
+  const char kCookieNonASCIINameHistogram[] =
+      "Cookie.HasNonASCII.Name.Subsampled";
+  const char kCookieNonASCIIValueHistogram[] =
+      "Cookie.HasNonASCII.Value.Subsampled";
   const GURL test_url("https://www.example.test");
   int expected_name_true = 0;
   int expected_name_false = 0;
@@ -3817,6 +3894,45 @@ TEST(CanonicalCookieTest, TestHasNonASCIIHistograms) {
   expected_name_true++;
   expected_value_true++;
   check_histograms();
+}
+
+TEST(CanonicalCookieTest, TestEmptyNameHistograms) {
+  const char kEmptyNameHistogram[] = "Cookie.Parse.EmptyName";
+  const char kEmptyNameAmbiguousValue[] =
+      "Cookie.Parse.EmptyNameAmbiguousValue";
+
+  base::Time creation_time = base::Time::Now();
+  std::optional<base::Time> server_time = std::nullopt;
+  std::optional<CookiePartitionKey> cookie_partition_key = std::nullopt;
+  CookieSourceType source_type = CookieSourceType::kHTTP;
+  CookieInclusionStatus status;
+
+  {
+    base::HistogramTester histograms;
+    EXPECT_TRUE(CanonicalCookie::Create(
+        GURL("https://example.org"), "A=B", creation_time, server_time,
+        cookie_partition_key, source_type, &status));
+    histograms.ExpectUniqueSample(kEmptyNameHistogram, false, 1);
+    histograms.ExpectTotalCount(kEmptyNameAmbiguousValue, 0);
+  }
+
+  {
+    base::HistogramTester histograms;
+    EXPECT_TRUE(CanonicalCookie::Create(
+        GURL("https://example.org"), "A", creation_time, server_time,
+        cookie_partition_key, source_type, &status));
+    histograms.ExpectUniqueSample(kEmptyNameHistogram, true, 1);
+    histograms.ExpectUniqueSample(kEmptyNameAmbiguousValue, false, 1);
+  }
+
+  {
+    base::HistogramTester histograms;
+    EXPECT_TRUE(CanonicalCookie::Create(
+        GURL("https://example.org"), "=A=B", creation_time, server_time,
+        cookie_partition_key, source_type, &status));
+    histograms.ExpectUniqueSample(kEmptyNameHistogram, true, 1);
+    histograms.ExpectUniqueSample(kEmptyNameAmbiguousValue, true, 1);
+  }
 }
 
 TEST(CanonicalCookieTest, BuildCookieLine) {
@@ -4115,14 +4231,25 @@ TEST(CanonicalCookieTest, CreateSanitizedCookie_Logic) {
       false /*httponly*/, CookieSameSite::NO_RESTRICTION,
       COOKIE_PRIORITY_DEFAULT, std::nullopt /*partition_key*/, &status));
   EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
-      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_DOMAIN_MISMATCH,
+       CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
+  // Test that empty domain with valid path succeeds (creates a host cookie).
+  // This demonstrates that the invalid path test below fails solely due to
+  // the path, not the domain.
+  EXPECT_TRUE(CanonicalCookie::CreateSanitizedCookie(
+      GURL("http://www.foo.com/foo"), "A", "B", std::string(), "/foo",
+      base::Time(), base::Time(), base::Time(), false /*secure*/,
+      false /*httponly*/, CookieSameSite::NO_RESTRICTION,
+      COOKIE_PRIORITY_DEFAULT, std::nullopt /*partition_key*/, &status));
+  EXPECT_TRUE(status.IsInclude());
+  // Test invalid path (missing leading slash).
   EXPECT_FALSE(CanonicalCookie::CreateSanitizedCookie(
       GURL("http://www.foo.com/foo"), "A", "B", std::string(), "foo",
       base::Time(), base::Time(), base::Time(), false /*secure*/,
       false /*httponly*/, CookieSameSite::NO_RESTRICTION,
       COOKIE_PRIORITY_DEFAULT, std::nullopt /*partition_key*/, &status));
   EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
-      {CookieInclusionStatus::ExclusionReason::EXCLUDE_FAILURE_TO_STORE}));
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PATH}));
   EXPECT_FALSE(CanonicalCookie::CreateSanitizedCookie(
       GURL("http://www.foo.com"), "A", "B", std::string(), "/foo ",
       base::Time(), base::Time(), base::Time(), /*secure=*/false,
@@ -4218,7 +4345,8 @@ TEST(CanonicalCookieTest, CreateSanitizedCookie_Logic) {
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
       std::nullopt /*partition_key*/, &status));
   EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
-      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_DOMAIN_MISMATCH,
+       CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
 
   // Path with unusual characters escaped.
   cc = CanonicalCookie::CreateSanitizedCookie(
@@ -4743,6 +4871,46 @@ TEST(CanonicalCookieTest, CreateSanitizedCookie_Logic) {
       {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
 }
 
+// Regression test for https://crbug.com/403967933
+// This test verifies the handling of non-scheme URLs of the form drive://path.
+// On Windows, GURL interprets such paths as file URLs.
+// On non-Windows platforms, GURL treats them as URLs with an unknown scheme.
+// As a result, the behavior of CreateSanitizedCookie differs between these
+// environments.
+TEST(CanonicalCookieTest, CreateSanitizedCookie_UnknownSchemeUrl) {
+  CookieInclusionStatus status;
+
+  std::unique_ptr<CanonicalCookie> cc = CanonicalCookie::CreateSanitizedCookie(
+      GURL("o://%2e"), "name", "value", /*domain=*/"", /*path=*/"",
+      base::Time(), base::Time(), base::Time(), /*secure=*/false,
+      /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
+      COOKIE_PRIORITY_DEFAULT, /*partition_key=*/std::nullopt, &status);
+#if BUILDFLAG(IS_WIN)
+  EXPECT_TRUE(status.IsInclude());
+  EXPECT_TRUE(cc);
+#else
+  EXPECT_FALSE(status.IsInclude());
+  EXPECT_FALSE(cc);
+  EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_DOMAIN}));
+#endif  // IS_WIN
+
+  CookieInclusionStatus status2;
+  EXPECT_TRUE(CanonicalCookie::CreateSanitizedCookie(
+      GURL("git://HOST"), "name", "value", /*domain=*/"", /*path=*/"",
+      base::Time(), base::Time(), base::Time(), /*secure=*/false,
+      /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
+      COOKIE_PRIORITY_DEFAULT, /*partition_key=*/std::nullopt, &status2));
+  EXPECT_TRUE(status2.IsInclude());
+
+  EXPECT_FALSE(CanonicalCookie::CreateSanitizedCookie(
+      GURL("git://%2eHOST"), "name", "value", /*domain=*/"", /*path=*/"",
+      base::Time(), base::Time(), base::Time(), /*secure=*/false,
+      /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
+      COOKIE_PRIORITY_DEFAULT, /*partition_key=*/std::nullopt, &status2));
+  EXPECT_FALSE(status2.IsInclude());
+}
+
 // Regression test for https://crbug.com/362535230.
 TEST(CanonicalCookieTest, CreateSanitizedCookie_NoncanonicalDomain) {
   CookieInclusionStatus status;
@@ -4954,10 +5122,10 @@ TEST(CanonicalCookieTest, FromStorage) {
 
   std::unique_ptr<CanonicalCookie> cc = CanonicalCookie::FromStorage(
       "A", "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
-      one_hour_ago, one_hour_ago, false /*secure*/, false /*httponly*/,
+      one_hour_ago, one_hour_ago, /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure, 87,
-      CookieSourceType::kUnknown);
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 87,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests);
   EXPECT_TRUE(cc);
   EXPECT_EQ("A", cc->Name());
   EXPECT_EQ("B", cc->Value());
@@ -4980,38 +5148,75 @@ TEST(CanonicalCookieTest, FromStorage) {
   // contains a newline character.
   EXPECT_FALSE(CanonicalCookie::FromStorage(
       "A\n", "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
-      one_hour_ago, one_hour_ago, false /*secure*/, false /*httponly*/,
+      one_hour_ago, one_hour_ago, /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure, 80,
-      CookieSourceType::kUnknown));
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 80,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests));
+
+  // __Http- prefix cookies are valid with Secure and HttpOnly.
+  EXPECT_TRUE(CanonicalCookie::FromStorage(
+      "__Http-A", "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
+      one_hour_ago, one_hour_ago, /*secure=*/true, /*httponly=*/true,
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 443,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests));
+
+  // __Http- prefix cookies are invalid without HttpOnly.
+  EXPECT_FALSE(CanonicalCookie::FromStorage(
+      "__Http-A", "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
+      one_hour_ago, one_hour_ago, /*secure=*/true, /*httponly=*/false,
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 443,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests));
+
+  // __Host-Http- prefix cookies are valid with Secure, HttpOnly, Path=/, no
+  // Domain.
+  EXPECT_TRUE(CanonicalCookie::FromStorage(
+      "__Host-Http-A", "B", "www.foo.com", "/", two_hours_ago,
+      one_hour_from_now, one_hour_ago, one_hour_ago, /*secure=*/true,
+      /*httponly=*/true, CookieSameSite::NO_RESTRICTION,
+      COOKIE_PRIORITY_DEFAULT,
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 443,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests));
+
+  // __Host-Http- prefix cookies are invalid without HttpOnly.
+  EXPECT_FALSE(CanonicalCookie::FromStorage(
+      "__Host-Http-A", "B", "www.foo.com", "/", two_hours_ago,
+      one_hour_from_now, one_hour_ago, one_hour_ago, /*secure=*/true,
+      /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
+      COOKIE_PRIORITY_DEFAULT, /*partition_key=*/std::nullopt,
+      CookieSourceScheme::kSecure, 443, CookieSourceType::kUnknown,
+      CanonicalCookieFromStorageCallSite::kTests));
 
   // If the port information gets corrupted out of the valid range
   // FromStorage() should result in a PORT_INVALID.
   std::unique_ptr<CanonicalCookie> cc2 = CanonicalCookie::FromStorage(
       "A", "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
-      one_hour_ago, one_hour_ago, false /*secure*/, false /*httponly*/,
+      one_hour_ago, one_hour_ago, /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure, 80000,
-      CookieSourceType::kUnknown);
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 80000,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests);
 
   EXPECT_EQ(cc2->SourcePort(), url::PORT_INVALID);
 
   // Test port edge cases: unspecified.
   std::unique_ptr<CanonicalCookie> cc3 = CanonicalCookie::FromStorage(
       "A", "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
-      one_hour_ago, one_hour_ago, false /*secure*/, false /*httponly*/,
+      one_hour_ago, one_hour_ago, /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure,
-      url::PORT_UNSPECIFIED, CookieSourceType::kUnknown);
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure,
+      url::PORT_UNSPECIFIED, CookieSourceType::kUnknown,
+      CanonicalCookieFromStorageCallSite::kTests);
   EXPECT_EQ(cc3->SourcePort(), url::PORT_UNSPECIFIED);
 
   // Test port edge cases: invalid.
   std::unique_ptr<CanonicalCookie> cc4 = CanonicalCookie::FromStorage(
       "A", "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
-      one_hour_ago, one_hour_ago, false /*secure*/, false /*httponly*/,
+      one_hour_ago, one_hour_ago, /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure,
-      url::PORT_INVALID, CookieSourceType::kUnknown);
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure,
+      url::PORT_INVALID, CookieSourceType::kUnknown,
+      CanonicalCookieFromStorageCallSite::kTests);
   EXPECT_EQ(cc4->SourcePort(), url::PORT_INVALID);
 }
 
@@ -5180,84 +5385,39 @@ TEST(CanonicalCookieTest, IsSetPermittedInContext) {
             kCookieableSchemes),
         MatchesCookieAccessResult(IsInclude(), _, _, true));
 
-    {
-      // Schemeful Same-Site disabled.
-      base::test::ScopedFeatureList feature_list;
-      feature_list.InitAndDisableFeature(features::kSchemefulSameSite);
-
-      EXPECT_THAT(
-          cookie_same_site_unrestricted->IsSetPermittedInContext(
-              url, context_same_site_strict_to_lax,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-      EXPECT_THAT(
-          cookie_same_site_unrestricted->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-      EXPECT_THAT(
-          cookie_same_site_unrestricted->IsSetPermittedInContext(
-              url, context_same_site_lax_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-    }
-    {
-      // Schemeful Same-Site enabled.
-      base::test::ScopedFeatureList feature_list;
-      feature_list.InitAndEnableFeature(features::kSchemefulSameSite);
-
-      EXPECT_THAT(
-          cookie_same_site_unrestricted->IsSetPermittedInContext(
-              url, context_same_site_strict_to_lax,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-      EXPECT_THAT(
-          cookie_same_site_unrestricted->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-      EXPECT_THAT(
-          cookie_same_site_unrestricted->IsSetPermittedInContext(
-              url, context_same_site_lax_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-    }
+    EXPECT_THAT(
+        cookie_same_site_unrestricted->IsSetPermittedInContext(
+            url, context_same_site_strict_to_lax,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
+            true));
+    EXPECT_THAT(
+        cookie_same_site_unrestricted->IsSetPermittedInContext(
+            url, context_same_site_strict_to_cross,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
+            true));
+    EXPECT_THAT(
+        cookie_same_site_unrestricted->IsSetPermittedInContext(
+            url, context_same_site_lax_to_cross,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
+            true));
   }
 
   {
@@ -5297,99 +5457,48 @@ TEST(CanonicalCookieTest, IsSetPermittedInContext) {
             kCookieableSchemes),
         MatchesCookieAccessResult(IsInclude(), _, _, true));
 
-    {
-      // Schemeful Same-Site disabled.
-      base::test::ScopedFeatureList feature_list;
-      feature_list.InitAndDisableFeature(features::kSchemefulSameSite);
-
-      EXPECT_THAT(
-          cookie_same_site_lax->IsSetPermittedInContext(
-              url, context_same_site_strict_to_lax,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-      EXPECT_THAT(
-          cookie_same_site_lax->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(),
-                    HasWarningReason(
-                        CookieInclusionStatus::WarningReason::
-                            WARN_STRICT_CROSS_DOWNGRADE_LAX_SAMESITE)),
-              _, _, true));
-      EXPECT_THAT(
-          cookie_same_site_lax->IsSetPermittedInContext(
-              url, context_same_site_lax_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(
-                  IsInclude(),
+    EXPECT_THAT(
+        cookie_same_site_lax->IsSetPermittedInContext(
+            url, context_same_site_strict_to_lax,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
+            true));
+    EXPECT_THAT(
+        cookie_same_site_lax->IsSetPermittedInContext(
+            url, context_same_site_strict_to_cross,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(
+                Not(IsInclude()),
+                HasWarningReason(CookieInclusionStatus::WarningReason::
+                                     WARN_STRICT_CROSS_DOWNGRADE_LAX_SAMESITE),
+                HasExclusionReason(CookieInclusionStatus::ExclusionReason::
+                                       EXCLUDE_SAMESITE_LAX)),
+            _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_lax->IsSetPermittedInContext(
+            url, context_same_site_lax_to_cross,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(Not(IsInclude()),
                   HasWarningReason(CookieInclusionStatus::WarningReason::
-                                       WARN_LAX_CROSS_DOWNGRADE_LAX_SAMESITE)),
-              _, _, true));
-    }
-    {
-      // Schemeful Same-Site enabled.
-      base::test::ScopedFeatureList feature_list;
-      feature_list.InitAndEnableFeature(features::kSchemefulSameSite);
-
-      EXPECT_THAT(
-          cookie_same_site_lax->IsSetPermittedInContext(
-              url, context_same_site_strict_to_lax,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-      EXPECT_THAT(
-          cookie_same_site_lax->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(Not(IsInclude()),
-                    HasWarningReason(
-                        CookieInclusionStatus::WarningReason::
-                            WARN_STRICT_CROSS_DOWNGRADE_LAX_SAMESITE),
-                    HasExclusionReason(CookieInclusionStatus::ExclusionReason::
-                                           EXCLUDE_SAMESITE_LAX)),
-              _, _, true));
-      EXPECT_THAT(
-          cookie_same_site_lax->IsSetPermittedInContext(
-              url, context_same_site_lax_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(Not(IsInclude()),
-                    HasWarningReason(CookieInclusionStatus::WarningReason::
-                                         WARN_LAX_CROSS_DOWNGRADE_LAX_SAMESITE),
-                    HasExclusionReason(CookieInclusionStatus::ExclusionReason::
-                                           EXCLUDE_SAMESITE_LAX)),
-              _, _, true));
-    }
+                                       WARN_LAX_CROSS_DOWNGRADE_LAX_SAMESITE),
+                  HasExclusionReason(CookieInclusionStatus::ExclusionReason::
+                                         EXCLUDE_SAMESITE_LAX)),
+            _, _, true));
   }
 
   {
@@ -5433,260 +5542,202 @@ TEST(CanonicalCookieTest, IsSetPermittedInContext) {
             kCookieableSchemes),
         MatchesCookieAccessResult(IsInclude(), _, _, true));
 
-    {
-      // Schemeful Same-Site disabled.
-      base::test::ScopedFeatureList feature_list;
-      feature_list.InitAndDisableFeature(features::kSchemefulSameSite);
+    EXPECT_THAT(
+        cookie_same_site_strict->IsSetPermittedInContext(
+            url, context_same_site_strict_to_lax,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
+            true));
+    EXPECT_THAT(
+        cookie_same_site_strict->IsSetPermittedInContext(
+            url, context_same_site_strict_to_cross,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(Not(IsInclude()),
+                  HasWarningReason(
+                      CookieInclusionStatus::WarningReason::
+                          WARN_STRICT_CROSS_DOWNGRADE_STRICT_SAMESITE),
+                  HasExclusionReason(CookieInclusionStatus::ExclusionReason::
+                                         EXCLUDE_SAMESITE_STRICT)),
+            _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_strict->IsSetPermittedInContext(
+            url, context_same_site_lax_to_cross,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            AllOf(
+                Not(IsInclude()),
+                HasWarningReason(CookieInclusionStatus::WarningReason::
+                                     WARN_LAX_CROSS_DOWNGRADE_STRICT_SAMESITE),
+                HasExclusionReason(CookieInclusionStatus::ExclusionReason::
+                                       EXCLUDE_SAMESITE_STRICT)),
+            _, _, true));
 
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_strict_to_lax,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(),
-                    HasWarningReason(
-                        CookieInclusionStatus::WarningReason::
-                            WARN_STRICT_CROSS_DOWNGRADE_STRICT_SAMESITE)),
-              _, _, true));
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_lax_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(),
-                    HasWarningReason(
-                        CookieInclusionStatus::WarningReason::
-                            WARN_LAX_CROSS_DOWNGRADE_STRICT_SAMESITE)),
-              _, _, true));
-    }
-    {
-      // Schemeful Same-Site enabled.
-      base::test::ScopedFeatureList feature_list;
-      feature_list.InitAndEnableFeature(features::kSchemefulSameSite);
+    EXPECT_THAT(
+        cookie_same_site_strict->IsSetPermittedInContext(
+            url, context_same_site_strict_to_cross,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(Not(IsInclude()), _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_strict->IsSetPermittedInContext(
+            url, context_same_site_strict_to_cross,
+            CookieAccessParams(CookieAccessSemantics::NONLEGACY,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(Not(IsInclude()), _, _, true));
+    // LEGACY semantics should allow cookies which Schemeful Same-Site would
+    // normally block.
+    EXPECT_THAT(
+        cookie_same_site_strict->IsSetPermittedInContext(
+            url, context_same_site_strict_to_cross,
+            CookieAccessParams(CookieAccessSemantics::LEGACY,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(IsInclude(), _, _, true));
 
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_strict_to_lax,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(IsInclude(), Not(HasSchemefulDowngradeWarning())), _, _,
-              true));
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(Not(IsInclude()),
-                    HasWarningReason(
-                        CookieInclusionStatus::WarningReason::
-                            WARN_STRICT_CROSS_DOWNGRADE_STRICT_SAMESITE),
-                    HasExclusionReason(CookieInclusionStatus::ExclusionReason::
-                                           EXCLUDE_SAMESITE_STRICT)),
-              _, _, true));
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_lax_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(
-              AllOf(Not(IsInclude()),
-                    HasWarningReason(
-                        CookieInclusionStatus::WarningReason::
-                            WARN_LAX_CROSS_DOWNGRADE_STRICT_SAMESITE),
-                    HasExclusionReason(CookieInclusionStatus::ExclusionReason::
-                                           EXCLUDE_SAMESITE_STRICT)),
-              _, _, true));
-    }
+    // Behavior of UNSPECIFIED depends on CookieAccessSemantics.
+    auto cookie_same_site_unspecified =
+        CanonicalCookie::CreateUnsafeCookieForTesting(
+            "A", "2", "www.example.com", "/test", current_time, base::Time(),
+            base::Time(), base::Time(), true /*secure*/, false /*httponly*/,
+            CookieSameSite::UNSPECIFIED, COOKIE_PRIORITY_DEFAULT);
 
-    // Even with Schemeful Same-Site enabled, cookies semantics could change the
-    // inclusion.
-    {
-      base::test::ScopedFeatureList feature_list;
-      feature_list.InitAndEnableFeature(features::kSchemefulSameSite);
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_cross_site,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            HasExactlyExclusionReasonsForTesting(
+                {CookieInclusionStatus::ExclusionReason::
+                     EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX}),
+            _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_same_site_lax,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(IsInclude(), _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_same_site_strict,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(IsInclude(), _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_cross_site,
+            CookieAccessParams(CookieAccessSemantics::LEGACY,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(IsInclude(), _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_same_site_lax,
+            CookieAccessParams(CookieAccessSemantics::LEGACY,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(IsInclude(), _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_same_site_strict,
+            CookieAccessParams(CookieAccessSemantics::LEGACY,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(IsInclude(), _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_cross_site,
+            CookieAccessParams(CookieAccessSemantics::NONLEGACY,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(
+            HasExactlyExclusionReasonsForTesting(
+                {CookieInclusionStatus::ExclusionReason::
+                     EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX}),
+            _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_same_site_lax,
+            CookieAccessParams(CookieAccessSemantics::NONLEGACY,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(IsInclude(), _, _, true));
+    EXPECT_THAT(
+        cookie_same_site_unspecified->IsSetPermittedInContext(
+            url, context_same_site_strict,
+            CookieAccessParams(CookieAccessSemantics::NONLEGACY,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes),
+        MatchesCookieAccessResult(IsInclude(), _, _, true));
 
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(Not(IsInclude()), _, _, true));
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::NONLEGACY,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(Not(IsInclude()), _, _, true));
-      // LEGACY semantics should allow cookies which Schemeful Same-Site would
-      // normally block.
-      EXPECT_THAT(
-          cookie_same_site_strict->IsSetPermittedInContext(
-              url, context_same_site_strict_to_cross,
-              CookieAccessParams(CookieAccessSemantics::LEGACY,
-                                 CookieScopeSemantics::UNKNOWN,
-                                 false /* delegate_treats_url_as_trustworthy */
-                                 ),
-              kCookieableSchemes),
-          MatchesCookieAccessResult(IsInclude(), _, _, true));
-    }
+    // Test IsSetPermittedInContext successfully chains warnings by passing
+    // in a CookieAccessResult and expecting the result to have a
+    // WARN_ATTRIBUTE_VALUE_EXCEEDS_MAX_SIZE
+    CookieInclusionStatus status;
+    std::string long_path(ParsedCookie::kMaxCookieAttributeValueSize, 'a');
+
+    std::unique_ptr<CanonicalCookie> cookie_with_long_path =
+        CanonicalCookie::Create(url, "A=B; Path=/" + long_path, current_time,
+                                std::nullopt, std::nullopt,
+                                CookieSourceType::kUnknown, &status);
+    CookieAccessResult cookie_access_result(status);
+    CookieOptions cookie_with_long_path_options;
+    EXPECT_THAT(
+        cookie_with_long_path->IsSetPermittedInContext(
+            url, cookie_with_long_path_options,
+            CookieAccessParams(CookieAccessSemantics::UNKNOWN,
+                               CookieScopeSemantics::UNKNOWN,
+                               false /* delegate_treats_url_as_trustworthy */
+                               ),
+            kCookieableSchemes, cookie_access_result),
+        MatchesCookieAccessResult(
+            HasWarningReason(CookieInclusionStatus::WarningReason::
+                                 WARN_ATTRIBUTE_VALUE_EXCEEDS_MAX_SIZE),
+            _, _, _));
   }
-
-  // Behavior of UNSPECIFIED depends on CookieAccessSemantics.
-  auto cookie_same_site_unspecified =
-      CanonicalCookie::CreateUnsafeCookieForTesting(
-          "A", "2", "www.example.com", "/test", current_time, base::Time(),
-          base::Time(), base::Time(), true /*secure*/, false /*httponly*/,
-          CookieSameSite::UNSPECIFIED, COOKIE_PRIORITY_DEFAULT);
-
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_cross_site,
-          CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(
-          HasExactlyExclusionReasonsForTesting(
-              {CookieInclusionStatus::ExclusionReason::
-                   EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX}),
-          _, _, true));
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_same_site_lax,
-          CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(IsInclude(), _, _, true));
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_same_site_strict,
-          CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(IsInclude(), _, _, true));
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_cross_site,
-          CookieAccessParams(CookieAccessSemantics::LEGACY,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(IsInclude(), _, _, true));
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_same_site_lax,
-          CookieAccessParams(CookieAccessSemantics::LEGACY,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(IsInclude(), _, _, true));
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_same_site_strict,
-          CookieAccessParams(CookieAccessSemantics::LEGACY,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(IsInclude(), _, _, true));
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_cross_site,
-          CookieAccessParams(CookieAccessSemantics::NONLEGACY,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(
-          HasExactlyExclusionReasonsForTesting(
-              {CookieInclusionStatus::ExclusionReason::
-                   EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX}),
-          _, _, true));
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_same_site_lax,
-          CookieAccessParams(CookieAccessSemantics::NONLEGACY,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(IsInclude(), _, _, true));
-  EXPECT_THAT(
-      cookie_same_site_unspecified->IsSetPermittedInContext(
-          url, context_same_site_strict,
-          CookieAccessParams(CookieAccessSemantics::NONLEGACY,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes),
-      MatchesCookieAccessResult(IsInclude(), _, _, true));
-
-  // Test IsSetPermittedInContext successfully chains warnings by passing
-  // in a CookieAccessResult and expecting the result to have a
-  // WARN_ATTRIBUTE_VALUE_EXCEEDS_MAX_SIZE
-  CookieInclusionStatus status;
-  std::string long_path(ParsedCookie::kMaxCookieAttributeValueSize, 'a');
-
-  std::unique_ptr<CanonicalCookie> cookie_with_long_path =
-      CanonicalCookie::Create(url, "A=B; Path=/" + long_path, current_time,
-                              std::nullopt, std::nullopt,
-                              CookieSourceType::kUnknown, &status);
-  CookieAccessResult cookie_access_result(status);
-  CookieOptions cookie_with_long_path_options;
-  EXPECT_THAT(
-      cookie_with_long_path->IsSetPermittedInContext(
-          url, cookie_with_long_path_options,
-          CookieAccessParams(CookieAccessSemantics::UNKNOWN,
-                             CookieScopeSemantics::UNKNOWN,
-                             false /* delegate_treats_url_as_trustworthy */
-                             ),
-          kCookieableSchemes, cookie_access_result),
-      MatchesCookieAccessResult(
-          HasWarningReason(CookieInclusionStatus::WarningReason::
-                               WARN_ATTRIBUTE_VALUE_EXCEEDS_MAX_SIZE),
-          _, _, _));
 }
 
 TEST(CanonicalCookieTest, IsSetPermittedEffectiveSameSite) {
@@ -6033,9 +6084,10 @@ TEST(CanonicalCookieTest, IsSetPermittedInContext_RedirectDowngradeWarning) {
 }
 
 TEST(CanonicalCookieTest, TestIsCanonicalWithInvalidSizeHistograms) {
+  base::MetricsSubSampler::ScopedAlwaysSampleForTesting always_sample;
   base::HistogramTester histograms;
   const char kFromStorageWithValidLengthHistogram[] =
-      "Cookie.FromStorageWithValidLength";
+      "Cookie.FromStorageWithValidLength.Tests.Subsampled";
   const base::HistogramBase::Sample32 kInValid = 0;
   const base::HistogramBase::Sample32 kValid = 1;
 
@@ -6046,10 +6098,10 @@ TEST(CanonicalCookieTest, TestIsCanonicalWithInvalidSizeHistograms) {
   // Test a cookie that is canonical and valid size
   EXPECT_TRUE(CanonicalCookie::FromStorage(
       "A", "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
-      one_hour_ago, one_hour_ago, false /*secure*/, false /*httponly*/,
+      one_hour_ago, one_hour_ago, /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure, 87,
-      CookieSourceType::kUnknown));
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 87,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests));
 
   histograms.ExpectBucketCount(kFromStorageWithValidLengthHistogram, kInValid,
                                0);
@@ -6060,16 +6112,16 @@ TEST(CanonicalCookieTest, TestIsCanonicalWithInvalidSizeHistograms) {
   const std::string kCookieBig(4096, 'a');
   EXPECT_TRUE(CanonicalCookie::FromStorage(
       kCookieBig, "B", "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
-      one_hour_ago, one_hour_ago, false /*secure*/, false /*httponly*/,
+      one_hour_ago, one_hour_ago, /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure, 87,
-      CookieSourceType::kUnknown));
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 87,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests));
   EXPECT_TRUE(CanonicalCookie::FromStorage(
       "A", kCookieBig, "www.foo.com", "/bar", two_hours_ago, one_hour_from_now,
-      one_hour_ago, one_hour_ago, false /*secure*/, false /*httponly*/,
+      one_hour_ago, one_hour_ago, /*secure=*/false, /*httponly=*/false,
       CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-      std::nullopt /*partition_key*/, CookieSourceScheme::kSecure, 87,
-      CookieSourceType::kUnknown));
+      /*partition_key=*/std::nullopt, CookieSourceScheme::kSecure, 87,
+      CookieSourceType::kUnknown, CanonicalCookieFromStorageCallSite::kTests));
 
   histograms.ExpectBucketCount(kFromStorageWithValidLengthHistogram, kInValid,
                                2);
@@ -6167,67 +6219,11 @@ TEST(CanonicalCookieTest, TestGetAndAdjustPortForTrustworthyUrls) {
       url::PORT_UNSPECIFIED);
 }
 
-TEST(CanonicalCookieTest, TestHasHiddenPrefixName) {
-  const struct {
-    const char* value;
-    bool result;
-  } kTestCases[] = {
-      {"", false},
-      {"  ", false},
-      {"foobar=", false},
-      {"foo=bar", false},
-      {" \t ", false},
-      {"\t", false},
-      {"__Secure=-", false},
-      {"__Secure=-abc", false},
-      {"__Secur=e-abc", false},
-      {"__Secureabc", false},
-      {"__Host=-", false},
-      {"__Host=-abc", false},
-      {"__Hos=t-abc", false},
-      {"_Host", false},
-      {"a__Host-abc=123", false},
-      {"a__Secure-abc=123", false},
-      {"__Secure-abc", true},
-      {"__Host-abc", true},
-      {"   __Secure-abc", true},
-      {"\t__Host-", true},
-      {"__Host-=", true},
-      {"__Host-=123", true},
-      {"__host-=123", true},
-      {"__HOST-=123", true},
-      {"__HoSt-=123", true},
-      {"__Host-abc=", true},
-      {"__Host-abc=123", true},
-      {" __Host-abc=123", true},
-      {"    __Host-abc=", true},
-      {"\t\t\t\t\t__Host-abc=123", true},
-      {"\t __Host-abc=", true},
-      {"__Secure-=", true},
-      {"__Secure-=123", true},
-      {"__secure-=123", true},
-      {"__SECURE-=123", true},
-      {"__SeCuRe-=123", true},
-      {"__Secure-abc=", true},
-      {"__Secure-abc=123", true},
-      {" __Secure-abc=123", true},
-      {"    __Secure-abc=", true},
-      {"\t\t\t\t\t__Secure-abc=123", true},
-      {"\t __Secure-abc=", true},
-      {"__Secure-abc=123=d=4=fg=", true},
-  };
-
-  for (auto test_case : kTestCases) {
-    EXPECT_EQ(CanonicalCookie::HasHiddenPrefixName(test_case.value),
-              test_case.result)
-        << test_case.value << " failed check";
-  }
-}
-
 TEST(CanonicalCookieTest, TestDoubleUnderscorePrefixHistogram) {
+  base::MetricsSubSampler::ScopedAlwaysSampleForTesting always_sample;
   base::HistogramTester histograms;
   const char kDoubleUnderscorePrefixHistogram[] =
-      "Cookie.DoubleUnderscorePrefixedName";
+      "Cookie.DoubleUnderscorePrefixedName.Subsampled";
 
   CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
                                     "__Secure-abc=123; Secure",
@@ -6367,6 +6363,175 @@ TEST(CanonicalCookieTest, IsSecure) {
     EXPECT_TRUE(secure_attr_unset_scheme->IsSecure());
     EXPECT_TRUE(secure_attr_insecure_scheme->IsSecure());
     EXPECT_TRUE(secure_attr_secure_scheme->IsSecure());
+  }
+}
+
+TEST(CanonicalCookieTest, IsWebEquivalentTo) {
+  const auto kCreationTime = base::Time::Now();
+  const auto kFutureDate = kCreationTime + base::Seconds(10);
+
+  struct {
+    std::string desc;
+    const std::unique_ptr<CanonicalCookie> lhs;
+    const std::unique_ptr<CanonicalCookie> rhs;
+    bool expected;
+  } kTestCases[] = {
+      {
+          "EquivalentSession",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          true,
+      },
+      {
+          "EquivalentPersistent",
+          CanonicalCookie::CreateForTesting(
+              GURL("https://www.example.com/"),
+              "A=B; Expires=" + HttpUtil::TimeFormatHTTP(kFutureDate),
+              kCreationTime),
+          CanonicalCookie::CreateForTesting(
+              GURL("https://www.example.com/"),
+              "A=B; Expires=" + HttpUtil::TimeFormatHTTP(kFutureDate),
+              kCreationTime),
+          true,
+      },
+      {
+          "EquivalentPartitioned",
+          CanonicalCookie::CreateForTesting(
+              GURL("https://www.example.com/"), "A=B; Secure; Partitioned;",
+              kCreationTime, /*server_time=*/std::nullopt,
+              CookiePartitionKey::FromURLForTesting(
+                  GURL("https://example.com/"))),
+          CanonicalCookie::CreateForTesting(
+              GURL("https://www.example.com/"), "A=B; Secure; Partitioned",
+              kCreationTime, /*server_time=*/std::nullopt,
+              CookiePartitionKey::FromURLForTesting(
+                  GURL("https://example.com/"))),
+          true,
+      },
+      {
+          "DifferentName",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "B=B", kCreationTime),
+          false,
+      },
+      {
+          "DifferentHost",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          CanonicalCookie::CreateForTesting(
+              GURL("https://subdomain.example.com/"), "A=B", kCreationTime),
+          false,
+      },
+      {
+          "DifferentDomain",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.foo.com/"), "A=B",
+                                            kCreationTime),
+          false,
+      },
+      {
+          "SameDomainDifferentHost",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B; Domain=example.com",
+                                            kCreationTime),
+          CanonicalCookie::CreateForTesting(
+              GURL("https://subdomain.example.com/"), "A=B; Domain=example.com",
+              kCreationTime),
+          true,
+      },
+      {
+          "DifferentPath",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B; Path=/foo", kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B; Path=/bar", kCreationTime),
+          false,
+      },
+      {
+          "DifferentCookiePartitionKey",
+          CanonicalCookie::CreateForTesting(
+              GURL("https://www.example.com/"), "A=B; Secure; Partitioned;",
+              kCreationTime, /*server_time=*/std::nullopt,
+              CookiePartitionKey::FromURLForTesting(
+                  GURL("https://example.com/"))),
+          CanonicalCookie::CreateForTesting(
+              GURL("https://www.example.com/"), "A=B; Secure; Partitioned",
+              kCreationTime, /*server_time=*/std::nullopt,
+              CookiePartitionKey::FromURLForTesting(GURL("https://foo.com/"))),
+          false,
+      },
+      {
+          "DifferentValue",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=C", kCreationTime),
+          false,
+      },
+      {
+          "DifferentSecure",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B; Secure", kCreationTime),
+          false,
+      },
+      {
+          "DifferentSameSite",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B; Secure; SameSite=None",
+                                            kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B; Secure; SameSite=Lax",
+                                            kCreationTime),
+          false,
+      },
+      {
+          "PersistentAndSession",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B; Max-Age=10", kCreationTime),
+          false,
+      },
+      {
+          "DifferentExpiry",
+          CanonicalCookie::CreateForTesting(
+              GURL("https://www.example.com/"),
+              "A=B; Expires=" + HttpUtil::TimeFormatHTTP(kFutureDate),
+              kCreationTime),
+          CanonicalCookie::CreateForTesting(
+              GURL("https://www.example.com/"),
+              "A=B; Expires=" +
+                  HttpUtil::TimeFormatHTTP(kFutureDate + base::Seconds(10)),
+              kCreationTime),
+          false,
+      },
+      {
+          "DifferentHttpOnly",
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B", kCreationTime),
+          CanonicalCookie::CreateForTesting(GURL("https://www.example.com/"),
+                                            "A=B; HttpOnly", kCreationTime),
+          false,
+      },
+  };
+
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.desc);
+    EXPECT_EQ(test_case.lhs->IsWebEquivalentTo(*test_case.rhs),
+              test_case.expected);
+    // Test symmetry.
+    EXPECT_EQ(test_case.rhs->IsWebEquivalentTo(*test_case.lhs),
+              test_case.expected);
+    // Test reflexivity.
+    EXPECT_TRUE(test_case.lhs->IsWebEquivalentTo(*test_case.lhs));
+    EXPECT_TRUE(test_case.rhs->IsWebEquivalentTo(*test_case.rhs));
   }
 }
 

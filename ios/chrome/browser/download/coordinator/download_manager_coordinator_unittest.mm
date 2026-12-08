@@ -28,6 +28,7 @@
 #import "ios/chrome/browser/download/ui/download_manager_view_controller+Testing.h"
 #import "ios/chrome/browser/download/ui/download_manager_view_controller.h"
 #import "ios/chrome/browser/download/ui/download_manager_view_controller_delegate.h"
+#import "ios/chrome/browser/drive/model/drive_tab_helper.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
 #import "ios/chrome/browser/overlays/model/public/web_content_area/alert_overlay.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
@@ -36,7 +37,9 @@
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/download_list_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/ui/util/file_size_util.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/fakes/fake_contained_presenter.h"
 #import "ios/chrome/test/scoped_key_window.h"
@@ -62,17 +65,6 @@ const int64_t kTestReceivedBytes = 0;
 const base::FilePath::CharType kTestSuggestedFileName[] =
     FILE_PATH_LITERAL("file.zip");
 
-// Returns formatted size string.
-NSString* GetSizeString(int64_t size_in_bytes) {
-  NSByteCountFormatter* formatter = [[NSByteCountFormatter alloc] init];
-  formatter.countStyle = NSByteCountFormatterCountStyleFile;
-  formatter.zeroPadsFractionDigits = YES;
-  NSString* result = [formatter stringFromByteCount:size_in_bytes];
-  // Replace spaces with non-breaking spaces.
-  result = [result stringByReplacingOccurrencesOfString:@" "
-                                             withString:@"\u00A0"];
-  return result;
-}
 
 }  // namespace
 
@@ -90,6 +82,7 @@ class DownloadManagerCoordinatorTest : public PlatformTest {
     OverlayRequestQueue::CreateForWebState(web_state_.get());
     DownloadManagerTabHelper::CreateForWebState(web_state_.get());
     DocumentDownloadTabHelper::CreateForWebState(web_state_.get());
+    DriveTabHelper::CreateForWebState(web_state_.get());
     web_state_->SetBrowserState(profile_.get());
     coordinator_ = [[DownloadManagerCoordinator alloc]
         initWithBaseViewController:base_view_controller_
@@ -417,10 +410,10 @@ TEST_F(DownloadManagerCoordinatorTest, Close) {
   }
 
   // Verify that child view controller is removed, download task is set to null
-  // and download task is cancelled.
+  // and download task remains in its original state (cleanup doesn't cancel).
   EXPECT_EQ(0U, base_view_controller_.childViewControllers.count);
   EXPECT_FALSE(coordinator_.downloadTask);
-  EXPECT_EQ(web::DownloadTask::State::kCancelled, task->GetState());
+  EXPECT_EQ(web::DownloadTask::State::kNotStarted, task->GetState());
   histogram_tester_.ExpectUniqueSample(
       "Download.IOSDownloadFileResult",
       static_cast<base::HistogramBase::Sample32>(
@@ -449,6 +442,11 @@ TEST_F(DownloadManagerCoordinatorTest, OpenIn) {
   [browser_->GetCommandDispatcher()
       startDispatchingToTarget:dispatcher_mock
                    forProtocol:@protocol(BrowserCoordinatorCommands)];
+  id download_list_dispatcher_mock =
+      OCMProtocolMock(@protocol(DownloadListCommands));
+  [browser_->GetCommandDispatcher()
+      startDispatchingToTarget:download_list_dispatcher_mock
+                   forProtocol:@protocol(DownloadListCommands)];
 
   // Start the download.
   base::FilePath path;
@@ -456,17 +454,16 @@ TEST_F(DownloadManagerCoordinatorTest, OpenIn) {
   task_ptr->Start(path.Append(task_ptr->GenerateFileName()));
 
   // Stub UIActivityViewController.
-  OCMStub([download_view_controller_mock presentViewController:[OCMArg any]
-                                                      animated:YES
-                                                    completion:[OCMArg any]])
-      .andDo(^(NSInvocation* invocation) {
-        __weak id object;
-        [invocation getArgument:&object atIndex:2];
+  OCMStub([download_view_controller_mock
+      presentViewController:[OCMArg checkWithBlock:^(id object) {
         EXPECT_EQ([UIActivityViewController class], [object class]);
         UIActivityViewController* open_in_controller =
             base::apple::ObjCCastStrict<UIActivityViewController>(object);
         EXPECT_EQ(open_in_controller.excludedActivityTypes.count, 2.0);
-      });
+        return YES;
+      }]
+                   animated:YES
+                 completion:[OCMArg any]]);
 
   ASSERT_EQ(0, user_action_tester_.GetActionCount("IOSDownloadOpenIn"));
 
@@ -482,6 +479,11 @@ TEST_F(DownloadManagerCoordinatorTest, OpenIn) {
 
     // Complete the download before presenting Open In... menu.
     task_ptr->SetDone(true);
+
+    ASSERT_TRUE(WaitUntilConditionOrTimeout(
+        base::test::ios::kWaitForDownloadTimeout, true, ^{
+          return !tab_helper()->GetDownloadTaskFinalFilePath().empty();
+        }));
 
     [view_controller.delegate
         presentOpenInForDownloadManagerViewController:view_controller];
@@ -585,7 +587,8 @@ TEST_F(DownloadManagerCoordinatorTest, QuitDuringInProgressDownload) {
       }));
 
   // Web States are closed without user action only during app termination.
-  CloseAllWebStates(*browser_->GetWebStateList(), WebStateList::CLOSE_NO_FLAGS);
+  CloseAllWebStates(*browser_->GetWebStateList(),
+                    WebStateList::ClosingReason::kDefault);
 
   // Download task is destroyed before the download is complete.
   web_state_ = nullptr;

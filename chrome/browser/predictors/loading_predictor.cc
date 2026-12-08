@@ -39,7 +39,6 @@ namespace features {
 
 // If enabled, suppresses LoadingPredictor (https://crbug.com/350519234)
 BASE_FEATURE(kSuppressesLoadingPredictorOnSlowNetwork,
-             "SuppressesLoadingPredictorOnSlowNetwork",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 const base::FeatureParam<base::TimeDelta>
@@ -97,6 +96,7 @@ void MaybeWarmUpServiceWorker(const GURL& url, Profile* profile) {
     return;
   }
 
+  // TODO(jbroman): Allow a non-default storage partition.
   content::StoragePartition* storage_partition =
       profile->GetDefaultStoragePartition();
 
@@ -150,8 +150,7 @@ bool LoadingPredictor::PrepareForPageLoad(
     HintOrigin origin,
     bool preconnectable,
     std::optional<PreconnectPrediction> preconnect_prediction) {
-  if (shutdown_)
-    return true;
+  CHECK(!shutdown_);
 
   TRACE_EVENT("loading", "LoadingPredictor::PrepareForPageLoad");
 
@@ -231,8 +230,9 @@ bool LoadingPredictor::PrepareForPageLoad(
 
   ++total_hints_activated_;
   active_hints_.emplace(url, base::TimeTicks::Now());
-  if (IsPreconnectAllowed(profile_))
+  if (IsPreconnectEnabled()) {
     MaybeAddPreconnect(url, std::move(prediction));
+  }
   return has_local_preconnect_prediction || preconnect_prediction;
 }
 
@@ -258,11 +258,11 @@ ResourcePrefetchPredictor* LoadingPredictor::resource_prefetch_predictor() {
   return resource_prefetch_predictor_.get();
 }
 
-PreconnectManager* LoadingPredictor::preconnect_manager() {
+content::PreconnectManager* LoadingPredictor::preconnect_manager() {
   CHECK(!shutdown_);
   if (!preconnect_manager_) {
     preconnect_manager_ =
-        std::make_unique<PreconnectManager>(GetWeakPtr(), profile_);
+        content::PreconnectManager::Create(GetWeakPtr(), profile_);
   }
 
   return preconnect_manager_.get();
@@ -289,14 +289,11 @@ void LoadingPredictor::Shutdown() {
   shutdown_ = true;
 }
 
-bool LoadingPredictor::OnNavigationStarted(
-    NavigationId navigation_id,
-    ukm::SourceId ukm_source_id,
-    const std::optional<url::Origin>& initiator_origin,
-    const GURL& main_frame_url,
-    base::TimeTicks creation_time) {
-  if (shutdown_)
-    return true;
+void LoadingPredictor::OnNavigationStarted(NavigationId navigation_id,
+                                           ukm::SourceId ukm_source_id,
+                                           const GURL& main_frame_url,
+                                           base::TimeTicks creation_time) {
+  CHECK(!shutdown_);
 
   TRACE_EVENT("loading", "LoadingPredictor::OnNavigationStarted");
 
@@ -306,8 +303,6 @@ bool LoadingPredictor::OnNavigationStarted(
   active_navigations_.emplace(navigation_id,
                               NavigationInfo{main_frame_url, creation_time});
   active_urls_to_navigations_[main_frame_url].insert(navigation_id);
-  return PrepareForPageLoad(initiator_origin, main_frame_url,
-                            HintOrigin::NAVIGATION);
 }
 
 void LoadingPredictor::OnNavigationFinished(NavigationId navigation_id,
@@ -319,11 +314,11 @@ void LoadingPredictor::OnNavigationFinished(NavigationId navigation_id,
 
   loading_data_collector()->RecordFinishNavigation(
       navigation_id, new_main_frame_url, is_error_page);
-  if (active_urls_to_navigations_.find(old_main_frame_url) !=
-      active_urls_to_navigations_.end()) {
-    active_urls_to_navigations_[old_main_frame_url].erase(navigation_id);
-    if (active_urls_to_navigations_[old_main_frame_url].empty()) {
-      active_urls_to_navigations_.erase(old_main_frame_url);
+  if (auto it = active_urls_to_navigations_.find(old_main_frame_url);
+      it != active_urls_to_navigations_.end()) {
+    it->second.erase(navigation_id);
+    if (it->second.empty()) {
+      active_urls_to_navigations_.erase(it);
     }
   }
   active_navigations_.erase(navigation_id);
@@ -382,7 +377,8 @@ void LoadingPredictor::MaybeAddPreconnect(const GURL& url,
   }
 
   if (!prediction.requests.empty())
-    preconnect_manager()->Start(url, std::move(prediction.requests));
+    preconnect_manager()->Start(url, std::move(prediction.requests),
+                                kLoadingPredictorPreconnectTrafficAnnotation);
 }
 
 void LoadingPredictor::MaybeRemovePreconnect(const GURL& url) {
@@ -397,8 +393,8 @@ bool LoadingPredictor::HandleHintByOrigin(const GURL& url,
                                           bool preconnectable,
                                           bool only_allow_https,
                                           PreconnectData& preconnect_data) {
-  if (!url.is_valid() || !url.has_host() || !IsPreconnectAllowed(profile_) ||
-      (only_allow_https && url.scheme() != url::kHttpsScheme)) {
+  if (!url.is_valid() || !url.has_host() || !IsPreconnectEnabled() ||
+      (only_allow_https && url.GetScheme() != url::kHttpsScheme)) {
     return false;
   }
 
@@ -424,9 +420,15 @@ bool LoadingPredictor::HandleHintByOrigin(const GURL& url,
     if (is_new_origin || now - preconnect_data.last_preconnect_time_ >=
                              kMinDelayBetweenPreconnectRequests) {
       preconnect_data.last_preconnect_time_ = now;
+
+      // TODO(crbug.com/447954811): pass the `network_restrictions_id` from the
+      // caller.
       preconnect_manager()->StartPreconnectUrl(
           url, true, network_anonymization_key,
-          kLoadingPredictorPreconnectTrafficAnnotation);
+          kLoadingPredictorPreconnectTrafficAnnotation,
+          /*storage_partition_config=*/nullptr,
+          /*network_restrictions_id=*/std::nullopt,
+          /*keepalive_config=*/std::nullopt, mojo::NullRemote());
     }
     return true;
   }
@@ -436,7 +438,9 @@ bool LoadingPredictor::HandleHintByOrigin(const GURL& url,
     preconnect_data.last_preresolve_time_ = now;
     preconnect_manager()->StartPreresolveHost(
         url, network_anonymization_key,
-        kLoadingPredictorPreconnectTrafficAnnotation);
+        kLoadingPredictorPreconnectTrafficAnnotation,
+        /*storage_partition_config=*/nullptr,
+        /*network_restrictions_id=*/std::nullopt);
     return true;
   }
 
@@ -458,13 +462,17 @@ void LoadingPredictor::PreconnectInitiated(const GURL& url,
 }
 
 void LoadingPredictor::PreconnectFinished(
-    std::unique_ptr<PreconnectStats> stats) {
+    std::unique_ptr<content::PreconnectStats> stats) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   if (shutdown_)
     return;
 
   DCHECK(stats);
   active_hints_.erase(stats->url);
+}
+
+bool LoadingPredictor::IsPreconnectEnabled() {
+  return IsPreconnectAllowed(profile_);
 }
 
 void LoadingPredictor::PrefetchInitiated(const GURL& url,
@@ -493,12 +501,18 @@ void LoadingPredictor::PreconnectURLIfAllowed(
     const GURL& url,
     bool allow_credentials,
     const net::NetworkAnonymizationKey& network_anonymization_key,
-    const net::NetworkTrafficAnnotationTag& traffic_annotation) {
-  if (!url.is_valid() || !url.has_host() || !IsPreconnectAllowed(profile_))
+    const net::NetworkTrafficAnnotationTag& traffic_annotation,
+    const content::StoragePartitionConfig* storage_partition_config) {
+  if (!url.is_valid() || !url.has_host() || !IsPreconnectEnabled()) {
     return;
+  }
 
+  // TODO(crbug.com/447954811): pass the `network_restrictions_id` from the
+  // caller.
   preconnect_manager()->StartPreconnectUrl(
-      url, allow_credentials, network_anonymization_key, traffic_annotation);
+      url, allow_credentials, network_anonymization_key, traffic_annotation,
+      storage_partition_config, /*network_restrictions_id=*/std::nullopt,
+      /*keepalive_config=*/std::nullopt, mojo::NullRemote());
 }
 
 void LoadingPredictor::MaybePrewarmResources(
@@ -529,6 +543,7 @@ void LoadingPredictor::MaybePrewarmResources(
   }
 
   if (!prewarm_http_disk_cache_manager_) {
+    // TODO(jbroman): Allow a non-default storage partition.
     prewarm_http_disk_cache_manager_ =
         std::make_unique<PrewarmHttpDiskCacheManager>(
             profile_->GetDefaultStoragePartition()

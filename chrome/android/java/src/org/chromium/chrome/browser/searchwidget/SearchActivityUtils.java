@@ -11,13 +11,14 @@ import android.content.Intent;
 import android.net.Uri;
 import android.text.TextUtils;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
+import org.chromium.base.ResettersForTesting;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.omnibox.suggestions.OmniboxLoadUrlParams;
@@ -29,8 +30,17 @@ import org.chromium.components.url_formatter.UrlFormatter;
 import org.chromium.url.GURL;
 
 /** Class facilitating interactions with the SearchActivity and the Omnibox. */
+@NullMarked
 public class SearchActivityUtils {
     private static final String TAG = "SAUtils";
+
+    /** Delegate for {@link #resolveOmniboxRequestForResult(Activity, OmniboxLoadUrlParams)}. */
+    public interface TestDelegate {
+        void resolveOmniboxRequestForResult(
+                Activity activity, @Nullable OmniboxLoadUrlParams params);
+    }
+
+    private static @Nullable TestDelegate sDelegate;
 
     /**
      * Retrieve the intent origin.
@@ -38,7 +48,7 @@ public class SearchActivityUtils {
      * @param intent intent received by SearchActivity
      * @return the origin of an intent
      */
-    /* package */ static @IntentOrigin int getIntentOrigin(@NonNull Intent intent) {
+    /* package */ static @IntentOrigin int getIntentOrigin(Intent intent) {
         if (Intent.ACTION_WEB_SEARCH.equals(intent.getAction())) {
             return IntentOrigin.WEB_SEARCH;
         }
@@ -55,7 +65,7 @@ public class SearchActivityUtils {
      * Returns the document url associated with the intent, if the intent is trusted and carries
      * valid URL.
      */
-    /* package */ static @Nullable GURL getIntentUrl(@NonNull Intent intent) {
+    /* package */ static @Nullable GURL getIntentUrl(Intent intent) {
         if (IntentUtils.isTrustedIntentFromSelf(intent)) {
             var gurl =
                     new GURL(
@@ -67,7 +77,7 @@ public class SearchActivityUtils {
     }
 
     /** Returns the package name on behalf of which the intent was issued. */
-    /* package */ static @Nullable String getReferrer(@NonNull Intent intent) {
+    /* package */ static @Nullable String getReferrer(Intent intent) {
         String referrer = null;
         if (IntentUtils.isTrustedIntentFromSelf(intent)) {
             referrer = IntentUtils.safeGetStringExtra(intent, SearchActivityExtras.EXTRA_REFERRER);
@@ -85,7 +95,7 @@ public class SearchActivityUtils {
     }
 
     /** Returns whether intent requests a response (true) or action (false). */
-    /* package */ static @ResolutionType int getResolutionType(@NonNull Intent intent) {
+    /* package */ static @ResolutionType int getResolutionType(Intent intent) {
         return IntentUtils.isTrustedIntentFromSelf(intent)
                 ? IntentUtils.safeGetIntExtra(
                         intent,
@@ -95,14 +105,14 @@ public class SearchActivityUtils {
     }
 
     /** Returns the incognito status of the associated launching activity. */
-    /* package */ static boolean getIntentIncognitoStatus(@NonNull Intent intent) {
+    /* package */ static boolean getIntentIncognitoStatus(Intent intent) {
         return IntentUtils.isTrustedIntentFromSelf(intent)
                 && IntentUtils.safeGetBooleanExtra(
                         intent, SearchActivityExtras.EXTRA_IS_INCOGNITO, false);
     }
 
     /** Returns the caller-supplied initial search query. */
-    /* package */ static @Nullable String getIntentQuery(@NonNull Intent intent) {
+    /* package */ static @Nullable String getIntentQuery(Intent intent) {
         if (getIntentOrigin(intent) == IntentOrigin.WEB_SEARCH) {
             return IntentUtils.safeGetStringExtra(intent, SearchManager.QUERY);
         }
@@ -118,7 +128,7 @@ public class SearchActivityUtils {
      * @return the requested search type
      */
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
-    public static @SearchType int getIntentSearchType(@NonNull Intent intent) {
+    public static @SearchType int getIntentSearchType(Intent intent) {
         if (IntentUtils.isTrustedIntentFromSelf(intent)) {
             return IntentUtils.safeGetIntExtra(
                     intent, SearchActivityExtras.EXTRA_SEARCH_TYPE, SearchType.TEXT);
@@ -135,13 +145,22 @@ public class SearchActivityUtils {
      *     results with canceled request; anything else resolves request successfully
      */
     /* package */ static void resolveOmniboxRequestForResult(
-            @NonNull Activity activity, @NonNull OmniboxLoadUrlParams params) {
+            Activity activity, @Nullable OmniboxLoadUrlParams params) {
+        if (sDelegate != null) {
+            sDelegate.resolveOmniboxRequestForResult(activity, params);
+            return;
+        }
         var intent = createLoadUrlIntent(activity.getCallingActivity(), params);
         if (intent != null) {
             activity.setResult(Activity.RESULT_OK, intent);
         } else {
             activity.setResult(Activity.RESULT_CANCELED);
         }
+    }
+
+    public static void setDelegateForTesting(TestDelegate delegate) {
+        sDelegate = delegate;
+        ResettersForTesting.register(() -> sDelegate = null);
     }
 
     /**
@@ -175,7 +194,7 @@ public class SearchActivityUtils {
      */
     @VisibleForTesting
     /* package */ static @Nullable Intent createLoadUrlIntent(
-            ComponentName recipient, @Nullable OmniboxLoadUrlParams params) {
+            @Nullable ComponentName recipient, @Nullable OmniboxLoadUrlParams params) {
         var intent =
                 new Intent()
                         .putExtra(SearchActivity.EXTRA_FROM_SEARCH_ACTIVITY, true)
@@ -197,10 +216,11 @@ public class SearchActivityUtils {
 
         // Attach information about page to load.
         intent.setData(Uri.parse(fixedUrl.getSpec()));
-        if (!TextUtils.isEmpty(params.postDataType)
+        String postDataType = params.extraHeaders.get("Content-Type");
+        if (!TextUtils.isEmpty(postDataType)
                 && params.postData != null
                 && params.postData.length != 0) {
-            intent.putExtra(IntentHandler.EXTRA_POST_DATA_TYPE, params.postDataType)
+            intent.putExtra(IntentHandler.EXTRA_POST_DATA_TYPE, postDataType)
                     .putExtra(IntentHandler.EXTRA_POST_DATA, params.postData);
         }
 

@@ -4,7 +4,6 @@
 
 #include <string_view>
 
-#include "base/files/file_util.h"
 #include "base/path_service.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -49,6 +48,7 @@ class MojoJSInProcessFuzzer
 REGISTER_BINARY_PROTO_IN_PROCESS_FUZZER(MojoJSInProcessFuzzer)
 
 void MojoJSInProcessFuzzer::SetUpOnMainThread() {
+  InProcessFuzzer::SetUpOnMainThread();
   base::FilePath exe_path;
   CHECK(base::PathService::Get(base::DIR_EXE, &exe_path));
   embedded_https_test_server().ServeFilesFromDirectory(exe_path);

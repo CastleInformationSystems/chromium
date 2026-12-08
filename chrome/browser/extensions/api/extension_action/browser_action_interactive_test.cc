@@ -19,13 +19,12 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/extensions/extension_action_test_helper.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/toolbar/toolbar_action_view_controller.h"
+#include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
-#include "chrome/browser/ui/views/extensions/extensions_toolbar_container.h"
+#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/test/base/interactive_test_utils.h"
@@ -75,6 +74,20 @@
 namespace extensions {
 namespace {
 
+// A `CreateAndLoadWebContentsObserver` that skips WebUIs except devtools.
+class CreateAndLoadUserWebContentsObserver
+    : public content::CreateAndLoadWebContentsObserver {
+ public:
+  explicit CreateAndLoadUserWebContentsObserver(
+      size_t num_expected_contents = 1)
+      : CreateAndLoadWebContentsObserver(
+            num_expected_contents,
+            base::BindRepeating([](content::WebContents* web_contents) {
+              return !web_contents->GetWebUI() ||
+                     web_contents->GetVisibleURL().scheme() == "devtools";
+            })) {}
+};
+
 #if !BUILDFLAG(IS_CHROMEOS)
 bool IsDownloadSurfaceVisible(BrowserWindow* window) {
   return window->GetDownloadBubbleUIController()
@@ -89,7 +102,7 @@ bool IsDownloadSurfaceVisible(BrowserWindow* window) {
 // BrowserProcessImpl::StartTearDown().
 // TODO(tapted): The existence of this helper is probably a bug. Extension
 // hosts do not currently block shutdown the way a browser tab does. Maybe they
-// should. See http://crbug.com/729476.
+// should. See http://crbug.com/41323185.
 class PopupHostWatcher : public ExtensionHostRegistry::Observer {
  public:
   explicit PopupHostWatcher(content::BrowserContext* browser_context) {
@@ -101,8 +114,9 @@ class PopupHostWatcher : public ExtensionHostRegistry::Observer {
   PopupHostWatcher& operator=(const PopupHostWatcher&) = delete;
 
   void Wait() {
-    if (created_ == destroyed_)
+    if (created_ == destroyed_) {
       return;
+    }
 
     base::RunLoop run_loop;
     quit_closure_ = run_loop.QuitClosure();
@@ -119,8 +133,9 @@ class PopupHostWatcher : public ExtensionHostRegistry::Observer {
       content::BrowserContext* browser_context,
       ExtensionHost* host) override {
     // Only track lifetimes for popup window ExtensionHost instances.
-    if (host->extension_host_type() != mojom::ViewType::kExtensionPopup)
+    if (host->extension_host_type() != mojom::ViewType::kExtensionPopup) {
       return;
+    }
 
     ++created_;
     QuitIfSatisfied();
@@ -129,8 +144,9 @@ class PopupHostWatcher : public ExtensionHostRegistry::Observer {
   void OnExtensionHostDestroyed(content::BrowserContext* browser_context,
                                 ExtensionHost* host) override {
     // Only track lifetimes for popup window ExtensionHost instances.
-    if (host->extension_host_type() != mojom::ViewType::kExtensionPopup)
+    if (host->extension_host_type() != mojom::ViewType::kExtensionPopup) {
       return;
+    }
 
     ++destroyed_;
     QuitIfSatisfied();
@@ -138,8 +154,9 @@ class PopupHostWatcher : public ExtensionHostRegistry::Observer {
 
  private:
   void QuitIfSatisfied() {
-    if (!quit_closure_.is_null() && created_ == destroyed_)
+    if (!quit_closure_.is_null() && created_ == destroyed_) {
       quit_closure_.Run();
+    }
   }
 
   base::RepeatingClosure quit_closure_;
@@ -174,7 +191,7 @@ class BrowserActionInteractiveTest : public ExtensionApiTest {
   void TearDownOnMainThread() override {
     // Note browser windows are closed in PostRunTestOnMainThread(), which is
     // called after this. But relying on the window close to close the
-    // extension host can cause flakes. See http://crbug.com/729476.
+    // extension host can cause flakes. See http://crbug.com/41323185.
     // Waiting here requires individual tests to ensure their popup has closed.
     host_watcher_->Wait();
     EXPECT_EQ(host_watcher_->created(), host_watcher_->destroyed());
@@ -198,16 +215,18 @@ class BrowserActionInteractiveTest : public ExtensionApiTest {
   // to avoid leaking an API function while waiting for a reply.
   void OpenPopupViaAPI(bool will_reply) {
     // Setup the observer to wait for the popup to finish loading.
-    content::CreateAndLoadWebContentsObserver frame_observer;
+    CreateAndLoadUserWebContentsObserver frame_observer;
     std::unique_ptr<ExtensionTestMessageListener> listener;
-    if (!will_reply)
+    if (!will_reply) {
       listener = std::make_unique<ExtensionTestMessageListener>("ready");
+    }
     // Show first popup in first window and expect it to have loaded.
     ASSERT_TRUE(RunExtensionTest("browser_action/open_popup",
                                  {.extension_url = "open_popup_succeeds.html"}))
         << message_;
-    if (listener)
+    if (listener) {
       EXPECT_TRUE(listener->WaitUntilSatisfied());
+    }
     frame_observer.Wait();
     EnsurePopupActive();
   }
@@ -216,7 +235,7 @@ class BrowserActionInteractiveTest : public ExtensionApiTest {
   // with `id`.
   content::WebContents* OpenPopupViaToolbar(const std::string& id) {
     EXPECT_FALSE(id.empty());
-    content::CreateAndLoadWebContentsObserver popup_observer;
+    CreateAndLoadUserWebContentsObserver popup_observer;
     ExtensionActionTestHelper::Create(browser())->Press(id);
     content::WebContents* popup = popup_observer.Wait();
     EnsurePopupActive();
@@ -225,14 +244,14 @@ class BrowserActionInteractiveTest : public ExtensionApiTest {
 
   // Returns whether the popup native view exists.
   bool HasPopupNativeView() {
-    ToolbarActionViewController* popup_owner =
+    ToolbarActionViewModel* popup_owner =
         extensions_container()->popup_owner_for_testing();
-    return popup_owner ? popup_owner->GetPopupNativeView() != nullptr : false;
+    return popup_owner ? !!popup_owner->GetPopupNativeView() : false;
   }
 
   // Trigger a focus loss to close the popup.
   void ClosePopupViaFocusLoss() {
-    ToolbarActionViewController* popup_owner =
+    ToolbarActionViewModel* popup_owner =
         extensions_container()->popup_owner_for_testing();
     EXPECT_TRUE(popup_owner);
     EXPECT_TRUE(popup_owner->GetPopupNativeView());
@@ -261,7 +280,7 @@ class BrowserActionInteractiveTest : public ExtensionApiTest {
     base::RunLoop().RunUntilIdle();
   }
 
-  ExtensionsToolbarContainer* extensions_container() {
+  ExtensionsToolbarDesktop* extensions_container() {
     return browser()->GetBrowserView().toolbar()->extensions_container();
   }
 
@@ -287,28 +306,30 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest, TestOpenPopup) {
   EXPECT_TRUE(listener.WaitUntilSatisfied());
   Browser* new_browser = nullptr;
   {
-    content::CreateAndLoadWebContentsObserver frame_observer;
     // Open a new window.
     new_browser = chrome::FindBrowserWithTab(browser()->OpenURL(
         content::OpenURLParams(GURL("about:blank"), content::Referrer(),
                                WindowOpenDisposition::NEW_WINDOW,
                                ui::PAGE_TRANSITION_TYPED, false),
         /*navigation_handle_callback=*/{}));
+    ui_test_utils::BrowserActivationWaiter waiter(new_browser);
+    waiter.WaitForActivation();
+
     // Pin the extension to test that it opens when the action is on the
     // toolbar.
     ToolbarActionsModel::Get(profile())->SetActionVisibility(
         last_loaded_extension_id(), true);
-    frame_observer.Wait();
   }
 
   EXPECT_TRUE(new_browser != nullptr);
 
   ResultCatcher catcher;
   {
-    content::CreateAndLoadWebContentsObserver frame_observer;
+    ExtensionHostTestHelper host_helper(profile());
+    host_helper.RestrictToType(mojom::ViewType::kExtensionPopup);
     // Show second popup in new window.
     listener.Reply("show another");
-    frame_observer.Wait();
+    ASSERT_TRUE(host_helper.WaitForHostCompletedFirstLoad());
     EXPECT_TRUE(ExtensionActionTestHelper::Create(new_browser)->HasPopup());
   }
   ASSERT_TRUE(catcher.GetNextResult()) << message_;
@@ -324,15 +345,18 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest, TestOpenPopup) {
 #endif
 IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest,
                        MAYBE_TestOpenPopupIncognito) {
-  // The creation of the incognito window is the first WebContents.
-  content::CreateAndLoadWebContentsObserver frame_observer(
-      /*num_expected_contents=*/2);
+  Profile* incognito_profile =
+      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ExtensionHostTestHelper host_helper(incognito_profile);
+  host_helper.RestrictToType(mojom::ViewType::kExtensionPopup);
+
   ASSERT_TRUE(RunExtensionTest(
       "browser_action/open_popup",
       {.extension_url = "open_popup_succeeds.html", .open_in_incognito = true},
       {.allow_in_incognito = true}))
       << message_;
-  frame_observer.Wait();
+
+  ASSERT_TRUE(host_helper.WaitForHostCompletedFirstLoad());
   // Non-Aura Linux uses a singleton for the popup, so it looks like all windows
   // have popups if there is any popup open.
 #if !((BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)) && !defined(USE_AURA))
@@ -341,14 +365,15 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest,
 #endif
   // Incognito window should have a popup.
   auto test_util = ExtensionActionTestHelper::Create(
-      BrowserList::GetInstance()->GetLastActive());
+      GetLastActiveBrowserWindowInterfaceWithAnyProfile()
+          ->GetBrowserForMigrationOnly());
   EXPECT_TRUE(test_util->HasPopup());
   test_util->HidePopup();
 }
 
 // Tests that an extension can open a popup in the last active incognito window
 // even from a background page with a non-incognito profile.
-// (crbug.com/448853)
+// (crbug.com/40401189)
 IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest,
                        TestOpenPopupIncognitoFromBackground) {
   const Extension* extension =
@@ -425,8 +450,8 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest, FocusLossClosesPopup1) {
 // Test that the extension popup is closed when the browser window is focused.
 IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest, FocusLossClosesPopup2) {
   // Load a first extension that can open a popup.
-  ASSERT_TRUE(LoadExtension(test_data_dir_.AppendASCII(
-      "browser_action/popup")));
+  ASSERT_TRUE(
+      LoadExtension(test_data_dir_.AppendASCII("browser_action/popup")));
   const Extension* extension = GetSingleLoadedExtension();
   ASSERT_TRUE(extension) << message_;
   OpenPopupViaToolbar(extension->id());
@@ -468,12 +493,12 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest,
   EXPECT_TRUE(HasPopupNativeView());
 
   // Then, find the extension that created it.
-  content::WebContents* active_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+  content::WebContents* active_web_contents = GetActiveWebContents();
   ASSERT_TRUE(active_web_contents);
   GURL url = active_web_contents->GetLastCommittedURL();
-  const Extension* extension = ExtensionRegistry::Get(browser()->profile())->
-      enabled_extensions().GetExtensionOrAppByURL(url);
+  const Extension* extension = ExtensionRegistry::Get(browser()->profile())
+                                   ->enabled_extensions()
+                                   .GetExtensionOrAppByURL(url);
   ASSERT_TRUE(extension);
 
   // Finally, uninstall the extension, which causes the view to be deleted and
@@ -566,14 +591,14 @@ class BrowserActionInteractiveViewsTest : public BrowserActionInteractiveTest {
 IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveViewsTest,
                        CloseBrowserWithDevTools) {
   // Load a first extension that can open a popup.
-  ASSERT_TRUE(LoadExtension(test_data_dir_.AppendASCII(
-      "browser_action/popup")));
+  ASSERT_TRUE(
+      LoadExtension(test_data_dir_.AppendASCII("browser_action/popup")));
   const Extension* extension = GetSingleLoadedExtension();
   ASSERT_TRUE(extension) << message_;
 
   // Open an extension popup by clicking the browser action button.
   // This creates two WebContents: the popup and the DevTools window.
-  content::CreateAndLoadWebContentsObserver frame_observer(
+  CreateAndLoadUserWebContentsObserver frame_observer(
       /*num_expected_contents=*/2);
   ExtensionActionTestHelper::Create(browser())->InspectPopup(extension->id());
   frame_observer.Wait();
@@ -588,7 +613,7 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveViewsTest,
 IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest, DestroyHWNDDoesNotCrash) {
   OpenPopupViaAPI(false);
 
-  ToolbarActionViewController* popup_owner =
+  ToolbarActionViewModel* popup_owner =
       extensions_container()->popup_owner_for_testing();
   ASSERT_TRUE(popup_owner);
   const gfx::NativeView popup_view = popup_owner->GetPopupNativeView();
@@ -623,8 +648,9 @@ class MainFrameSizeWaiter : public content::WebContentsObserver {
         size_to_wait_for_(size_to_wait_for) {}
 
   void Wait() {
-    if (current_size() != size_to_wait_for_)
+    if (current_size() != size_to_wait_for_) {
       run_loop_.Run();
+    }
   }
 
  private:
@@ -633,8 +659,9 @@ class MainFrameSizeWaiter : public content::WebContentsObserver {
   }
 
   void PrimaryMainFrameWasResized(bool width_changed) override {
-    if (current_size() == size_to_wait_for_)
+    if (current_size() == size_to_wait_for_) {
       run_loop_.Quit();
+    }
   }
 
   gfx::Size size_to_wait_for_;
@@ -728,7 +755,7 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest, MAYBE_BrowserActionPopup) {
 }
 
 // Test that a browser action popup can download data URLs. See
-// https://crbug.com/821219
+// https://crbug.com/41376088
 IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest,
                        BrowserActionPopupDownload) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -758,17 +785,17 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest,
 
 // Test that we don't try and show a browser action popup with
 // browserAction.openPopup if there is no toolbar (e.g., for web popup windows).
-// Regression test for crbug.com/584747.
+// Regression test for crbug.com/40455833.
 IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest, OpenPopupOnPopup) {
   // Open a new web popup window.
   NavigateParams params(browser(), GURL("http://www.google.com/"),
                         ui::PAGE_TRANSITION_LINK);
   params.disposition = WindowOpenDisposition::NEW_POPUP;
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   ui_test_utils::NavigateToURL(&params);
-  Browser* popup_browser = params.browser;
+  ASSERT_TRUE(params.browser);
+  Browser* popup_browser = params.browser->GetBrowserForMigrationOnly();
   // Verify it is a popup, and it is the active window.
-  ASSERT_TRUE(popup_browser);
   // The window isn't considered "active" on MacOSX for odd reasons. The more
   // important test is that it *is* considered the last active browser, since
   // that's what we check when we try to open the popup.
@@ -780,7 +807,8 @@ IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest, OpenPopupOnPopup) {
   EXPECT_TRUE(popup_browser->window()->IsActive());
 #endif
   EXPECT_FALSE(browser()->window()->IsActive());
-  EXPECT_FALSE(popup_browser->SupportsWindowFeature(Browser::FEATURE_TOOLBAR));
+  EXPECT_FALSE(popup_browser->SupportsWindowFeature(
+      Browser::WindowFeature::kFeatureToolbar));
   EXPECT_EQ(popup_browser,
             chrome::FindLastActiveWithProfile(browser()->profile()));
 
@@ -821,7 +849,7 @@ class RenderFrameChangedWatcher : public content::WebContentsObserver {
 
 // Test that a browser action popup with a web iframe works correctly. The
 // iframe is expected to run in a separate process.
-// See https://crbug.com/546267.
+// See https://crbug.com/40441356.
 IN_PROC_BROWSER_TEST_F(BrowserActionInteractiveTest,
                        BrowserActionPopupWithIframe) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -958,9 +986,9 @@ class NavigatingExtensionPopupInteractiveTest
                     "browser_action/popup_with_iframe")));
   }
 
-  enum ExpectedNavigationStatus {
-    EXPECTING_NAVIGATION_SUCCESS,
-    EXPECTING_NAVIGATION_FAILURE,
+  enum class ExpectedNavigationStatus {
+    kSuccess,
+    kFailure,
   };
 
   void TestPopupNavigationViaGet(
@@ -994,34 +1022,28 @@ class NavigatingExtensionPopupInteractiveTest
     ASSERT_FALSE(HasFailure());
 
     // Verify extension's action exists.
-    ToolbarActionViewController* action_controller =
-        extensions_container()->GetActionForId(popup_extension().id());
-    ASSERT_TRUE(action_controller);
+    ToolbarActionViewModel* model =
+        extensions_container()->GetToolbarViewModel()->GetActionForId(
+            popup_extension().id());
+    ASSERT_TRUE(model);
 
     // Trigger the extension's popup by executing its action.
-    content::CreateAndLoadWebContentsObserver popup_observer;
-    action_controller->ExecuteUserAction(
-        ToolbarActionViewController::InvocationSource::kToolbarButton);
+    CreateAndLoadUserWebContentsObserver popup_observer;
+    model->ExecuteUserAction(
+        ToolbarActionViewModel::InvocationSource::kToolbarButton);
     content::WebContents* popup = popup_observer.Wait();
 
     // Verify popup is visible.
-    ASSERT_TRUE(action_controller->GetPopupNativeView());
+    ASSERT_TRUE(model->GetPopupNativeView());
 
     GURL popup_url = popup_extension().GetResourceURL("popup.html");
     EXPECT_EQ(popup_url, popup->GetLastCommittedURL());
 
-    // Note that the |setTimeout| call below is needed to make sure EvalJs
-    // returns *after* a scheduled navigation has already started.
-    std::string script_to_execute = navigation_starting_script +
-                                    "new Promise(resolve => {\n"
-                                    "  setTimeout(\n"
-                                    "    function() { resolve(true); },\n"
-                                    "    0);\n"
-                                    "});\n";
-
     // Try to navigate the pop-up.
+    content::TestNavigationObserver navigation_observer(popup);
     content::WebContentsDestroyedWatcher popup_destruction_watcher(popup);
-    EXPECT_TRUE(ExecJs(popup, script_to_execute));
+    EXPECT_TRUE(ExecJs(popup, navigation_starting_script));
+    navigation_observer.Wait();
     popup = popup_destruction_watcher.web_contents();
 
     // Verify if the popup navigation succeeded or failed as expected.
@@ -1038,7 +1060,7 @@ class NavigatingExtensionPopupInteractiveTest
       // The popup should still be alive.
       ASSERT_TRUE(popup_destruction_watcher.web_contents());
 
-      if (expected_navigation_status == EXPECTING_NAVIGATION_SUCCESS) {
+      if (expected_navigation_status == ExpectedNavigationStatus::kSuccess) {
         EXPECT_EQ(target_url, popup->GetLastCommittedURL())
             << "Navigation to " << target_url
             << " should succeed in an extension pop-up";
@@ -1055,7 +1077,7 @@ class NavigatingExtensionPopupInteractiveTest
 
       extensions_container()->HideActivePopup();
       ASSERT_FALSE(extensions_container()->popup_owner_for_testing());
-      ASSERT_FALSE(action_controller->GetPopupNativeView());
+      ASSERT_FALSE(model->GetPopupNativeView());
     }
 
     // Make sure that the web navigation did not succeed somewhere outside of
@@ -1078,11 +1100,11 @@ class NavigatingExtensionPopupInteractiveTest
 // Tests that an extension pop-up cannot be navigated to a web page.
 IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest, Webpage_Get) {
   GURL web_url(embedded_test_server()->GetURL("foo.com", "/title1.html"));
-  TestPopupNavigationViaGet(web_url, EXPECTING_NAVIGATION_FAILURE);
+  TestPopupNavigationViaGet(web_url, ExpectedNavigationStatus::kFailure);
 }
 IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest, Webpage_Post) {
   GURL web_url(embedded_test_server()->GetURL("foo.com", "/title1.html"));
-  TestPopupNavigationViaPost(web_url, EXPECTING_NAVIGATION_FAILURE);
+  TestPopupNavigationViaPost(web_url, ExpectedNavigationStatus::kFailure);
 }
 
 // Tests that an extension pop-up can be navigated to another page
@@ -1092,14 +1114,14 @@ IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest,
   GURL other_page_in_same_extension =
       popup_extension().GetResourceURL("other_page.html");
   TestPopupNavigationViaGet(other_page_in_same_extension,
-                            EXPECTING_NAVIGATION_SUCCESS);
+                            ExpectedNavigationStatus::kSuccess);
 }
 IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest,
                        PageInSameExtension_Post) {
   GURL other_page_in_same_extension =
       popup_extension().GetResourceURL("other_page.html");
   TestPopupNavigationViaPost(other_page_in_same_extension,
-                             EXPECTING_NAVIGATION_SUCCESS);
+                             ExpectedNavigationStatus::kSuccess);
 }
 
 // Tests that an extension pop-up cannot be navigated to a page
@@ -1107,13 +1129,15 @@ IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest,
 IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest,
                        PageInOtherExtension_Get) {
   GURL other_extension_url = other_extension().GetResourceURL("other.html");
-  TestPopupNavigationViaGet(other_extension_url, EXPECTING_NAVIGATION_FAILURE);
+  TestPopupNavigationViaGet(other_extension_url,
+                            ExpectedNavigationStatus::kFailure);
 }
 
 IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest,
                        PageInOtherExtension_Post) {
   GURL other_extension_url = other_extension().GetResourceURL("other.html");
-  TestPopupNavigationViaPost(other_extension_url, EXPECTING_NAVIGATION_FAILURE);
+  TestPopupNavigationViaPost(other_extension_url,
+                             ExpectedNavigationStatus::kFailure);
 }
 
 // Tests that navigating an extension pop-up to a http URI that returns
@@ -1132,7 +1156,7 @@ IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest,
   // header.
   GURL download_url(
       embedded_test_server()->GetURL("foo.com", "/download-test3.gif"));
-  TestPopupNavigationViaPost(download_url, EXPECTING_NAVIGATION_FAILURE);
+  TestPopupNavigationViaPost(download_url, ExpectedNavigationStatus::kFailure);
 
   // Verify that "download-test3.gif got downloaded.
   downloads_observer.WaitForFinished();
@@ -1168,7 +1192,7 @@ IN_PROC_BROWSER_TEST_F(NavigatingExtensionPopupInteractiveTest,
   // header.
   GURL download_url(
       embedded_test_server()->GetURL("foo.com", "/download-test3.gif"));
-  TestPopupNavigationViaGet(download_url, EXPECTING_NAVIGATION_FAILURE);
+  TestPopupNavigationViaGet(download_url, ExpectedNavigationStatus::kFailure);
 
   // Verify that "download-test3.gif got downloaded.
   downloads_observer.WaitForFinished();

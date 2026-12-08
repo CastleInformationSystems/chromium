@@ -17,12 +17,15 @@
 #include "base/types/optional_ref.h"
 #include "base/unguessable_token.h"
 #include "content/common/content_export.h"
+#include "content/services/auction_worklet/public/mojom/auction_network_events_handler.mojom.h"
+#include "content/services/auction_worklet/public/mojom/in_progress_auction_download.mojom-forward.h"
 #include "net/base/network_interfaces.h"
 #include "net/http/http_response_headers.h"
 #include "net/url_request/redirect_info.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
+#include "services/network/public/mojom/url_loader.mojom-forward.h"
 #include "services/network/public/mojom/url_loader_completion_status.mojom-forward.h"
 #include "services/network/public/mojom/url_loader_factory.mojom-forward.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
@@ -59,7 +62,7 @@ class CONTENT_EXPORT AuctionDownloader {
   // Passes in nullptr on failure. Always invoked asynchronously. Will not be
   // invoked after the AuctionDownloader is destroyed.
   using AuctionDownloaderCallback =
-      base::OnceCallback<void(std::unique_ptr<std::string> response_body,
+      base::OnceCallback<void(std::optional<std::string> response_body,
                               scoped_refptr<net::HttpResponseHeaders> headers,
                               std::optional<std::string> error)>;
 
@@ -123,6 +126,20 @@ class CONTENT_EXPORT AuctionDownloader {
       AuctionDownloaderCallback auction_downloader_callback,
       std::unique_ptr<NetworkEventsDelegate> network_events_delegate);
 
+  // Alternative constructor that allows adopting an in-progress request via an
+  // InProgressAuctionDownloadPtr, which should have been produced via
+  // AuctionDownloader::StartDownload. The URLLoaderFactory will only be used if
+  // async revalidation is required.
+  AuctionDownloader(
+      network::mojom::URLLoaderFactory* url_loader_factory,
+      mojom::InProgressAuctionDownloadPtr in_progress_load,
+      DownloadMode download_mode,
+      MimeType mime_type,
+      std::optional<size_t> num_igs_for_trusted_bidding_signals_kvv1,
+      ResponseStartedCallback response_started_callback,
+      AuctionDownloaderCallback auction_downloader_callback,
+      std::unique_ptr<NetworkEventsDelegate> network_events_delegate);
+
   // Alternative constructor, for use when used in the browser process directly,
   // rather than in conjunction with a AuctionURLLoaderFactoryProxy. Takes an
   // initiator and ResourceRequest::TrustedParams. Creation of TrustedParams
@@ -146,6 +163,21 @@ class CONTENT_EXPORT AuctionDownloader {
 
   const GURL& source_url() const { return source_url_; }
 
+  const std::string& request_id() const { return request_id_; }
+
+  // Start a download to be used later with the constructor that takes an
+  // InProgressAuctionDownloadPtr. The request will be canceled if the
+  // InProgressAuctionDownloadPtr is destroyed before it's used to create an
+  // AuctionDownloader. `network_events_delegate` is used to call
+  // OnNetworkSendRequest only.
+  static mojom::InProgressAuctionDownloadPtr StartDownload(
+      network::mojom::URLLoaderFactory& url_loader_factory,
+      const GURL& source_url,
+      MimeType mime_type,
+      mojom::AuctionNetworkEventsHandler& network_events_handler,
+      std::optional<std::string> post_body = std::nullopt,
+      std::optional<std::string> content_type = std::nullopt);
+
   // Checks if the response is allowed for Protected Audience-related requests,
   // based on the headers. Returns an error string and sets `status_out` on
   // error.
@@ -158,12 +190,14 @@ class CONTENT_EXPORT AuctionDownloader {
       AuctionDownloader::MimeType mime_type);
 
  private:
-  // Delegated constructor used by both public constructor calls.
+  // Delegated constructor used by public constructor calls.
   AuctionDownloader(
       network::mojom::URLLoaderFactory* url_loader_factory,
       const GURL& source_url,
       DownloadMode download_mode,
       MimeType mime_type,
+      network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints,
+      std::optional<std::string> request_id,
       std::optional<std::string> post_body,
       std::optional<std::string> content_type,
       std::optional<size_t> num_igs_for_trusted_bidding_signals_kvv1,
@@ -175,7 +209,7 @@ class CONTENT_EXPORT AuctionDownloader {
 
   void OnHeadersOnlyReceived(scoped_refptr<net::HttpResponseHeaders> headers);
 
-  void OnBodyReceived(std::unique_ptr<std::string> body);
+  void OnBodyReceived(std::optional<std::string> body);
 
   void OnRedirect(const GURL& url_before_redirect,
                   const net::RedirectInfo& redirect_info,
@@ -198,14 +232,14 @@ class CONTENT_EXPORT AuctionDownloader {
   // alive.
   static void OnRevalidatedBodyReceived(
       std::unique_ptr<network::SimpleURLLoader> simple_url_loader,
-      std::unique_ptr<std::string> body) {}
+      std::optional<std::string> body) {}
 
   const raw_ref<network::mojom::URLLoaderFactory> url_loader_factory_;
   const GURL source_url_;
   const MimeType mime_type_;
   const std::optional<size_t> num_igs_for_trusted_bidding_signals_kvv1_;
   // A UnguessableToken string to be used in devtools.
-  std::string request_id_;
+  const std::string request_id_;
 
   // The time the response started, used for UMA.
   std::optional<base::TimeTicks> response_started_time_;

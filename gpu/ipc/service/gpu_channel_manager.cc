@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <memory>
 #include <utility>
+#include <variant>
 
 #include "base/command_line.h"
 #include "base/debug/crash_logging.h"
@@ -20,6 +21,7 @@
 #include "base/system/sys_info.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/trace_event/trace_event.h"
 #include "base/trace_event/traced_value.h"
 #include "build/build_config.h"
 #include "gpu/command_buffer/common/constants.h"
@@ -27,6 +29,7 @@
 #include "gpu/command_buffer/common/sync_token.h"
 #include "gpu/command_buffer/service/feature_info.h"
 #include "gpu/command_buffer/service/gl_utils.h"
+#include "gpu/command_buffer/service/gpu_persistent_cache.h"
 #include "gpu/command_buffer/service/gpu_tracer.h"
 #include "gpu/command_buffer/service/memory_program_cache.h"
 #include "gpu/command_buffer/service/passthrough_program_cache.h"
@@ -39,8 +42,8 @@
 #include "gpu/ipc/common/memory_stats.h"
 #include "gpu/ipc/service/gpu_channel.h"
 #include "gpu/ipc/service/gpu_channel_manager_delegate.h"
-#include "gpu/ipc/service/gpu_memory_buffer_factory.h"
 #include "gpu/ipc/service/gpu_watchdog_thread.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "third_party/skia/include/core/SkGraphics.h"
 #include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
 #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
@@ -69,11 +72,6 @@
 #if BUILDFLAG(ENABLE_VULKAN)
 #include "gpu/vulkan/vulkan_device_queue.h"
 #include "gpu/vulkan/vulkan_fence_helper.h"
-#endif
-
-#if BUILDFLAG(IS_MAC)
-#include "gpu/ipc/service/built_in_shader_cache_loader.h"
-#include "gpu/ipc/service/built_in_shader_cache_writer.h"
 #endif
 
 namespace gpu {
@@ -105,29 +103,29 @@ void TrimD3DResources(const scoped_refptr<SharedContextState>& context_state) {
   }
   if (d3d11_device) {
     Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi_device;
-    if (SUCCEEDED(d3d11_device.As(&dxgi_device))) {
-      dxgi_device->Trim();
-    }
+    HRESULT hr = d3d11_device.As(&dxgi_device);
+    CHECK_EQ(hr, S_OK);
+    dxgi_device->Trim();
   }
 
   Microsoft::WRL::ComPtr<ID3D11Device> angle_d3d11_device =
       gl::QueryD3D11DeviceObjectFromANGLE();
   if (angle_d3d11_device && angle_d3d11_device != d3d11_device) {
     Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi_device;
-    if (SUCCEEDED(angle_d3d11_device.As(&dxgi_device))) {
-      dxgi_device->Trim();
-    }
+    HRESULT hr = angle_d3d11_device.As(&dxgi_device);
+    CHECK_EQ(hr, S_OK);
+    dxgi_device->Trim();
   }
 }
 #endif
 
-void APIENTRY CrashReportOnGLErrorDebugCallback(GLenum source,
-                                                GLenum type,
-                                                GLuint id,
-                                                GLenum severity,
-                                                GLsizei length,
-                                                const GLchar* message,
-                                                const GLvoid* user_param) {
+void GL_APIENTRY CrashReportOnGLErrorDebugCallback(GLenum source,
+                                                   GLenum type,
+                                                   GLuint id,
+                                                   GLenum severity,
+                                                   GLsizei length,
+                                                   const GLchar* message,
+                                                   const GLvoid* user_param) {
   if (type == GL_DEBUG_TYPE_ERROR && source == GL_DEBUG_SOURCE_API &&
       user_param) {
     // Note: log_message cannot contain any user data. The error strings
@@ -166,6 +164,8 @@ void FormatAllocationSourcesForTracing(
       allocation_sources[GpuPeakMemoryAllocationSource::SHARED_IMAGE_STUB]);
   dict->SetInteger("SKIA",
                    allocation_sources[GpuPeakMemoryAllocationSource::SKIA]);
+  dict->SetInteger("WEBNN",
+                   allocation_sources[GpuPeakMemoryAllocationSource::WEBNN]);
 }
 
 void SetCrashKeyTimeDelta(base::debug::CrashKeyString* key,
@@ -179,10 +179,7 @@ void SetCrashKeyTimeDelta(base::debug::CrashKeyString* key,
 
 }  // namespace
 
-GpuChannelManager::GpuPeakMemoryMonitor::GpuPeakMemoryMonitor(
-    GpuChannelManager* channel_manager,
-    scoped_refptr<base::SingleThreadTaskRunner> task_runner)
-    : weak_factory_(this) {}
+GpuChannelManager::GpuPeakMemoryMonitor::GpuPeakMemoryMonitor() = default;
 
 GpuChannelManager::GpuPeakMemoryMonitor::~GpuPeakMemoryMonitor() = default;
 
@@ -190,6 +187,8 @@ base::flat_map<GpuPeakMemoryAllocationSource, uint64_t>
 GpuChannelManager::GpuPeakMemoryMonitor::GetPeakMemoryUsage(
     uint32_t sequence_num,
     uint64_t* out_peak_memory) {
+  base::AutoLock auto_lock(peak_mem_lock_);
+
   auto sequence = sequence_trackers_.find(sequence_num);
   base::flat_map<GpuPeakMemoryAllocationSource, uint64_t> allocation_per_source;
   *out_peak_memory = 0u;
@@ -200,34 +199,29 @@ GpuChannelManager::GpuPeakMemoryMonitor::GetPeakMemoryUsage(
   return allocation_per_source;
 }
 
+// Runs on GpuMain thread, called from GpuServiceImpl
 void GpuChannelManager::GpuPeakMemoryMonitor::StartGpuMemoryTracking(
     uint32_t sequence_num) {
+  base::AutoLock auto_lock(peak_mem_lock_);
   sequence_trackers_.emplace(
       sequence_num,
       SequenceTracker(current_memory_, current_memory_per_source_));
-  TRACE_EVENT_ASYNC_BEGIN2("gpu", "PeakMemoryTracking", sequence_num, "start",
-                           current_memory_, "start_sources",
-                           StartTrackingTracedValue());
+  TRACE_EVENT_BEGIN("gpu", "PeakMemoryTracking", perfetto::Track(sequence_num),
+                    "start", current_memory_, "start_sources",
+                    StartTrackingTracedValue());
 }
 
+// Runs on GpuMain thread, called from GpuServiceImpl
 void GpuChannelManager::GpuPeakMemoryMonitor::StopGpuMemoryTracking(
     uint32_t sequence_num) {
+  base::AutoLock auto_lock(peak_mem_lock_);
   auto sequence = sequence_trackers_.find(sequence_num);
   if (sequence != sequence_trackers_.end()) {
-    TRACE_EVENT_ASYNC_END2("gpu", "PeakMemoryTracking", sequence_num, "peak",
-                           sequence->second.total_memory_, "end_sources",
-                           StopTrackingTracedValue(sequence->second));
+    TRACE_EVENT_END("gpu", perfetto::Track(sequence_num), "peak",
+                    sequence->second.total_memory_, "end_sources",
+                    StopTrackingTracedValue(sequence->second));
     sequence_trackers_.erase(sequence);
   }
-}
-
-base::WeakPtr<MemoryTracker::Observer>
-GpuChannelManager::GpuPeakMemoryMonitor::GetWeakPtr() {
-  return weak_factory_.GetWeakPtr();
-}
-
-void GpuChannelManager::GpuPeakMemoryMonitor::InvalidateWeakPtrs() {
-  weak_factory_.InvalidateWeakPtrs();
 }
 
 GpuChannelManager::GpuPeakMemoryMonitor::SequenceTracker::SequenceTracker(
@@ -247,6 +241,8 @@ GpuChannelManager::GpuPeakMemoryMonitor::SequenceTracker::~SequenceTracker() =
 
 std::unique_ptr<base::trace_event::TracedValue>
 GpuChannelManager::GpuPeakMemoryMonitor::StartTrackingTracedValue() {
+  peak_mem_lock_.AssertAcquired();
+
   auto dict = std::make_unique<base::trace_event::TracedValue>();
   FormatAllocationSourcesForTracing(dict.get(), current_memory_per_source_);
   return dict;
@@ -255,6 +251,8 @@ GpuChannelManager::GpuPeakMemoryMonitor::StartTrackingTracedValue() {
 std::unique_ptr<base::trace_event::TracedValue>
 GpuChannelManager::GpuPeakMemoryMonitor::StopTrackingTracedValue(
     SequenceTracker& sequence) {
+  peak_mem_lock_.AssertAcquired();
+
   auto dict = std::make_unique<base::trace_event::TracedValue>();
   dict->BeginDictionary("source_totals");
   FormatAllocationSourcesForTracing(dict.get(),
@@ -284,6 +282,9 @@ GpuChannelManager::GpuPeakMemoryMonitor::StopTrackingTracedValue(
       case GpuPeakMemoryAllocationSource::SKIA:
         dict->SetInteger("SKIA", diff);
         break;
+      case GpuPeakMemoryAllocationSource::WEBNN:
+        dict->SetInteger("WEBNN", diff);
+        break;
     }
   }
 
@@ -296,6 +297,8 @@ void GpuChannelManager::GpuPeakMemoryMonitor::OnMemoryAllocatedChange(
     uint64_t old_size,
     uint64_t new_size,
     GpuPeakMemoryAllocationSource source) {
+  base::AutoLock auto_lock(peak_mem_lock_);
+
   uint64_t diff = new_size - old_size;
   current_memory_ += diff;
   current_memory_per_source_[source] += diff;
@@ -312,9 +315,9 @@ void GpuChannelManager::GpuPeakMemoryMonitor::OnMemoryAllocatedChange(
       if (current_memory_ > seq.second.total_memory_) {
         seq.second.total_memory_ = current_memory_;
         for (auto& sequence : sequence_trackers_) {
-          TRACE_EVENT_ASYNC_STEP_INTO1("gpu", "PeakMemoryTracking",
-                                       sequence.first, "Peak", "peak",
-                                       current_memory_);
+          TRACE_EVENT_INSTANT("gpu", "PeakMemoryTracking",
+                              perfetto::Track(sequence.first), "peak",
+                              current_memory_);
         }
         for (auto& memory_per_source : current_memory_per_source_) {
           seq.second.peak_memory_per_source_[memory_per_source.first] =
@@ -334,17 +337,15 @@ GpuChannelManager::GpuChannelManager(
     Scheduler* scheduler,
     SyncPointManager* sync_point_manager,
     SharedImageManager* shared_image_manager,
-    GpuMemoryBufferFactory* gpu_memory_buffer_factory,
     const GpuFeatureInfo& gpu_feature_info,
-    GpuProcessShmCount use_shader_cache_shm_count,
+    GpuProcessShmCount* use_shader_cache_shm_count,
     scoped_refptr<gl::GLSurface> default_offscreen_surface,
-    ImageDecodeAcceleratorWorker* image_decode_accelerator_worker,
     viz::VulkanContextProvider* vulkan_context_provider,
-    viz::MetalContextProvider* metal_context_provider,
     DawnContextProvider* dawn_context_provider,
     webgpu::DawnCachingInterfaceFactory* dawn_caching_interface_factory,
     const SharedContextState::GrContextOptionsProvider*
-        gr_context_options_provider)
+        gr_context_options_provider,
+    GpuPersistentCacheCollection* persistent_caches)
     : task_runner_(task_runner),
       io_task_runner_(io_task_runner),
       gpu_preferences_(gpu_preferences),
@@ -358,21 +359,19 @@ GpuChannelManager::GpuChannelManager(
       shared_image_manager_(shared_image_manager),
       shader_translator_cache_(gpu_preferences_),
       default_offscreen_surface_(std::move(default_offscreen_surface)),
-      gpu_memory_buffer_factory_(gpu_memory_buffer_factory),
       gpu_feature_info_(gpu_feature_info),
-      discardable_manager_(gpu_preferences_),
-      passthrough_discardable_manager_(gpu_preferences_),
-      image_decode_accelerator_worker_(image_decode_accelerator_worker),
-      use_shader_cache_shm_count_(std::move(use_shader_cache_shm_count)),
-      memory_pressure_listener_(
+      use_shader_cache_shm_count_(use_shader_cache_shm_count),
+      memory_pressure_listener_registration_(
           FROM_HERE,
-          base::BindRepeating(&GpuChannelManager::HandleMemoryPressure,
-                              base::Unretained(this))),
+          base::MemoryPressureListenerTag::kGpuChannelManager,
+          this),
       dawn_caching_interface_factory_(dawn_caching_interface_factory),
       vulkan_context_provider_(vulkan_context_provider),
-      metal_context_provider_(metal_context_provider),
       dawn_context_provider_(dawn_context_provider),
-      peak_memory_monitor_(this, task_runner),
+      use_persistent_cache_for_ganesh_(
+          base::FeatureList::IsEnabled(features::kGpuPersistentCache)),
+      persistent_caches_(persistent_caches),
+      peak_memory_monitor_(base::MakeRefCounted<GpuPeakMemoryMonitor>()),
       gr_context_options_provider_(gr_context_options_provider) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   DCHECK(task_runner->BelongsToCurrentThread());
@@ -383,7 +382,8 @@ GpuChannelManager::GpuChannelManager(
       (gpu_feature_info_
            .status_values[GPU_FEATURE_TYPE_GPU_TILE_RASTERIZATION] ==
        gpu::kGpuFeatureStatusEnabled) &&
-      !gpu_preferences_.disable_gpu_shader_disk_cache;
+      !gpu_preferences_.disable_gpu_shader_disk_cache &&
+      !use_persistent_cache_for_ganesh_;
   UMA_HISTOGRAM_BOOLEAN("Gpu.GrShaderCacheEnabled", enable_gr_shader_cache);
   if (enable_gr_shader_cache) {
     size_t gr_shader_cache_size = gpu_preferences.gpu_program_cache_size;
@@ -409,10 +409,6 @@ GpuChannelManager::~GpuChannelManager() {
     default_offscreen_surface_->Destroy();
     default_offscreen_surface_ = nullptr;
   }
-
-  // Inavlidate here as the |shared_context_state_| attempts to call back to
-  // |this| in the middle of the deletion.
-  peak_memory_monitor_.InvalidateWeakPtrs();
 
   // Try to make the context current so that GPU resources can be destroyed
   // correctly.
@@ -441,31 +437,13 @@ gles2::ProgramCache* GpuChannelManager::program_cache() {
 
     // Use the EGL blob cache extension for the passthrough decoder.
     if (use_passthrough_cmd_decoder()) {
-      gles2::PassthroughProgramCache::ValueAddedHook* value_add_hook = nullptr;
-#if BUILDFLAG(IS_MAC)
-      if (base::FeatureList::IsEnabled(
-              features::kWriteMetalShaderCacheToDisk)) {
-        shader_cache_writer_ = std::make_unique<BuiltInShaderCacheWriter>();
-        value_add_hook = shader_cache_writer_.get();
-      }
-#endif
-      std::unique_ptr<gles2::PassthroughProgramCache> cache =
-          std::make_unique<gles2::PassthroughProgramCache>(
-              gpu_preferences_.gpu_program_cache_size, disable_disk_cache,
-              value_add_hook);
-#if BUILDFLAG(IS_MAC)
-      auto entries = BuiltInShaderCacheLoader::TakeEntries();
-      for (auto& entry : *entries) {
-        cache->Set(std::move(entry.key), std::move(entry.value),
-                   gles2::ProgramCache::CacheProgramCallback());
-      }
-#endif
-      program_cache_ = std::move(cache);
+      program_cache_ = std::make_unique<gles2::PassthroughProgramCache>(
+          gpu_preferences_.gpu_program_cache_size, disable_disk_cache);
     } else {
       program_cache_ = std::make_unique<gles2::MemoryProgramCache>(
           gpu_preferences_.gpu_program_cache_size, disable_disk_cache,
           workarounds.disable_program_caching_for_transform_feedback,
-          &use_shader_cache_shm_count_);
+          use_shader_cache_shm_count_);
     }
   }
   return program_cache_.get();
@@ -505,8 +483,8 @@ GpuChannel* GpuChannelManager::EstablishChannel(
     int client_id,
     uint64_t client_tracing_id,
     bool is_gpu_host,
-    const gfx::GpuExtraInfo& gpu_extra_info,
-    gpu::GpuMemoryBufferFactory* gpu_memory_buffer_factory) {
+    bool enable_extra_handles_validation,
+    const gfx::GpuExtraInfo& gpu_extra_info) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   // Remove existing GPU channel with same client id before creating
@@ -524,8 +502,7 @@ GpuChannel* GpuChannelManager::EstablishChannel(
   std::unique_ptr<GpuChannel> gpu_channel = GpuChannel::Create(
       this, channel_token, scheduler_, sync_point_manager_, share_group_,
       task_runner_, io_task_runner_, client_id, client_tracing_id, is_gpu_host,
-      image_decode_accelerator_worker_, gpu_extra_info,
-      gpu_memory_buffer_factory);
+      enable_extra_handles_validation, gpu_extra_info);
 
   if (!gpu_channel)
     return nullptr;
@@ -597,13 +574,6 @@ void GpuChannelManager::OnDiskCacheHandleDestoyed(
   }
 }
 
-void GpuChannelManager::DestroyGpuMemoryBuffer(gfx::GpuMemoryBufferId id,
-                                               int client_id) {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-
-  gpu_memory_buffer_factory_->DestroyGpuMemoryBuffer(id, client_id);
-}
-
 void GpuChannelManager::PopulateCache(const gpu::GpuDiskCacheHandle& handle,
                                       const std::string& key,
                                       const std::string& data) {
@@ -611,8 +581,7 @@ void GpuChannelManager::PopulateCache(const gpu::GpuDiskCacheHandle& handle,
 
   switch (gpu::GetHandleType(handle)) {
     case gpu::GpuDiskCacheType::kGlShaders: {
-      auto gl_shader_handle =
-          absl::get<gpu::GpuDiskCacheGlShaderHandle>(handle);
+      auto gl_shader_handle = std::get<gpu::GpuDiskCacheGlShaderHandle>(handle);
       if (gl_shader_handle == kGrShaderGpuDiskCacheHandle) {
         if (gr_shader_cache_)
           gr_shader_cache_->PopulateCache(key, data);
@@ -626,6 +595,8 @@ void GpuChannelManager::PopulateCache(const gpu::GpuDiskCacheHandle& handle,
     case gpu::GpuDiskCacheType::kDawnWebGPU:
     case gpu::GpuDiskCacheType::kDawnGraphite: {
 #if BUILDFLAG(USE_DAWN) || BUILDFLAG(SKIA_USE_DAWN)
+      TRACE_EVENT1("gpu", "GpuChannelManager::PopulateCacheDawn", "handle_type",
+                   gpu::GetHandleType(handle));
       std::unique_ptr<gpu::webgpu::DawnCachingInterface>
           dawn_caching_interface =
               dawn_caching_interface_factory()->CreateInstance(handle);
@@ -643,8 +614,6 @@ void GpuChannelManager::PopulateCache(const gpu::GpuDiskCacheHandle& handle,
 void GpuChannelManager::LoseAllContexts() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
-  discardable_manager_.OnContextLost();
-  passthrough_discardable_manager_.OnContextLost();
   share_group_ = base::MakeRefCounted<gl::GLShareGroup>();
   for (auto& kv : gpu_channels_) {
     kv.second->MarkAllContextsLost();
@@ -664,22 +633,6 @@ GpuChannelManager::GetContextLostCallback() {
       task_runner_,
       base::BindOnce(&GpuChannelManager::OnContextLost,
                      weak_factory_.GetWeakPtr(), context_lost_count_ + 1));
-}
-
-GpuChannelManager::OnMemoryAllocatedChangeCallback
-GpuChannelManager::GetOnMemoryAllocatedChangeCallback() {
-  return base::BindPostTask(
-      task_runner_,
-      base::BindOnce(
-          [](base::WeakPtr<gpu::GpuChannelManager> gpu_channel_manager,
-             gpu::CommandBufferId id, uint64_t old_size, uint64_t new_size,
-             gpu::GpuPeakMemoryAllocationSource source) {
-            if (gpu_channel_manager) {
-              gpu_channel_manager->peak_memory_monitor()
-                  ->OnMemoryAllocatedChange(id, old_size, new_size, source);
-            }
-          },
-          weak_factory_.GetWeakPtr()));
 }
 
 void GpuChannelManager::DestroyAllChannels() {
@@ -709,8 +662,12 @@ void GpuChannelManager::GetVideoMemoryUsageStats(
         size;
   }
 
-  if (shared_context_state_ && !shared_context_state_->context_lost())
+  // Add the SharedContextState memory from the CrGpuMain thread to the total.
+  // CompositorGpuThread::AddVideoMemoryUsageStatsOnCompositorGpu() adds the
+  // SharedContextState memory from CompositorGpuMain if DrDC is enabled.
+  if (shared_context_state_ && !shared_context_state_->context_lost()) {
     total_size += shared_context_state_->GetMemoryUsage();
+  }
 
   // Assign the total across all processes in the GPU process
   video_memory_usage_stats->process_map[base::GetCurrentProcId()].video_memory =
@@ -722,18 +679,15 @@ void GpuChannelManager::GetVideoMemoryUsageStats(
 }
 
 void GpuChannelManager::StartPeakMemoryMonitor(uint32_t sequence_num) {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-
-  peak_memory_monitor_.StartGpuMemoryTracking(sequence_num);
+  peak_memory_monitor_->StartGpuMemoryTracking(sequence_num);
 }
 
 base::flat_map<GpuPeakMemoryAllocationSource, uint64_t>
 GpuChannelManager::GetPeakMemoryUsage(uint32_t sequence_num,
                                       uint64_t* out_peak_memory) {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   auto allocation_per_source =
-      peak_memory_monitor_.GetPeakMemoryUsage(sequence_num, out_peak_memory);
-  peak_memory_monitor_.StopGpuMemoryTracking(sequence_num);
+      peak_memory_monitor_->GetPeakMemoryUsage(sequence_num, out_peak_memory);
+  peak_memory_monitor_->StopGpuMemoryTracking(sequence_num);
   return allocation_per_source;
 }
 
@@ -822,15 +776,13 @@ void GpuChannelManager::OnBackgroundCleanup() {
 
   SkGraphics::PurgeAllCaches();
 }
-#endif
+#endif  // BUILDFLAG(IS_ANDROID)
 
 void GpuChannelManager::OnApplicationBackgrounded() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   if (shared_context_state_) {
-    shared_context_state_->PurgeMemory(
-        base::MemoryPressureListener::MemoryPressureLevel::
-            MEMORY_PRESSURE_LEVEL_CRITICAL);
+    shared_context_state_->PurgeMemory(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
   }
 
   // Release all skia caching when the application is backgrounded.
@@ -873,27 +825,33 @@ void GpuChannelManager::PerformImmediateCleanup() {
 #endif
 }
 
-void GpuChannelManager::HandleMemoryPressure(
-    base::MemoryPressureListener::MemoryPressureLevel memory_pressure_level) {
+void GpuChannelManager::OnMemoryPressure(
+    base::MemoryPressureLevel memory_pressure_level) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
-  if (program_cache_)
-    program_cache_->HandleMemoryPressure(memory_pressure_level);
+  if (memory_pressure_level == base::MEMORY_PRESSURE_LEVEL_NONE) {
+    return;
+  }
 
-  // These caches require a current context for cleanup.
+  // SharedContextState requires a current context for cleanup.
   if (shared_context_state_ &&
       shared_context_state_->MakeCurrent(nullptr, true /* needs_gl */)) {
-      discardable_manager_.HandleMemoryPressure(memory_pressure_level);
-      passthrough_discardable_manager_.HandleMemoryPressure(
-          memory_pressure_level);
     shared_context_state_->PurgeMemory(memory_pressure_level);
   }
 
-  if (gr_shader_cache_)
-    gr_shader_cache_->PurgeMemory(memory_pressure_level);
+#if BUILDFLAG(USE_DAWN) || BUILDFLAG(SKIA_USE_DAWN)
+  if (dawn_caching_interface_factory()) {
+    dawn_caching_interface_factory()->PurgeMemory(memory_pressure_level);
+  }
+#endif  // BUILDFLAG(USE_DAWN) || BUILDFLAG(SKIA_USE_DAWN)
+
+  if (persistent_caches_) {
+    persistent_caches_->PurgeMemory(memory_pressure_level);
+  }
+
 #if BUILDFLAG(IS_WIN)
   TrimD3DResources(shared_context_state_);
-#endif
+#endif  // BUILDFLAG(IS_WIN)
 }
 
 scoped_refptr<SharedContextState> GpuChannelManager::GetSharedContextState(
@@ -957,15 +915,6 @@ scoped_refptr<SharedContextState> GpuChannelManager::GetSharedContextState(
 
     context =
         gl::init::CreateGLContext(share_group.get(), surface.get(), attribs);
-
-    if (!context && !features::UseGles2ForOopR()) {
-      LOG(ERROR) << "Failed to create GLES3 context, fallback to GLES2.";
-      attribs.client_major_es_version = 2;
-      attribs.client_minor_es_version = 0;
-      context =
-          gl::init::CreateGLContext(share_group.get(), surface.get(), attribs);
-    }
-
     if (!context) {
       // TODO(piman): This might not be fatal, we could recurse into
       // CreateGLContext to get more info, tho it should be exceedingly
@@ -1005,15 +954,13 @@ scoped_refptr<SharedContextState> GpuChannelManager::GetSharedContextState(
       base::BindOnce(&GpuChannelManager::OnContextLost, base::Unretained(this),
                      context_lost_count_ + 1),
       gpu_preferences_.gr_context_type, vulkan_context_provider_,
-      metal_context_provider_, dawn_context_provider_,
-      peak_memory_monitor_.GetWeakPtr(),
+      dawn_context_provider_, peak_memory_monitor_,
+      features::IsDrDcEnabled(gpu_feature_info_),
       /*created_on_compositor_gpu_thread=*/false, gr_context_options_provider_);
 
   // Initialize GL context, so Vulkan and GL interop can work properly.
-  auto feature_info = base::MakeRefCounted<gles2::FeatureInfo>(
-      gpu_driver_bug_workarounds(), gpu_feature_info());
-  if (!shared_context_state->InitializeGL(gpu_preferences_,
-                                          feature_info.get())) {
+  if (!shared_context_state->InitializeGL(
+          gpu_preferences_, gpu_driver_bug_workarounds(), gpu_feature_info())) {
     LOG(ERROR) << "ContextResult::kFatalFailure: Failed to Initialize GL for "
                   " SharedContextState";
     *result = ContextResult::kFatalFailure;
@@ -1022,7 +969,8 @@ scoped_refptr<SharedContextState> GpuChannelManager::GetSharedContextState(
 
   // Log crash reports when GL errors are generated.
   if (gl::GetGLImplementation() == gl::kGLImplementationEGLANGLE &&
-      enable_angle_validation && feature_info->feature_flags().khr_debug) {
+      enable_angle_validation &&
+      shared_context_state->feature_info()->feature_flags().khr_debug) {
     // Limit the total number of gl error crash reports to 1 per GPU
     // process.
     static int remaining_gl_error_reports = 1;
@@ -1032,7 +980,7 @@ scoped_refptr<SharedContextState> GpuChannelManager::GetSharedContextState(
 
   if (!shared_context_state->InitializeSkia(
           gpu_preferences_, gpu_driver_bug_workarounds_, gr_shader_cache(),
-          &use_shader_cache_shm_count_, watchdog_)) {
+          persistent_cache(), use_shader_cache_shm_count_, watchdog_)) {
     LOG(ERROR) << "ContextResult::kFatalFailure: Failed to initialize Skia for "
                   "SharedContextState";
     *result = ContextResult::kFatalFailure;
@@ -1118,17 +1066,15 @@ void GpuChannelManager::ScheduleGrContextCleanup() {
   }
 }
 
+scoped_refptr<GpuPersistentCache> GpuChannelManager::persistent_cache() {
+  return use_persistent_cache_for_ganesh_
+             ? persistent_caches_->GetCache(kGrShaderGpuDiskCacheHandle)
+             : nullptr;
+}
+
 void GpuChannelManager::StoreShader(const std::string& key,
                                     const std::string& shader) {
   delegate_->StoreBlobToDisk(kGrShaderGpuDiskCacheHandle, key, shader);
-}
-
-void GpuChannelManager::SetImageDecodeAcceleratorWorkerForTesting(
-    ImageDecodeAcceleratorWorker* worker) {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-
-  DCHECK(gpu_channels_.empty());
-  image_decode_accelerator_worker_ = worker;
 }
 
 }  // namespace gpu

@@ -47,6 +47,7 @@ import org.chromium.ui.widget.TextViewWithClickableSpans;
 
     /* package */ final Context mContext;
     /* package */ final ImageView mHeaderImage;
+    /* package */ final TextView mTitle;
     /* package */ final TextView mStoreLabel;
     /* package */ final TextView mPaymentInstrumentLabel;
     /* package */ final ImageView mPaymentIcon;
@@ -55,6 +56,7 @@ import org.chromium.ui.widget.TextViewWithClickableSpans;
     /* package */ final Button mContinueButton;
     /* package */ final Button mCancelButton;
     /* package */ final TextViewWithClickableSpans mOptOutText;
+    /* package */ final TextViewWithClickableSpans mFootnote;
 
     /* package */ SecurePaymentConfirmationAuthnView(Context context) {
         mContentView =
@@ -65,6 +67,7 @@ import org.chromium.ui.widget.TextViewWithClickableSpans;
         mContext = context;
         mHeaderImage =
                 (ImageView) mContentView.findViewById(R.id.secure_payment_confirmation_image);
+        mTitle = (TextView) mContentView.findViewById(R.id.secure_payment_confirmation_title);
         mStoreLabel = (TextView) mContentView.findViewById(R.id.store);
         mPaymentInstrumentLabel = (TextView) mContentView.findViewById(R.id.payment);
         mPaymentIcon = (ImageView) mContentView.findViewById(R.id.payment_icon);
@@ -76,9 +79,13 @@ import org.chromium.ui.widget.TextViewWithClickableSpans;
                 (TextViewWithClickableSpans)
                         mContentView.findViewById(
                                 R.id.secure_payment_confirmation_nocredmatch_opt_out);
+        mFootnote =
+                (TextViewWithClickableSpans)
+                        mContentView.findViewById(R.id.secure_payment_confirmation_footnote);
 
         mHeaderImage.setImageResource(R.drawable.save_card);
         mOptOutText.setMovementMethod(LinkMovementMethod.getInstance());
+        mFootnote.setMovementMethod(LinkMovementMethod.getInstance());
     }
 
     /* package */ View getContentView() {

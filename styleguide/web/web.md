@@ -322,7 +322,7 @@ Additional guidelines:
 
 * Prefer `event.preventDefault()` to `return false` from event handlers.
 
-* Prefer `this.addEventListener('foo-changed', this.onFooChanged_.bind(this));`
+* Prefer `this.addEventListener('foo-changed', this.onFooChanged.bind(this));`
   instead of always using an arrow function wrapper, when it makes the code less
   verbose without compromising type safety (for example in TypeScript files).
 
@@ -367,6 +367,15 @@ let items = document.body.querySelectorAll('div')!;
 let items = document.body.querySelectorAll('div');
 ```
 
+* Use `Number.isNaN()` instead of the global `isNaN()`. The global function
+  coerces its argument to a number before checking, which can lead to unexpected
+  results.
+
+* Prefer `assertNotReachedCase()` over `assertNotReached()` in the default
+  branch of a switch statement over an enums that is intended to be exhaustive.
+  This ensures that if a new enum value is added in the future, the compiler or
+  runtime will catch unhandled cases.
+
 ### ESLint checks
 
 A big part of the styleguide is automatically enforced via ESLint checks. There
@@ -382,10 +391,10 @@ are two types of ESLint checks:
    https://typescript-eslint.io/rules/?=typeInformation) of all possible such
    checks (not all of these are used in Chromium). Build-time ESLint checks can
    be triggered locally by building the `chrome` or `browser_tests` binaries, or
-   by explicitly triggering the `:lint` target for cases where `build_webui()`
-   or `build_webui_tests()` is used. For example by running:
+   by explicitly triggering the `:lint_ts` target for cases where
+   `build_webui()` or `build_webui_tests()` is used. For example by running:
    <br><br>
-   `autoninja -C out/chromium/ chrome/browser/resources/settings:lint`
+   `autoninja -C out/chromium/ chrome/browser/resources/settings:lint_ts`
    <br><br>
    See [`build_webui()` docs](
    https://chromium.googlesource.com/chromium/src/+/HEAD/docs/webui/webui_build_configuration.md#build_webui)
@@ -517,7 +526,7 @@ interface MyAppElement {
   property computation methods, and in element instance methods called from
   HTML.
 
-  The signature of the `computeBar_()` function in the TS file does not matter,
+  The signature of the `computeBar()` function in the TS file does not matter,
   so omit parameters there, as they would be unused. What matters is for the
   call site to declare the right properties as dependencies, so that the
   binding correctly triggers whenever it changes.
@@ -526,11 +535,11 @@ interface MyAppElement {
   static get properties() {
     return {
       foo: {type: Number, value: 42},
-      bar: {type: Boolean, computed: 'computeBar_(foo)'},
+      bar: {type: Boolean, computed: 'computeBar(foo)'},
     };
   }
 
-  private computeBar_(): boolean {
+  private computeBar(): boolean {
     return this.derive(this.foo);
   }
   ```

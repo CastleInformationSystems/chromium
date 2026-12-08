@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "cc/paint/paint_op_buffer.h"
 
 #include <algorithm>
@@ -14,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -57,6 +53,7 @@
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkMatrix.h"
 #include "third_party/skia/include/core/SkPath.h"
+#include "third_party/skia/include/core/SkPathBuilder.h"
 #include "third_party/skia/include/core/SkPoint.h"
 #include "third_party/skia/include/core/SkRect.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
@@ -327,7 +324,7 @@ TEST(PaintOpBufferTest, SaveSaveLayerFiltersRestore) {
 
   PaintFlags paint_flags;
   EXPECT_TRUE(paint_flags.SupportsFoldingAlpha());
-  buffer.push<SaveLayerFiltersOp>(std::vector<sk_sp<PaintFilter>>{},
+  buffer.push<SaveLayerFiltersOp>(std::vector<sk_sp<PaintFilter>>{}, nullptr,
                                   paint_flags);
   buffer.push<RestoreOp>();
   buffer.push<RestoreOp>();
@@ -597,16 +594,14 @@ TEST(PaintOpBufferTest, SlowPaths) {
   EXPECT_EQ(buffer.num_slow_paths_up_to_min_for_MSAA(), 1);
 
   // Antialiased convex path is not slow.
-  SkPath path;
-  path.addCircle(2, 2, 5);
+  const SkPath path = SkPath::Circle(2, 2, 5);
   EXPECT_TRUE(path.isConvex());
   buffer.push<ClipPathOp>(path, SkClipOp::kIntersect, /*antialias=*/true,
                           UsePaintCache::kDisabled);
   EXPECT_EQ(buffer.num_slow_paths_up_to_min_for_MSAA(), 1);
 
   // Concave paths are slow only when antialiased.
-  SkPath concave = path;
-  concave.addCircle(3, 4, 2);
+  const SkPath concave = SkPathBuilder(path).addCircle(3, 4, 2).detach();
   EXPECT_FALSE(concave.isConvex());
   buffer.push<ClipPathOp>(concave, SkClipOp::kIntersect, /*antialias=*/true,
                           UsePaintCache::kDisabled);
@@ -650,8 +645,7 @@ TEST(PaintOpBufferTest, NonAAPaint) {
     PaintOpBuffer buffer;
     EXPECT_FALSE(buffer.has_non_aa_paint());
 
-    SkPath path;
-    path.addCircle(2, 2, 5);
+    const SkPath path = SkPath::Circle(2, 2, 5);
 
     // ClipPathOp with AA
     buffer.push<ClipPathOp>(path, SkClipOp::kIntersect, /*antialias=*/true,
@@ -686,8 +680,7 @@ TEST(PaintOpBufferTest, NonAAPaint) {
     EXPECT_FALSE(buffer.has_non_aa_paint());
 
     PaintOpBuffer sub_buffer;
-    SkPath path;
-    path.addCircle(2, 2, 5);
+    const SkPath path = SkPath::Circle(2, 2, 5);
     sub_buffer.push<ClipPathOp>(path, SkClipOp::kIntersect,
                                 /*antialias=*/false, UsePaintCache::kDisabled);
     EXPECT_TRUE(sub_buffer.has_non_aa_paint());
@@ -1167,19 +1160,19 @@ std::vector<SkM44> test_matrices = {
 
 std::vector<SkPath> test_paths = {
     [] {
-      SkPath path;
-      path.moveTo(SkIntToScalar(20), SkIntToScalar(20));
-      path.lineTo(SkIntToScalar(80), SkIntToScalar(20));
-      path.lineTo(SkIntToScalar(30), SkIntToScalar(30));
-      path.lineTo(SkIntToScalar(20), SkIntToScalar(80));
-      return path;
+      return SkPathBuilder()
+          .moveTo(SkIntToScalar(20), SkIntToScalar(20))
+          .lineTo(SkIntToScalar(80), SkIntToScalar(20))
+          .lineTo(SkIntToScalar(30), SkIntToScalar(30))
+          .lineTo(SkIntToScalar(20), SkIntToScalar(80))
+          .detach();
     }(),
     [] {
-      SkPath path;
-      path.addCircle(2, 2, 5);
-      path.addCircle(3, 4, 2);
-      path.addArc(SkRect::MakeXYWH(1, 2, 3, 4), 5, 6);
-      return path;
+      return SkPathBuilder()
+          .addCircle(2, 2, 5)
+          .addCircle(3, 4, 2)
+          .addArc(SkRect::MakeXYWH(1, 2, 3, 4), 5, 6)
+          .detach();
     }(),
     SkPath(),
 };
@@ -1299,10 +1292,9 @@ std::vector<PaintImage> test_images = {
 };
 
 #if BUILDFLAG(SKIA_SUPPORT_SKOTTIE)
-
-bool kIsSkottieSupported = true;
+constexpr bool kIsSkottieSupported = true;
 #else
-bool kIsSkottieSupported = false;
+constexpr bool kIsSkottieSupported = false;
 #endif
 
 // Writes as many ops in |buffer| as can fit in |output_size| to |output|.
@@ -1342,7 +1334,7 @@ class SimpleSerializer {
 
       bytes_written_[op_idx] = bytes_written;
       op_idx++;
-      current_ += bytes_written;
+      UNSAFE_TODO(current_ += bytes_written);
       remaining_ -= bytes_written;
 
       // Number of bytes bytes_written must be a multiple of
@@ -1388,9 +1380,9 @@ class DeserializerIterator {
                                 input_size_, input_size_, options_);
   }
   DeserializerIterator end() {
-    return DeserializerIterator(input_,
-                                static_cast<const char*>(input_) + input_size_,
-                                input_size_, 0, options_);
+    return DeserializerIterator(
+        input_, UNSAFE_TODO(static_cast<const char*>(input_) + input_size_),
+        input_size_, 0, options_);
   }
   bool operator!=(const DeserializerIterator& other) {
     return input_ != other.input_ || current_ != other.current_ ||
@@ -1398,7 +1390,7 @@ class DeserializerIterator {
   }
   DeserializerIterator& operator++() {
     CHECK_GE(remaining_, last_bytes_read_);
-    current_ += last_bytes_read_;
+    UNSAFE_TODO(current_ += last_bytes_read_);
     remaining_ -= last_bytes_read_;
 
     if (remaining_ > 0)
@@ -1790,7 +1782,7 @@ void PushDrawTextBlobOps(PaintOpBuffer* buffer) {
         int glyph_count = 5;
         const auto& run = builder.allocRun(font, glyph_count, 1.2f, 2.3f);
         // allocRun() allocates only the glyph buffer.
-        std::fill(run.glyphs, run.glyphs + glyph_count, 0);
+        std::fill(run.glyphs, UNSAFE_TODO(run.glyphs + glyph_count), 0);
         return builder.make();
       }(),
       [] {
@@ -1801,22 +1793,22 @@ void PushDrawTextBlobOps(PaintOpBuffer* buffer) {
         int glyph_count = 5;
         const auto& run1 = builder.allocRun(font, glyph_count, 1.2f, 2.3f);
         // allocRun() allocates only the glyph buffer.
-        std::fill(run1.glyphs, run1.glyphs + glyph_count, 0);
+        std::fill(run1.glyphs, UNSAFE_TODO(run1.glyphs + glyph_count), 0);
 
         glyph_count = 16;
         const auto& run2 = builder.allocRunPos(font, glyph_count);
         // allocRun() allocates the glyph buffer, and 2 scalars per glyph for
         // the pos buffer.
-        std::fill(run2.glyphs, run2.glyphs + glyph_count, 0);
-        std::fill(run2.pos, run2.pos + glyph_count * 2, 0);
+        std::fill(run2.glyphs, UNSAFE_TODO(run2.glyphs + glyph_count), 0);
+        std::fill(run2.pos, UNSAFE_TODO(run2.pos + glyph_count * 2), 0);
 
         font.setTypeface(test_typefaces[1][1]);
         glyph_count = 8;
         const auto& run3 = builder.allocRunPosH(font, glyph_count, 0);
         // allocRun() allocates the glyph buffer, and 1 scalar per glyph for the
         // pos buffer.
-        std::fill(run3.glyphs, run3.glyphs + glyph_count, 0);
-        std::fill(run3.pos, run3.pos + glyph_count, 0);
+        std::fill(run3.glyphs, UNSAFE_TODO(run3.glyphs + glyph_count), 0);
+        std::fill(run3.pos, UNSAFE_TODO(run3.pos + glyph_count), 0);
         return builder.make();
       }(),
   };
@@ -1886,7 +1878,10 @@ void PushSaveLayerFiltersOps(PaintOpBuffer* buffer) {
   for (size_t i = 0; i < len; ++i) {
     sk_sp<PaintFilter> filter =
         sk_make_sp<OffsetPaintFilter>(-1.f, -2.f, nullptr);
-    buffer->push<SaveLayerFiltersOp>(std::array{filter}, test_flags[i]);
+    sk_sp<PaintFilter> backdrop_filter =
+        sk_make_sp<OffsetPaintFilter>(-1.f, -2.f, nullptr);
+    buffer->push<SaveLayerFiltersOp>(std::array{filter}, backdrop_filter,
+                                     test_flags[i]);
   }
 
   EXPECT_THAT(*buffer, Each(PaintOpIs<SaveLayerFiltersOp>()));
@@ -2289,7 +2284,7 @@ TEST_P(PaintOpSerializationTest, DeserializationFailures) {
     // Restore the correct serialized_size.
     PaintOpWriter::WriteHeaderForTesting(current, serialized_type,
                                          serialized_size);
-    current += serialized_size;
+    UNSAFE_TODO(current += serialized_size);
     total_read += serialized_size;
   }
 }
@@ -2605,8 +2600,8 @@ TEST(PaintOpBufferTest, ValidateRects) {
       deserialized[kLargestPaintOpAlignedSize];
   // We may read uninitialized gaps in this test. Initialize the buffer with a
   // special value to avoid MSAN errors.
-  memset(serialized.get(), 0xA5, kSerializedBytesPerOp);
-  memset(deserialized, 0x5A, std::size(deserialized));
+  UNSAFE_TODO(memset(serialized.get(), 0xA5, kSerializedBytesPerOp));
+  UNSAFE_TODO(memset(deserialized, 0x5A, std::size(deserialized)));
 
   float rect_size = 0x8.765432p1;
   SkRect rect = SkRect::MakeWH(rect_size, rect_size);
@@ -2646,7 +2641,7 @@ TEST(PaintOpBufferTest, ValidateRects) {
     // Replace the first occurrence of rect_size with NaN to make the ClipRectOp
     // invalid.
     for (size_t i = 0; i < bytes_written; i += sizeof(float)) {
-      float* f = reinterpret_cast<float*>(serialized.get() + i);
+      float* f = reinterpret_cast<float*>(UNSAFE_TODO(serialized.get() + i));
       if (*f == rect_size) {
         *f = std::numeric_limits<float>::quiet_NaN();
         break;
@@ -2690,6 +2685,28 @@ TEST(PaintOpBufferTest, ValidateSkBlendMode) {
     DrawRectOp draw_rect(test_rects[0], flags);
     EXPECT_EQ(blend_mode <= SkBlendMode::kLastMode, draw_rect.IsValid());
   }
+}
+
+TEST(PaintOpBufferTest, SaveLayerFiltersOpIsValid) {
+  std::vector<sk_sp<PaintFilter>> filters;
+  for (int i = 0; i < SaveLayerFiltersOp::kMaxFiltersPerLayer; ++i) {
+    filters.push_back(sk_make_sp<OffsetPaintFilter>(-1.f, -2.f, nullptr));
+  }
+  sk_sp<PaintFilter> backdrop_filter =
+      sk_make_sp<OffsetPaintFilter>(-1.f, -2.f, nullptr);
+
+  PaintFlags flags;
+  SaveLayerFiltersOp op_at_limit(filters, nullptr, flags);
+  EXPECT_TRUE(op_at_limit.IsValid());
+  SaveLayerFiltersOp op_at_limit_with_backdrop(filters, backdrop_filter, flags);
+  EXPECT_TRUE(op_at_limit.IsValid());
+
+  filters.push_back(sk_make_sp<OffsetPaintFilter>(-1.f, -2.f, nullptr));
+  SaveLayerFiltersOp op_over_limit(filters, nullptr, flags);
+  EXPECT_FALSE(op_over_limit.IsValid());
+  SaveLayerFiltersOp op_over_limit_with_backdrop(filters, backdrop_filter,
+                                                 flags);
+  EXPECT_FALSE(op_over_limit.IsValid());
 }
 
 TEST(PaintOpBufferTest, BoundingRect_DrawImageOp) {
@@ -3502,7 +3519,7 @@ TEST(PaintOpBufferTest, RecordPaintFilterDeserializationInvalidPaintOp) {
   TestOptionsProvider options_provider;
   const size_t memory_size = kDefaultSerializedBufferSize;
   auto memory = AllocateSerializedBuffer(memory_size);
-  std::memset(memory.get(), 0x5A, memory_size);
+  UNSAFE_TODO(std::memset(memory.get(), 0x5A, memory_size));
   PaintOpWriter writer(memory.get(), memory_size,
                        options_provider.serialize_options(), false);
   writer.Write(filter.get(), SkM44());
@@ -3511,7 +3528,7 @@ TEST(PaintOpBufferTest, RecordPaintFilterDeserializationInvalidPaintOp) {
   // Replace the first occurrence of rect_size with NaN to make the ClipRectOp
   // invalid.
   for (size_t i = 0; i < writer.size(); i += sizeof(float)) {
-    float* f = reinterpret_cast<float*>(memory.get() + i);
+    float* f = reinterpret_cast<float*>(UNSAFE_TODO(memory.get() + i));
     if (*f == rect_size) {
       *f = std::numeric_limits<float>::quiet_NaN();
       break;
@@ -3553,9 +3570,18 @@ TEST(PaintOpBufferTest, SkSLCommandShaderSerialization) {
       {.name = SkString("u_vec4"), .value = SkV4{42.f, 21.f, 10.f, 5.f}}};
   std::vector<PaintShader::IntUniform> int_uniforms = {
       {.name = SkString("u_int"), .value = 2}};
-  flags.setShader(PaintShader::MakeSkSLCommand(
+
+  auto paint_shader = PaintShader::MakeSkSLCommand(
       kCommand, std::move(scalar_uniforms), std::move(float2_uniforms),
-      std::move(float4_uniforms), std::move(int_uniforms)));
+      std::move(float4_uniforms), std::move(int_uniforms), nullptr);
+  flags.setShader(paint_shader);
+
+  auto other_paint_shader =
+      PaintShader::MakeSkSLCommand(kCommand, {}, {}, {}, {}, paint_shader);
+
+  EXPECT_TRUE(
+      paint_shader->MatchingCachedRuntimeEffectForTesting(*other_paint_shader));
+
   PaintOpBuffer buffer;
   buffer.push<DrawRectOp>(SkRect::MakeXYWH(1, 2, 3, 4), flags);
 
@@ -3930,7 +3956,7 @@ TEST(PaintOpBufferTest, RecordShadersCached) {
   }
 
   // Hold onto records so PaintShader pointer comparisons are valid.
-  sk_sp<PaintOpBuffer> buffers[5];
+  std::array<sk_sp<PaintOpBuffer>, 5> buffers;
   SkPicture* last_shader = nullptr;
   std::vector<uint8_t> scratch_buffer;
   PaintOp::DeserializeOptions deserialize_options{
@@ -4410,13 +4436,14 @@ TEST(PaintOpBufferTest, PlaybackDrawRecordNestedNonLocalAndNonLocalCTM) {
 }
 
 TEST(PaintOpBufferTest, PathCaching) {
-  SkPath path;
+  SkPathBuilder path_builder;
   PaintFlags flags;
 
   // Grow path large enough to trigger caching
-  path.moveTo(0, 0);
+  path_builder.moveTo(0, 0);
   for (int x = 1; x < 100; ++x)
-    path.lineTo(x, x % 1);
+    path_builder.lineTo(x, x % 1);
+  const SkPath path = path_builder.detach();
 
   TestOptionsProvider options_provider;
 
@@ -4450,7 +4477,7 @@ TEST(PaintOpBufferTest, ShrinkToFit) {
 
   buffer.push<DrawColorOp>(SkColors::kRed, SkBlendMode::kSrc);
   EXPECT_GT(buffer.bytes_used(), sizeof(PaintOpBuffer) + sizeof(DrawColorOp));
-  const char* data_buffer = buffer.DataBufferForTesting();
+  const uint8_t* data_buffer = buffer.DataBufferForTesting();
   ASSERT_TRUE(data_buffer);
   buffer.ShrinkToFit();
   EXPECT_EQ(sizeof(PaintOpBuffer) + sizeof(DrawColorOp), buffer.bytes_used());
@@ -4474,7 +4501,7 @@ TEST(PaintOpBufferTest, ReleaseAsRecord) {
   buffer.push<DrawColorOp>(SkColors::kRed, SkBlendMode::kSrc);
   size_t old_bytes_used = buffer.bytes_used();
   EXPECT_GT(old_bytes_used, sizeof(PaintOpBuffer) + sizeof(DrawColorOp));
-  const char* data_buffer = buffer.DataBufferForTesting();
+  const uint8_t* data_buffer = buffer.DataBufferForTesting();
   ASSERT_TRUE(data_buffer);
   EXPECT_EQ(1u, buffer.size());
 

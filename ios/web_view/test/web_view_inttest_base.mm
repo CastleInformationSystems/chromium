@@ -10,8 +10,10 @@
 #import "base/base64.h"
 #import "base/functional/bind.h"
 #import "base/memory/ptr_util.h"
+#import "base/strings/string_util.h"
 #import "base/strings/stringprintf.h"
 #import "ios/web/common/uikit_ui_util.h"
+#import "ios/web_view/public/cwv_global_state.h"
 #import "ios/web_view/test/web_view_test_util.h"
 #import "net/base/url_util.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
@@ -103,9 +105,18 @@ std::unique_ptr<net::test_server::HttpResponse> TestRequestHandler(
 
 namespace ios_web_view {
 
-WebViewInttestBase::WebViewInttestBase() {
+WebViewInttestBase::WebViewInttestBase() : WebViewInttestBase(nil) {}
+
+WebViewInttestBase::WebViewInttestBase(CWVEarlyInitFlags* flags) {
   // Explicitly start global state machinery before accessing any CWV APIs.
+  if (flags) {
+    [[CWVGlobalState sharedInstance] earlyInitWithFlags:flags];
+  } else {
+    [[CWVGlobalState sharedInstance] earlyInit];
+  }
   [[CWVGlobalState sharedInstance] start];
+
+  [CWVWebView setWebInspectorEnabled:YES];
 
   web_view_ = test::CreateWebView();
   test_server_ = std::make_unique<net::EmbeddedTestServer>(

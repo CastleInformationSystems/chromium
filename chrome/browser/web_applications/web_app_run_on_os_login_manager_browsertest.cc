@@ -9,6 +9,7 @@
 #include "base/auto_reset.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/to_string.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
@@ -20,17 +21,19 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/startup/first_run_service.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
 #include "chrome/browser/ui/web_applications/web_app_run_on_os_login_notification.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_trust_checker.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_update_server_mixin.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
 #include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_policy_constants.h"
+#include "chrome/browser/web_applications/isolated_web_apps/runtime_data/chrome_iwa_runtime_data_provider.h"
+#include "chrome/browser/web_applications/isolated_web_apps/test/fake_iwa_runtime_data_provider_mixin.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
-#include "chrome/browser/web_applications/isolated_web_apps/test/test_signed_web_bundle_builder.h"
+#include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_test_update_server.h"
 #include "chrome/browser/web_applications/policy/web_app_policy_constants.h"
 #include "chrome/browser/web_applications/policy/web_app_policy_manager.h"
 #include "chrome/browser/web_applications/preinstalled_web_app_manager.h"
@@ -42,11 +45,12 @@
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_run_on_os_login_manager.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/pref_service.h"
 #include "components/webapps/common/web_app_id.h"
+#include "components/webapps/isolated_web_apps/test_support/signing_keys.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -57,7 +61,6 @@ using testing::AllOf;
 using testing::DoAll;
 using testing::Eq;
 using testing::Field;
-using testing::Invoke;
 using testing::Property;
 using testing::Return;
 using testing::SetArgPointee;
@@ -80,22 +83,23 @@ class MockNetworkConnectionTracker : public network::NetworkConnectionTracker {
 
   MOCK_METHOD(bool,
               GetConnectionType,
-              (network::mojom::ConnectionType*,
+              (net::NetworkChangeNotifier::ConnectionType*,
                network::NetworkConnectionTracker::ConnectionTypeCallback),
               (override));
 
   // Make this function visible so we can simulate a call from the test.
-  void OnNetworkChanged(network::mojom::ConnectionType type) override {
+  void OnNetworkChanged(
+      net::NetworkChangeNotifier::ConnectionType type) override {
     network::NetworkConnectionTracker::OnNetworkChanged(type);
   }
 };
 
-class RunOnOsLoginTestHandlerMixin : public IsolatedWebAppUpdateServerMixin {
+class RunOnOsLoginTestHandlerMixin : public InProcessBrowserTestMixin {
  public:
   explicit RunOnOsLoginTestHandlerMixin(
       InProcessBrowserTestMixinHost* mixin_host,
       InProcessBrowserTest* test_base)
-      : IsolatedWebAppUpdateServerMixin(mixin_host),
+      : InProcessBrowserTestMixin(mixin_host),
         test_base_(test_base),
         // ROOL startup done manually to ensure that SetUpOnMainThread is run
         // before.
@@ -105,14 +109,14 @@ class RunOnOsLoginTestHandlerMixin : public IsolatedWebAppUpdateServerMixin {
   void SetUpOnMainThread() override {
     profile_ = test_base_->browser()->profile();
     provider_ = WebAppProvider::GetForTest(profile_);
-    IsolatedWebAppUpdateServerMixin::SetUpOnMainThread();
+    InProcessBrowserTestMixin::SetUpOnMainThread();
   }
 
   void TearDownOnMainThread() override {
     test_base_ = nullptr;
     profile_ = nullptr;
     provider_ = nullptr;
-    IsolatedWebAppUpdateServerMixin::TearDownOnMainThread();
+    InProcessBrowserTestMixin::TearDownOnMainThread();
   }
 
   void AddRoolApp(const std::string& manifest_id,
@@ -125,9 +129,9 @@ class RunOnOsLoginTestHandlerMixin : public IsolatedWebAppUpdateServerMixin {
         .SetRefreshPolicySettingsCompletedCallbackForTesting(
             policy_refresh_sync_future.GetCallback());
     PrefService* prefs = profile_->GetPrefs();
-    base::Value::List web_app_settings =
+    base::ListValue web_app_settings =
         prefs->GetList(prefs::kWebAppSettings).Clone();
-    web_app_settings.Append(base::Value::Dict()
+    web_app_settings.Append(base::DictValue()
                                 .Set(kManifestId, manifest_id)
                                 .Set(kRunOnOsLogin, run_on_os_login)
                                 .Set(kPreventClose, prevent_close));
@@ -161,11 +165,13 @@ class RunOnOsLoginTestHandlerMixin : public IsolatedWebAppUpdateServerMixin {
     provider_->policy_manager()
         .SetRefreshPolicySettingsCompletedCallbackForTesting(
             future.GetCallback());
-    profile_->GetPrefs()->SetList(prefs::kWebAppSettings, base::Value::List());
+    profile_->GetPrefs()->SetList(prefs::kWebAppSettings, base::ListValue());
     ASSERT_TRUE(future.Wait());
   }
 
   void ResetSkipRunOnOsLoginStartup() { skip_run_on_os_login_startup_.reset(); }
+
+  IsolatedWebAppTestUpdateServer& iwa_test_server() { return iwa_test_server_; }
 
  private:
   raw_ptr<InProcessBrowserTest> test_base_;
@@ -173,8 +179,7 @@ class RunOnOsLoginTestHandlerMixin : public IsolatedWebAppUpdateServerMixin {
   raw_ptr<WebAppProvider> provider_ = nullptr;
   std::unique_ptr<base::AutoReset<bool>> skip_run_on_os_login_startup_;
   std::unique_ptr<base::test::TestFuture<void>> completed_future_;
-  base::test::ScopedFeatureList scoped_feature_list_{
-      features::kDesktopPWAsRunOnOsLogin};
+  IsolatedWebAppTestUpdateServer iwa_test_server_;
 };
 
 class WebAppRunOnOsLoginManagerBrowserTest
@@ -228,10 +233,10 @@ class WebAppRunOnOsLoginManagerBrowserTest
     observer.BeginListening({app_id});
 
     PrefService* prefs = profile()->GetPrefs();
-    base::Value::List install_force_list =
+    base::ListValue install_force_list =
         prefs->GetList(prefs::kWebAppInstallForceList).Clone();
     install_force_list.Append(
-        base::Value::Dict()
+        base::DictValue()
             .Set(kUrlKey, manifest_id)
             .Set(kDefaultLaunchContainerKey, kDefaultLaunchContainerWindowValue)
             .Set(kFallbackAppNameKey, app_name));
@@ -240,7 +245,7 @@ class WebAppRunOnOsLoginManagerBrowserTest
     observer.Wait();
   }
 
-  Browser* FindAppBrowser(GURL app_url) {
+  BrowserWindowInterface* FindAppBrowser(GURL app_url) {
     auto web_app = FindAppWithUrlInScope(app_url);
     if (!web_app) {
       return nullptr;
@@ -264,7 +269,8 @@ IN_PROC_BROWSER_TEST_F(
     WebAppRunOnOsLoginWithInitialPolicyValueLaunchesBrowserWindow) {
   EXPECT_CALL(*mock_tracker_, GetConnectionType(_, _))
       .WillRepeatedly(DoAll(
-          SetArgPointee<0>(network::mojom::ConnectionType::CONNECTION_ETHERNET),
+          SetArgPointee<0>(
+              net::NetworkChangeNotifier::ConnectionType::CONNECTION_ETHERNET),
           Return(true)));
 
   AddForceInstalledApp(kTestApp, kTestAppName);
@@ -277,7 +283,7 @@ IN_PROC_BROWSER_TEST_F(
   // Should have 2 browsers: normal and app.
   ASSERT_EQ(2u, chrome::GetBrowserCount(browser()->profile()));
 
-  Browser* app_browser = FindAppBrowser(GURL(kTestApp));
+  BrowserWindowInterface* app_browser = FindAppBrowser(GURL(kTestApp));
   ASSERT_TRUE(app_browser);
 }
 
@@ -286,7 +292,8 @@ IN_PROC_BROWSER_TEST_F(
     WebAppRunOnOsLoginWithForceInstallLaunchesBrowserWindow) {
   EXPECT_CALL(*mock_tracker_, GetConnectionType(_, _))
       .WillRepeatedly(DoAll(
-          SetArgPointee<0>(network::mojom::ConnectionType::CONNECTION_ETHERNET),
+          SetArgPointee<0>(
+              net::NetworkChangeNotifier::ConnectionType::CONNECTION_ETHERNET),
           Return(true)));
 
   AddForceInstalledApp(kTestApp, kTestAppName);
@@ -298,7 +305,7 @@ IN_PROC_BROWSER_TEST_F(
 
   // Should have 2 browsers: normal and app.
   ASSERT_EQ(2u, chrome::GetBrowserCount(browser()->profile()));
-  Browser* app_browser = FindAppBrowser(GURL(kTestApp));
+  BrowserWindowInterface* app_browser = FindAppBrowser(GURL(kTestApp));
 
   ASSERT_TRUE(app_browser);
 }
@@ -307,7 +314,8 @@ IN_PROC_BROWSER_TEST_F(WebAppRunOnOsLoginManagerBrowserTest,
                        WebAppRunOnOsLoginNetworkNotConnectedCallSynchronous) {
   EXPECT_CALL(*mock_tracker_, GetConnectionType(_, _))
       .WillRepeatedly(DoAll(
-          SetArgPointee<0>(network::mojom::ConnectionType::CONNECTION_NONE),
+          SetArgPointee<0>(
+              net::NetworkChangeNotifier::ConnectionType::CONNECTION_NONE),
           Return(true)));
 
   AddForceInstalledApp(kTestApp, kTestAppName);
@@ -322,12 +330,12 @@ IN_PROC_BROWSER_TEST_F(WebAppRunOnOsLoginManagerBrowserTest,
 
   // Simulate the network coming back.
   mock_tracker_->OnNetworkChanged(
-      network::mojom::ConnectionType::CONNECTION_WIFI);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_WIFI);
   run_on_os_login_handler_.WaitForRunOnOsLogin();
 
   // Should have 2 browsers: normal and app.
   ASSERT_EQ(2u, chrome::GetBrowserCount(browser()->profile()));
-  Browser* app_browser = FindAppBrowser(GURL(kTestApp));
+  BrowserWindowInterface* app_browser = FindAppBrowser(GURL(kTestApp));
 
   ASSERT_TRUE(app_browser);
 }
@@ -335,14 +343,14 @@ IN_PROC_BROWSER_TEST_F(WebAppRunOnOsLoginManagerBrowserTest,
 IN_PROC_BROWSER_TEST_F(
     WebAppRunOnOsLoginManagerBrowserTest,
     WebAppRunOnOsLoginNetworkNotConnectedCallAsynchronousInitiallyConnected) {
-  base::OnceCallback<void(network::mojom::ConnectionType)>
+  base::OnceCallback<void(net::NetworkChangeNotifier::ConnectionType)>
       connection_changed_callback;
   EXPECT_CALL(*mock_tracker_, GetConnectionType(_, _))
       .WillRepeatedly(
           DoAll([&connection_changed_callback](
-                    network::mojom::ConnectionType*,
-                    base::OnceCallback<void(network::mojom::ConnectionType)>
-                        callback) {
+                    net::NetworkChangeNotifier::ConnectionType*,
+                    base::OnceCallback<void(
+                        net::NetworkChangeNotifier::ConnectionType)> callback) {
             connection_changed_callback = std::move(callback);
             return false;
           }));
@@ -359,12 +367,12 @@ IN_PROC_BROWSER_TEST_F(
 
   // Asynchronously notify that there is a network connection
   std::move(connection_changed_callback)
-      .Run(network::mojom::ConnectionType::CONNECTION_WIFI);
+      .Run(net::NetworkChangeNotifier::ConnectionType::CONNECTION_WIFI);
   run_on_os_login_handler_.WaitForRunOnOsLogin();
 
   // Should have 2 browsers: normal and app.
   ASSERT_EQ(2u, chrome::GetBrowserCount(browser()->profile()));
-  Browser* app_browser = FindAppBrowser(GURL(kTestApp));
+  BrowserWindowInterface* app_browser = FindAppBrowser(GURL(kTestApp));
 
   ASSERT_TRUE(app_browser);
 }
@@ -372,14 +380,14 @@ IN_PROC_BROWSER_TEST_F(
 IN_PROC_BROWSER_TEST_F(
     WebAppRunOnOsLoginManagerBrowserTest,
     WebAppRunOnOsLoginNetworkNotConnectedCallAsynchronousInitiallyDisconnected) {
-  base::OnceCallback<void(network::mojom::ConnectionType)>
+  base::OnceCallback<void(net::NetworkChangeNotifier::ConnectionType)>
       connection_changed_callback;
   EXPECT_CALL(*mock_tracker_, GetConnectionType(_, _))
       .WillRepeatedly(
           DoAll([&connection_changed_callback](
-                    network::mojom::ConnectionType*,
-                    base::OnceCallback<void(network::mojom::ConnectionType)>
-                        callback) {
+                    net::NetworkChangeNotifier::ConnectionType*,
+                    base::OnceCallback<void(
+                        net::NetworkChangeNotifier::ConnectionType)> callback) {
             connection_changed_callback = std::move(callback);
             return false;
           }));
@@ -396,7 +404,7 @@ IN_PROC_BROWSER_TEST_F(
 
   // Asynchronously notify that the device is connected.
   std::move(connection_changed_callback)
-      .Run(network::mojom::ConnectionType::CONNECTION_NONE);
+      .Run(net::NetworkChangeNotifier::ConnectionType::CONNECTION_NONE);
   provider().command_manager().AwaitAllCommandsCompleteForTesting();
 
   // Should have only the normal browser as there is no network.
@@ -404,12 +412,12 @@ IN_PROC_BROWSER_TEST_F(
 
   // Simulate the network coming back.
   mock_tracker_->OnNetworkChanged(
-      network::mojom::ConnectionType::CONNECTION_WIFI);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_WIFI);
   run_on_os_login_handler_.WaitForRunOnOsLogin();
 
   // Should have 2 browsers: normal and app.
   ASSERT_EQ(2u, chrome::GetBrowserCount(browser()->profile()));
-  Browser* app_browser = FindAppBrowser(GURL(kTestApp));
+  BrowserWindowInterface* app_browser = FindAppBrowser(GURL(kTestApp));
 
   ASSERT_TRUE(app_browser);
 }
@@ -435,7 +443,8 @@ IN_PROC_BROWSER_TEST_P(WebAppRunOnOsLoginNotificationBrowserTest,
                        WebAppRunOnOsLoginNotificationOpensManagementUI) {
   EXPECT_CALL(*mock_tracker_, GetConnectionType(_, _))
       .WillRepeatedly(DoAll(
-          SetArgPointee<0>(network::mojom::ConnectionType::CONNECTION_ETHERNET),
+          SetArgPointee<0>(
+              net::NetworkChangeNotifier::ConnectionType::CONNECTION_ETHERNET),
           Return(true)));
 
   const auto test_params = GetParam();
@@ -493,7 +502,8 @@ IN_PROC_BROWSER_TEST_P(WebAppRunOnOsLoginNotificationBrowserTest,
                        WebAppRunOnOsLoginNotification) {
   EXPECT_CALL(*mock_tracker_, GetConnectionType(_, _))
       .WillRepeatedly(DoAll(
-          SetArgPointee<0>(network::mojom::ConnectionType::CONNECTION_ETHERNET),
+          SetArgPointee<0>(
+              net::NetworkChangeNotifier::ConnectionType::CONNECTION_ETHERNET),
           Return(true)));
 
   const auto test_params = GetParam();
@@ -620,8 +630,11 @@ class IsolatedWebAppRunOnOsLoginManagerBrowserTest
     IsolatedWebAppBrowserTestHarness::SetUpOnMainThread();
     test::WaitUntilWebAppProviderAndSubsystemsReady(&provider());
     SetUpFilesAndServer();
-    AddTrustedWebBundleIdForTesting(url_info_->web_bundle_id());
     run_on_os_login_handler_.ResetSkipRunOnOsLoginStartup();
+
+    data_provider_->Update([&](auto& update) {
+      update.AddToManagedAllowlist(url_info_->web_bundle_id());
+    });
   }
 
   void TearDownOnMainThread() override {
@@ -674,11 +687,11 @@ class IsolatedWebAppRunOnOsLoginManagerBrowserTest
         });
       )");
 
-    run_on_os_login_handler_.AddBundle(
+    run_on_os_login_handler_.iwa_test_server().AddBundle(
         builder.BuildBundle(temp_dir_.Append(kBundleFileName), key_pair_));
   }
 
-  Browser* FindAppBrowser(GURL app_url) {
+  BrowserWindowInterface* FindAppBrowser(GURL app_url) {
     auto web_app = FindAppWithUrlInScope(app_url);
     if (!web_app) {
       return nullptr;
@@ -695,6 +708,7 @@ class IsolatedWebAppRunOnOsLoginManagerBrowserTest
   web_package::test::Ed25519KeyPair key_pair_ =
       test::GetDefaultEd25519KeyPair();
   RunOnOsLoginTestHandlerMixin run_on_os_login_handler_{&mixin_host_, this};
+  web_app::FakeIwaRuntimeDataProviderMixin data_provider_{&mixin_host_};
 };
 
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppRunOnOsLoginManagerBrowserTest,
@@ -708,11 +722,11 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppRunOnOsLoginManagerBrowserTest,
 
   profile()->GetPrefs()->SetList(
       prefs::kIsolatedWebAppInstallForceList,
-      base::Value::List().Append(
-          base::Value::Dict()
+      base::ListValue().Append(
+          base::DictValue()
               .Set(kPolicyWebBundleIdKey, url_info_->web_bundle_id().id())
               .Set(kPolicyUpdateManifestUrlKey,
-                   run_on_os_login_handler_
+                   run_on_os_login_handler_.iwa_test_server()
                        .GetUpdateManifestUrl(url_info_->web_bundle_id())
                        .spec())));
 
@@ -728,7 +742,7 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppRunOnOsLoginManagerBrowserTest,
 
   // Should have 2 browsers: normal and app.
   ASSERT_EQ(2u, chrome::GetBrowserCount(browser()->profile()));
-  Browser* app_browser = FindAppBrowser(GURL(manifest_id));
+  BrowserWindowInterface* app_browser = FindAppBrowser(GURL(manifest_id));
 
   ASSERT_TRUE(app_browser);
 }

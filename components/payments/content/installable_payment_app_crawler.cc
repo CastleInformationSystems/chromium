@@ -9,7 +9,7 @@
 
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/payments/content/icon/icon_size.h"
@@ -22,6 +22,7 @@
 #include "content/public/browser/manifest_icon_downloader.h"
 #include "content/public/browser/payment_app_provider_util.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/permission_result.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -44,7 +45,7 @@ InstallablePaymentAppCrawler::InstallablePaymentAppCrawler(
     content::RenderFrameHost* initiator_render_frame_host,
     PaymentManifestDownloader* downloader,
     PaymentManifestParser* parser,
-    PaymentManifestWebDataService* cache)
+    WebPaymentsWebDataService* cache)
     : log_(content::WebContents::FromRenderFrameHost(
           initiator_render_frame_host)),
       merchant_origin_(merchant_origin),
@@ -200,7 +201,9 @@ void InstallablePaymentAppCrawler::OnPaymentMethodManifestParsed(
 
     if (permission_controller
             ->GetPermissionResultForOriginWithoutContext(
-                blink::PermissionType::PAYMENT_HANDLER,
+                content::PermissionDescriptorUtil::
+                    CreatePermissionDescriptorForPermissionType(
+                        blink::PermissionType::PAYMENT_HANDLER),
                 url::Origin::Create(web_app_manifest_url))
             .status != blink::mojom::PermissionStatus::GRANTED) {
       // Do not download the web app manifest if it is blocked.
@@ -397,22 +400,22 @@ bool InstallablePaymentAppCrawler::DownloadAndDecodeWebAppIcon(
     const GURL& web_app_manifest_url,
     std::unique_ptr<std::vector<PaymentManifestParser::WebAppIcon>> icons) {
   if (icons == nullptr || icons->empty()) {
-    log_.Warn(
-        "No valid icon information for installable payment handler found in "
-        "web app manifest \"" +
-        web_app_manifest_url.spec() + "\" for payment handler manifest \"" +
-        method_manifest_url.spec() + "\".");
+    log_.Warn(base::StrCat(
+        {"No valid icon information for installable payment handler found in "
+         "web app manifest \"",
+         web_app_manifest_url.spec(), "\" for payment handler manifest \"",
+         method_manifest_url.spec(), "\"."}));
     return false;
   }
 
   std::vector<blink::Manifest::ImageResource> manifest_icons;
   for (const auto& icon : *icons) {
     if (icon.src.empty() || !base::IsStringUTF8(icon.src)) {
-      log_.Warn(
-          "The installable payment handler's icon src URL is not a non-empty "
-          "UTF8 string in web app manifest \"" +
-          web_app_manifest_url.spec() + "\" for payment handler manifest \"" +
-          method_manifest_url.spec() + "\".");
+      log_.Warn(base::StrCat(
+          {"The installable payment handler's icon src URL is not a non-empty "
+           "UTF8 string in web app manifest \"",
+           web_app_manifest_url.spec(), "\" for payment handler manifest \"",
+           method_manifest_url.spec(), "\"."}));
       continue;
     }
 
@@ -420,12 +423,12 @@ bool InstallablePaymentAppCrawler::DownloadAndDecodeWebAppIcon(
     if (!icon_src.is_valid()) {
       icon_src = web_app_manifest_url.Resolve(icon.src);
       if (!icon_src.is_valid()) {
-        log_.Warn(
-            "Failed to resolve the installable payment handler's icon src url "
-            "\"" +
-            icon.src + "\" in web app manifest \"" +
-            web_app_manifest_url.spec() + "\" for payment handler manifest \"" +
-            method_manifest_url.spec() + "\".");
+        log_.Warn(base::StrCat(
+            {"Failed to resolve the installable payment handler's icon src url "
+             "\"",
+             icon.src, "\" in web app manifest \"", web_app_manifest_url.spec(),
+             "\" for payment handler manifest \"", method_manifest_url.spec(),
+             "\"."}));
         continue;
       }
     }
@@ -441,10 +444,10 @@ bool InstallablePaymentAppCrawler::DownloadAndDecodeWebAppIcon(
   }
 
   if (manifest_icons.empty()) {
-    log_.Warn("No valid icons found in web app manifest \"" +
-              web_app_manifest_url.spec() +
-              "\" for payment handler manifest \"" +
-              method_manifest_url.spec() + "\".");
+    log_.Warn(base::StrCat({"No valid icons found in web app manifest \"" +
+                                web_app_manifest_url.spec(),
+                            "\" for payment handler manifest \"",
+                            method_manifest_url.spec(), "\"."}));
     return false;
   }
 
@@ -457,29 +460,34 @@ bool InstallablePaymentAppCrawler::DownloadAndDecodeWebAppIcon(
                            ? content::WebContents::FromRenderFrameHost(rfh)
                            : nullptr;
   if (!web_contents) {
-    log_.Warn(
-        "Cannot download icons after the webpage has been closed (web app "
-        "manifest \"" +
-        web_app_manifest_url.spec() + "\" for payment handler manifest \"" +
-        method_manifest_url.spec() + "\").");
+    log_.Warn(base::StrCat(
+        {"Cannot download icons after the webpage has been closed (web app "
+         "manifest \"",
+         web_app_manifest_url.spec(), "\" for payment handler manifest \"",
+         method_manifest_url.spec(), "\")."}));
     // Post the result back asynchronously.
     PostTaskToFinishCrawlingPaymentAppsIfReady();
     return false;
   }
 
   gfx::NativeView native_view = web_contents->GetNativeView();
-  GURL best_icon_url = blink::ManifestIconSelector::FindBestMatchingIcon(
-      manifest_icons, IconSizeCalculator::IdealIconHeight(native_view),
-      IconSizeCalculator::MinimumIconHeight(),
-      content::ManifestIconDownloader::kMaxWidthToHeightRatio,
-      blink::mojom::ManifestImageResource_Purpose::ANY);
-  if (!best_icon_url.is_valid()) {
-    log_.Warn("No suitable icon found in web app manifest \"" +
-              web_app_manifest_url.spec() +
-              "\" for payment handler manifest \"" +
-              method_manifest_url.spec() + "\".");
+  blink::ManifestIconSelectorParams params;
+  params.ideal_icon_size_in_px =
+      IconSizeCalculator::IdealIconHeight(native_view);
+  params.minimum_icon_size_in_px = IconSizeCalculator::MinimumIconHeight();
+  params.max_width_to_height_ratio =
+      content::ManifestIconDownloader::kMaxWidthToHeightRatio;
+  params.purpose = blink::mojom::ManifestImageResource_Purpose::ANY;
+  std::optional<blink::ManifestIconSelectorResult> result =
+      blink::ManifestIconSelector::FindBestMatchingIcon(manifest_icons, params);
+  if (!result) {
+    log_.Warn(base::StrCat({"No suitable icon found in web app manifest \"",
+                            web_app_manifest_url.spec(),
+                            "\" for payment handler manifest \"",
+                            method_manifest_url.spec(), "\"."}));
     return false;
   }
+  GURL best_icon_url = result->icon_url;
 
   number_of_web_app_icons_to_download_and_decode_++;
 
@@ -507,16 +515,16 @@ void InstallablePaymentAppCrawler::OnPaymentWebAppIconDownloadAndDecoded(
   switch (crawling_mode_) {
     case CrawlingMode::kJustInTimeInstallation: {
       auto it = installable_apps_.find(method_manifest_url);
-      CHECK(it != installable_apps_.end(), base::NotFatalUntil::M130);
+      CHECK(it != installable_apps_.end());
       DCHECK(
           IsSameOriginWith(GURL(it->second->sw_scope), web_app_manifest_url));
       if (icon.drawsNothing() &&
           !base::FeatureList::IsEnabled(
               features::kAllowJITInstallationWhenAppIconIsMissing)) {
-        log_.Error(
-            "Failed to download or decode the icon from web app manifest \"" +
-            web_app_manifest_url.spec() + "\" for payment handler manifest \"" +
-            method_manifest_url.spec() + "\".");
+        log_.Error(base::StrCat(
+            {"Failed to download or decode the icon from web app manifest \"",
+             web_app_manifest_url.spec(), "\" for payment handler manifest \"",
+             method_manifest_url.spec(), "\"."}));
         std::string error_message = base::ReplaceStringPlaceholders(
             errors::kInvalidWebAppIcon, {web_app_manifest_url.spec()}, nullptr);
         SetFirstError(error_message);
@@ -529,16 +537,17 @@ void InstallablePaymentAppCrawler::OnPaymentWebAppIconDownloadAndDecoded(
     case CrawlingMode::kInstalledAppMetadataRefresh: {
       auto it =
           method_manifest_urls_for_metadata_refresh_.find(method_manifest_url);
-      CHECK(it != method_manifest_urls_for_metadata_refresh_.end(),
-            base::NotFatalUntil::M130);
+      CHECK(it != method_manifest_urls_for_metadata_refresh_.end());
       if (icon.drawsNothing()) {
-        log_.Warn("Failed to refetch a valid icon from web app manifest \"" +
-                  web_app_manifest_url.spec() +
-                  "\" for payment handler manifest \"" +
-                  method_manifest_url.spec() + "\".");
+        log_.Warn(base::StrCat(
+            {"Failed to refetch a valid icon from web app manifest \"",
+             web_app_manifest_url.spec(), "\" for payment handler manifest \"",
+             method_manifest_url.spec(), "\"."}));
       } else {
-        CHECK(refetched_app_metadata_.contains(web_app_manifest_url));
-        refetched_app_metadata_[web_app_manifest_url]->icon =
+        auto refetched_app_metadata_it =
+            refetched_app_metadata_.find(web_app_manifest_url);
+        CHECK(refetched_app_metadata_it != refetched_app_metadata_.end());
+        refetched_app_metadata_it->second->icon =
             std::make_unique<SkBitmap>(icon);
       }
       break;

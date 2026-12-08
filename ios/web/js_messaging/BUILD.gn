@@ -17,6 +17,7 @@ source_set("js_messaging") {
     ":web_view_js_utils",
     "//base",
     "//ios/web/common:features",
+    "//ios/web/js_features/window_error:error_reporting",
     "//ios/web/navigation:wk_navigation_util",
     "//ios/web/public",
     "//ios/web/public/js_messaging",
@@ -28,6 +29,7 @@ source_set("js_messaging") {
   ]
 
   sources = [
+    "origin_filter.mm",
     "page_script_util.h",
     "page_script_util.mm",
     "web_frame_impl.h",
@@ -53,10 +55,12 @@ source_set("java_script_feature") {
     ":scoped_wk_script_message_handler",
     ":web_view_js_utils",
     "//base",
+    "//build:blink_buildflags",
     "//ios/web:features",
     "//ios/web/public",
     "//ios/web/public/js_messaging",
     "//ios/web/public/js_messaging:web_view_js_utils",
+    "//ios/web/util",
     "//ios/web/web_state:web_state_impl_header",
     "//ios/web/web_state/ui:web_controller_header",
     "//ios/web/web_state/ui:wk_web_view_configuration_provider_header",
@@ -114,6 +118,7 @@ source_set("java_script_feature_util") {
     "//ios/web/common",
     "//ios/web/favicon",
     "//ios/web/find_in_page",
+    "//ios/web/js_features/clipboard",
     "//ios/web/js_features/context_menu",
     "//ios/web/js_features/error_page",
     "//ios/web/js_features/fullscreen",
@@ -160,7 +165,7 @@ optimize_ts("setup_frame_js") {
 
   sources = [ "resources/setup_frame.ts" ]
 
-  deps = [ "//ios/web/public/js_messaging:frame_id" ]
+  deps = [ "//ios/web/public/js_messaging:gcrweb" ]
 }
 
 optimize_ts("frame_listeners_js") {
@@ -169,7 +174,6 @@ optimize_ts("frame_listeners_js") {
   sources = [ "resources/frame_listeners.ts" ]
 
   deps = [
-    "//ios/web/public/js_messaging:frame_id",
     "//ios/web/public/js_messaging:gcrweb",
     "//ios/web/public/js_messaging:util_scripts",
   ]
@@ -186,6 +190,8 @@ source_set("unittests") {
     ":web_view_js_utils",
     "//base",
     "//base/test:test_support",
+    "//components/autofill/ios/form_util:fill_util_test_js",
+    "//components/test/ios",
     "//ios/web/common:web_view_creation_util",
     "//ios/web/public/js_messaging",
     "//ios/web/public/test",
@@ -194,6 +200,7 @@ source_set("unittests") {
     "//ios/web/test:js_test_util_internal",
     "//ios/web/test/fakes",
     "//ios/web/web_state:web_state_impl_header",
+    "//ios/web/web_state:web_view_internal_creation_util",
     "//ios/web/web_state/ui:web_controller_header",
     "//ios/web/web_state/ui:wk_web_view_configuration_provider",
     "//testing/gtest",

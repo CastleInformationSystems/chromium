@@ -6,15 +6,27 @@
 
 #import <memory>
 
+#import "base/ios/block_types.h"
 #import "base/run_loop.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
+#import "base/test/mock_callback.h"
+#import "base/test/scoped_feature_list.h"
+#import "base/test/test_future.h"
 #import "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
+#import "components/autofill/core/browser/payments/card_unmask_challenge_option.h"
+#import "components/autofill/core/browser/payments/otp_unmask_delegate.h"
+#import "components/autofill/core/browser/payments/otp_unmask_result.h"
+#import "components/autofill/core/browser/payments/test_legal_message_line.h"
+#import "components/autofill/core/browser/payments/virtual_card_enrollment_manager.h"
 #import "components/autofill/core/browser/single_field_fillers/autocomplete/mock_autocomplete_history_manager.h"
 #import "components/autofill/core/browser/strike_databases/payments/test_strike_database.h"
 #import "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#import "components/autofill/core/common/autofill_features.h"
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/autofill/core/common/form_data.h"
+#import "components/autofill/ios/browser/autofill_agent.h"
+#import "components/autofill/ios/browser/autofill_driver_ios.h"
 #import "components/autofill/ios/browser/autofill_java_script_feature.h"
 #import "components/autofill/ios/browser/fake_autofill_agent.h"
 #import "components/autofill/ios/browser/form_suggestion.h"
@@ -39,8 +51,13 @@
 #import "ios/web/public/test/web_test.h"
 #import "ios/web_view/internal/autofill/cwv_autofill_controller+testing.h"
 #import "ios/web_view/internal/autofill/cwv_autofill_controller_internal.h"
+#import "ios/web_view/internal/autofill/cwv_autofill_prefs.h"
 #import "ios/web_view/internal/autofill/cwv_autofill_profile_internal.h"
 #import "ios/web_view/internal/autofill/cwv_autofill_suggestion_internal.h"
+#import "ios/web_view/internal/autofill/cwv_card_unmask_challenge_option_internal.h"
+#import "ios/web_view/internal/autofill/cwv_credit_card_internal.h"
+#import "ios/web_view/internal/autofill/cwv_credit_card_otp_verifier_internal.h"
+#import "ios/web_view/internal/autofill/cwv_vcn_enrollment_manager_internal.h"
 #import "ios/web_view/internal/autofill/web_view_autofill_client_ios.h"
 #import "ios/web_view/internal/passwords/web_view_password_manager_client.h"
 #import "ios/web_view/internal/web_view_browser_state.h"
@@ -66,9 +83,30 @@ FieldRendererId kTestFieldRendererID = FieldRendererId(1);
 NSString* const kTestFieldValue = @"FieldValue";
 NSString* const kTestDisplayDescription = @"DisplayDescription";
 
+class MockOtpUnmaskDelegate : public autofill::OtpUnmaskDelegate {
+ public:
+  MOCK_METHOD(void,
+              OnUnmaskPromptAccepted,
+              (const std::u16string& otp),
+              (override));
+  MOCK_METHOD(void,
+              OnUnmaskPromptClosed,
+              (bool user_closed_dialog),
+              (override));
+  MOCK_METHOD(void, OnNewOtpRequested, (), (override));
+
+  base::WeakPtr<autofill::OtpUnmaskDelegate> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
+ private:
+  base::WeakPtrFactory<MockOtpUnmaskDelegate> weak_factory_{this};
+};
+
 class CWVAutofillControllerTest : public web::WebTest {
  protected:
   CWVAutofillControllerTest() {
+    l10n_util::OverrideLocaleWithCocoaLocale();
     pref_service_.registry()->RegisterBooleanPref(
         password_manager::prefs::kCredentialsEnableService, true);
     pref_service_.registry()->RegisterBooleanPref(
@@ -88,7 +126,6 @@ class CWVAutofillControllerTest : public web::WebTest {
         static_cast<web::FakeWebFramesManager*>(web_state_.GetWebFramesManager(
             autofill::AutofillJavaScriptFeature::GetInstance()
                 ->GetSupportedContentWorld()));
-
     autofill_agent_ =
         [[FakeAutofillAgent alloc] initWithPrefService:&pref_service_
                                               webState:&web_state_];
@@ -106,6 +143,15 @@ class CWVAutofillControllerTest : public web::WebTest {
     IOSPasswordManagerDriverFactory::CreateForWebState(
         &web_state_, password_controller_, password_manager.get());
     password_manager_client_ = password_manager_client.get();
+
+    const testing::TestInfo* const test_info =
+        testing::UnitTest::GetInstance()->current_test_info();
+    if (test_info &&
+        (std::string(test_info->name()) == "SubmitCallback" ||
+         std::string(test_info->name()) == "FetchFullCardDetailsNoDriver")) {
+      scoped_feature_list_.InitAndDisableFeature(
+          autofill::features::kAutofillAcrossIframesIos);
+    }
 
     auto autofill_client = std::make_unique<
         autofill::WithFakedFromWebState<autofill::WebViewAutofillClientIOS>>(
@@ -130,6 +176,13 @@ class CWVAutofillControllerTest : public web::WebTest {
         {autofill::AutofillJavaScriptFeature::GetInstance()});
   }
 
+  void TearDown() override {
+    password_manager_client_ = nullptr;
+    [password_controller_ stopMocking];
+    autofill_controller_ = nil;
+    web::WebTest::TearDown();
+  }
+
   void AddWebFrame(std::unique_ptr<web::WebFrame> frame) {
     web_frames_manager_->AddWebFrame(std::move(frame));
   }
@@ -149,6 +202,8 @@ class CWVAutofillControllerTest : public web::WebTest {
   std::unique_ptr<autofill::TestFormActivityTabHelper>
       form_activity_tab_helper_;
   WebViewPasswordManagerClient* password_manager_client_;
+  CWVVCNEnrollmentManager* _retainedEnrollmentManager;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // Tests CWVAutofillController fetch suggestions for profiles.
@@ -190,10 +245,10 @@ TEST_F(CWVAutofillControllerTest, FetchProfileSuggestions) {
                                                 frameID:frame_id_
                                       completionHandler:fetch_completion];
 
-  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForActionTimeout, ^bool {
-    base::RunLoop().RunUntilIdle();
-    return fetch_completion_was_called;
-  }));
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForActionTimeout,
+                                          /*run_message_loop=*/true, ^bool {
+                                            return fetch_completion_was_called;
+                                          }));
 
   EXPECT_OCMOCK_VERIFY(password_controller_);
 }
@@ -240,10 +295,10 @@ TEST_F(CWVAutofillControllerTest, FetchPasswordSuggestions) {
                                                 frameID:frame_id_
                                       completionHandler:fetch_completion];
 
-  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForActionTimeout, ^bool {
-    base::RunLoop().RunUntilIdle();
-    return fetch_completion_was_called;
-  }));
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForActionTimeout,
+                                          /*run_message_loop=*/true, ^bool {
+                                            return fetch_completion_was_called;
+                                          }));
 
   EXPECT_OCMOCK_VERIFY(password_controller_);
 }
@@ -270,15 +325,34 @@ TEST_F(CWVAutofillControllerTest, AcceptSuggestion) {
                          accept_completion_was_called = YES;
                        }];
 
-  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForActionTimeout, ^bool {
-    base::RunLoop().RunUntilIdle();
-    return accept_completion_was_called;
-  }));
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForActionTimeout,
+                                          /*run_message_loop=*/true, ^bool {
+                                            return accept_completion_was_called;
+                                          }));
   EXPECT_NSEQ(
       form_suggestion,
       [autofill_agent_ selectedSuggestionForFormName:kTestFormName
                                      fieldIdentifier:kTestFieldIdentifier
                                              frameID:frame_id_]);
+}
+
+// Tests CWVAutofillController accepts credit card as suggestion.
+TEST_F(CWVAutofillControllerTest, AcceptCreditCardAsSuggestion) {
+  autofill::CreditCard credit_card = autofill::test::GetCreditCard();
+  CWVCreditCard* cwv_credit_card =
+      [[CWVCreditCard alloc] initWithCreditCard:credit_card];
+
+  __block BOOL accept_completion_was_called = NO;
+  [autofill_controller_ acceptCreditCardAsSuggestion:cwv_credit_card
+                                             atIndex:0
+                                   completionHandler:^{
+                                     accept_completion_was_called = YES;
+                                   }];
+
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForActionTimeout,
+                                          /*run_message_loop=*/true, ^bool {
+                                            return accept_completion_was_called;
+                                          }));
 }
 
 // Tests CWVAutofillController delegate focus callback is invoked.
@@ -393,26 +467,166 @@ TEST_F(CWVAutofillControllerTest, SubmitCallback) {
   [[delegate expect] autofillController:autofill_controller_
                   didSubmitFormWithName:kTestFormName
                                 frameID:frame_id_
-                          userInitiated:YES];
+                         perfectFilling:YES];
+  [[delegate expect] autofillController:autofill_controller_
+                  didSubmitFormWithName:kTestFormName
+                                frameID:frame_id_
+                          userInitiated:YES
+                         perfectFilling:YES];
   auto frame = web::FakeWebFrame::CreateMainWebFrame(GURL());
   autofill::FormData test_form_data;
   test_form_data.set_name(base::SysNSStringToUTF16(kTestFormName));
 
   form_activity_tab_helper_->DocumentSubmitted(
       /*sender_frame*/ frame.get(), /*form_data=*/test_form_data,
-      /*user_initiated=*/true);
+      /*user_initiated=*/true,
+      /*perfect_filling=*/true);
 
   [[delegate expect] autofillController:autofill_controller_
                   didSubmitFormWithName:kTestFormName
                                 frameID:frame_id_
-                          userInitiated:NO];
+                         perfectFilling:NO];
+  [[delegate expect] autofillController:autofill_controller_
+                  didSubmitFormWithName:kTestFormName
+                                frameID:frame_id_
+                          userInitiated:NO
+                         perfectFilling:NO];
 
   form_activity_tab_helper_->DocumentSubmitted(
       /*sender_frame*/ frame.get(),
       /*form_data=*/test_form_data,
-      /*user_initiated=*/false);
+      /*user_initiated=*/false,
+      /*perfect_filling=*/false);
 
   [delegate verify];
+}
+
+// Tests submission handling when autofill across iframes is enabled.
+TEST_F(CWVAutofillControllerTest, SubmitCallbackAcrossIframes) {
+  id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = delegate;
+
+  OCMExpect([delegate
+         autofillController:autofill_controller_
+      didSubmitFormWithName:kTestFormName
+                    frameID:base::SysUTF8ToNSString(web::kMainFakeFrameId)
+             perfectFilling:YES]);
+  OCMExpect([delegate
+         autofillController:autofill_controller_
+      didSubmitFormWithName:kTestFormName
+                    frameID:base::SysUTF8ToNSString(web::kMainFakeFrameId)
+              userInitiated:YES
+             perfectFilling:YES]);
+
+  auto frame = web::FakeWebFrame::CreateMainWebFrame(GURL());
+  autofill::FormData test_form_data;
+  test_form_data.set_name(base::SysNSStringToUTF16(kTestFormName));
+
+  // Manually trigger the observer bridge to simulate the event from
+  // AutofillManager.
+  web::WebFrame* main_frame = web_frames_manager_->GetMainWebFrame();
+  if (!main_frame) {
+    auto owned_frame = web::FakeWebFrame::CreateMainWebFrame(GURL());
+    main_frame = owned_frame.get();
+    AddWebFrame(std::move(owned_frame));
+  }
+
+  autofill::AutofillDriverIOS* driver =
+      autofill::AutofillDriverIOS::FromWebStateAndWebFrame(&web_state_,
+                                                           main_frame);
+  ASSERT_TRUE(driver);
+  autofill::AutofillManager& manager = driver->GetAutofillManager();
+
+  // Simulate submission.
+  manager.NotifyObservers(
+      &autofill::AutofillManager::Observer::OnAfterFormSubmitted,
+      test_form_data);
+
+  EXPECT_OCMOCK_VERIFY(delegate);
+}
+
+// Tests that fetchFullCardDetailsForCard:completionHandler: returns an error
+// when the web frame is missing.
+TEST_F(CWVAutofillControllerTest, FetchFullCardDetailsNoFrame) {
+  pref_service_.registry()->RegisterBooleanPref(
+      ios_web_view::kCWVAutofillVCNUsageEnabled, false);
+  CWVCreditCard* card = [[CWVCreditCard alloc]
+      initWithCreditCard:autofill::test::GetCreditCard()];
+  __block BOOL completion_handler_called = NO;
+  [autofill_controller_
+      fetchFullCardDetailsForCard:card
+                completionHandler:^(CWVCreditCard* fullCard, NSError* error) {
+                  completion_handler_called = YES;
+                  EXPECT_FALSE(fullCard);
+                  EXPECT_NSEQ(CWVAutofillErrorDomain, error.domain);
+                  EXPECT_EQ(CWVAutofillErrorNoWebFrame, error.code);
+                }];
+  EXPECT_TRUE(completion_handler_called);
+}
+
+// Tests that fetchFullCardDetailsForCard:completionHandler: returns an error
+// when the autofill driver is missing.
+TEST_F(CWVAutofillControllerTest, FetchFullCardDetailsNoDriver) {
+  pref_service_.registry()->RegisterBooleanPref(
+      ios_web_view::kCWVAutofillVCNUsageEnabled, false);
+  auto frame = web::FakeWebFrame::CreateMainWebFrame(GURL());
+  std::string frame_id = frame->GetFrameId();
+  web::WebFrame* frame_ptr = frame.get();
+  AddWebFrame(std::move(frame));
+
+  // Simulate form activity to set _lastFormActivityWebFrameID.
+  autofill::FormActivityParams params;
+  params.frame_id = frame_id;
+  params.type = "focus";
+  form_activity_tab_helper_->FormActivityRegistered(frame_ptr, params);
+
+  // Simulate missing driver by notifying the factory that the WebState is being
+  // destroyed. This will cause the factory to return nullptr for any subsequent
+  // DriverForFrame() calls.
+  static_cast<web::WebStateObserver&>(
+      autofill_controller_.autofillClient->GetAutofillDriverFactory())
+      .WebStateDestroyed(&web_state_);
+
+  CWVCreditCard* card = [[CWVCreditCard alloc]
+      initWithCreditCard:autofill::test::GetCreditCard()];
+  __block BOOL completion_handler_called = NO;
+  [autofill_controller_
+      fetchFullCardDetailsForCard:card
+                completionHandler:^(CWVCreditCard* fullCard, NSError* error) {
+                  completion_handler_called = YES;
+                  EXPECT_FALSE(fullCard);
+                  EXPECT_NSEQ(CWVAutofillErrorDomain, error.domain);
+                  EXPECT_EQ(CWVAutofillErrorNoAutofillDriver, error.code);
+                }];
+  EXPECT_TRUE(completion_handler_called);
+}
+
+// Tests that fetchFullCardDetailsForCard:completionHandler: returns a full
+// card.
+TEST_F(CWVAutofillControllerTest, FetchFullCardDetails) {
+  pref_service_.registry()->RegisterBooleanPref(
+      ios_web_view::kCWVAutofillVCNUsageEnabled, false);
+  auto frame = web::FakeWebFrame::CreateMainWebFrame(GURL());
+  std::string frame_id = frame->GetFrameId();
+  AddWebFrame(std::move(frame));
+
+  // Simulate form activity to set _lastFormActivityWebFrameID.
+  autofill::FormActivityParams params;
+  params.frame_id = frame_id;
+  params.type = "focus";
+  web::WebFrame* main_frame = web_frames_manager_->GetMainWebFrame();
+  form_activity_tab_helper_->FormActivityRegistered(main_frame, params);
+
+  CWVCreditCard* card = [[CWVCreditCard alloc]
+      initWithCreditCard:autofill::test::GetCreditCard()];
+  __block BOOL completion_handler_called = NO;
+  [autofill_controller_
+      fetchFullCardDetailsForCard:card
+                completionHandler:^(CWVCreditCard* fullCard, NSError* error) {
+                  completion_handler_called = YES;
+                  EXPECT_TRUE(fullCard);
+                }];
+  EXPECT_TRUE(completion_handler_called);
 }
 
 // Tests that CWVAutofillController notifies user of password leaks.
@@ -436,9 +650,14 @@ TEST_F(CWVAutofillControllerTest, NotifyUserOfLeak) {
                                 leakType:expected_leak_type
                                 username:@"fake-username"]);
 
+  password_manager::PasswordForm password_form;
+  password_form.password_value = u"password";
+  password_form.username_value = u"fake-username";
+  password_form.url = leak_url;
+  password_form.signon_realm = leak_url.GetWithEmptyPath().spec();
   password_manager_client_->NotifyUserCredentialsWereLeaked(
-      password_manager::LeakedPasswordDetails(leak_type, leak_url,
-                                              u"fake-username", u"password",
+      password_manager::LeakedPasswordDetails(leak_type,
+                                              std::move(password_form),
                                               /* in_account_store = */ false));
 
   [delegate verify];
@@ -526,6 +745,342 @@ TEST_F(CWVAutofillControllerTest, SaveNewAutofillProfile) {
   EXPECT_TRUE(decision_handler_called);
 
   [delegate verify];
+}
+
+// Tests that the delegate is correctly called for showing the unmask
+// authenticator selector.
+TEST_F(CWVAutofillControllerTest, ShowUnmaskAuthenticatorSelectorWithOptions) {
+  id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = delegate;
+
+  std::vector<autofill::CardUnmaskChallengeOption> challenge_options;
+
+  autofill::CardUnmaskChallengeOption cvc_option;
+  cvc_option.id =
+      autofill::CardUnmaskChallengeOption::ChallengeOptionId("cvc_id");
+  cvc_option.type = autofill::CardUnmaskChallengeOptionType::kCvc;
+  cvc_option.challenge_info =
+      u"Enter the 3-digit code on the back of your card";
+  cvc_option.challenge_input_length = 3;
+  cvc_option.cvc_position = autofill::CvcPosition::kBackOfCard;
+  challenge_options.push_back(cvc_option);
+
+  autofill::CardUnmaskChallengeOption sms_option;
+  sms_option.id =
+      autofill::CardUnmaskChallengeOption::ChallengeOptionId("sms_otp_id");
+  sms_option.type = autofill::CardUnmaskChallengeOptionType::kSmsOtp;
+  sms_option.challenge_info = u"Send OTP to ••••1234";
+  sms_option.challenge_input_length = 6;
+  challenge_options.push_back(sms_option);
+
+  // Use MockOnceCallback for the C++ callbacks
+  base::MockOnceCallback<void(const std::string&)> acceptCallback;
+  base::MockOnceCallback<void()> cancelCallback;
+
+  __block void (^capturedAcceptBlock)(NSString*);
+  __block void (^capturedCancelBlock)(void);
+
+  OCMExpect([delegate autofillController:autofill_controller_
+      showUnmaskCreditCardAuthenticatorWithChallengeOptions:
+          [OCMArg checkWithBlock:^BOOL(id obj) {
+            NSArray<CWVCardUnmaskChallengeOption*>* objcOptions = obj;
+            // Use EXPECT so the test continues and returns YES,
+            // but records a failure if counts don't match.
+            EXPECT_EQ(objcOptions.count, challenge_options.size());
+            if (objcOptions.count != challenge_options.size()) {
+              return YES;  // Return early if counts mismatch to avoid crash
+            }
+
+            for (size_t i = 0; i < challenge_options.size(); ++i) {
+              const auto& cppOption = challenge_options[i];
+              CWVCardUnmaskChallengeOption* objcOption = objcOptions[i];
+
+              EXPECT_TRUE([base::SysUTF8ToNSString(cppOption.id.value())
+                  isEqualToString:objcOption.identifier]);
+              EXPECT_EQ(static_cast<int>(cppOption.type),
+                        static_cast<int>(objcOption.type));
+              EXPECT_TRUE([base::SysUTF16ToNSString(cppOption.challenge_info)
+                  isEqualToString:objcOption.challengeLabel]);
+              EXPECT_EQ(cppOption.challenge_input_length,
+                        static_cast<size_t>(objcOption.challengeInputLength));
+            }
+            return YES;  // OCMock argument check block must return YES on
+                         // success.
+          }]
+                                                acceptBlock:
+                                                    [OCMArg
+                                                        checkWithBlock:^BOOL(
+                                                            id obj) {
+                                                          capturedAcceptBlock =
+                                                              [obj copy];
+                                                          return YES;
+                                                        }]
+                                                cancelBlock:
+                                                    [OCMArg
+                                                        checkWithBlock:^BOOL(
+                                                            id obj) {
+                                                          capturedCancelBlock =
+                                                              [obj copy];
+                                                          return YES;
+                                                        }]]);
+
+  [autofill_controller_
+      showUnmaskAuthenticatorSelectorWithOptions:challenge_options
+                                  acceptCallback:acceptCallback.Get()
+                                  cancelCallback:cancelCallback.Get()];
+
+  [delegate verify];
+
+  // Use GoogleTest assertions for checking block capture
+  ASSERT_NE(capturedAcceptBlock, nullptr) << "Accept block was not captured";
+  ASSERT_NE(capturedCancelBlock, nullptr) << "Cancel block was not captured";
+
+  // Test invoking the captured accept block
+  NSString* testOptionId = @"selected_option_id";
+  // Expect the C++ acceptCallback to be Run with the correct string
+  EXPECT_CALL(acceptCallback, Run(base::SysNSStringToUTF8(testOptionId)));
+  if (capturedAcceptBlock) {
+    capturedAcceptBlock(testOptionId);
+  }
+
+  // Test invoking the captured cancel block
+  // Expect the C++ cancelCallback to be Run.
+  EXPECT_CALL(cancelCallback, Run());
+  if (capturedCancelBlock) {
+    capturedCancelBlock();
+  }
+}
+
+// Tests that the delegate is called to load risk data when no
+// `CWVCreditCardVerifier` or `CWVCreditCardSaver` is present and the delegate
+// responds to autofillControllerLoadRiskData:riskDataHandler.
+TEST_F(CWVAutofillControllerTest, LoadRiskDataViaDelegate) {
+  id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = delegate;
+
+  const std::string kRiskData = "TestRiskDataString";
+
+  base::test::TestFuture<std::string> risk_data_future;
+
+  OCMExpect([delegate
+      autofillControllerLoadRiskData:autofill_controller_
+                     riskDataHandler:[OCMArg checkWithBlock:^BOOL(void (
+                                         ^riskDataHandler)(NSString*)) {
+                       riskDataHandler(base::SysUTF8ToNSString(kRiskData));
+                       return YES;
+                     }]]);
+
+  [autofill_controller_
+      loadRiskData:risk_data_future.GetCallback<const std::string&>()];
+
+  const std::string actualRiskData = risk_data_future.Get();
+
+  EXPECT_EQ(kRiskData, actualRiskData);
+
+  [delegate verify];
+}
+
+// Tests that the delegate is called for VCN enrollment and handles acceptance.
+TEST_F(CWVAutofillControllerTest, VirtualCardEnrollmentAccepted) {
+  id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = delegate;
+
+  autofill::VirtualCardEnrollmentFields enrollmentFields;
+  enrollmentFields.credit_card = autofill::test::GetCreditCard();
+  autofill::TestLegalMessageLine google_line("Google message");
+  enrollmentFields.google_legal_message.push_back(google_line);
+  autofill::TestLegalMessageLine issuer_line("Issuer message");
+  enrollmentFields.issuer_legal_message.push_back(issuer_line);
+
+  base::MockOnceCallback<void()> acceptCallback;
+  base::MockOnceCallback<void()> declineCallback;
+
+  OCMExpect([delegate autofillController:autofill_controller_
+                enrollCreditCardWithVCNEnrollmentManager:
+                    [OCMArg isKindOfClass:[CWVVCNEnrollmentManager class]]])
+      .andDo(^(NSInvocation* invocation) {
+        __unsafe_unretained CWVVCNEnrollmentManager* manager;
+        [invocation getArgument:&manager atIndex:3];
+        _retainedEnrollmentManager = manager;
+      });
+
+  [autofill_controller_
+      showVirtualCardEnrollmentWithEnrollmentFields:enrollmentFields
+                                     acceptCallback:acceptCallback.Get()
+                                    declineCallback:declineCallback.Get()];
+
+  [delegate verify];
+  ASSERT_NE(_retainedEnrollmentManager, nil);
+
+  EXPECT_CALL(acceptCallback, Run());
+  EXPECT_CALL(declineCallback, Run()).Times(0);
+
+  __block BOOL enrollment_completion_handler_called = NO;
+  [_retainedEnrollmentManager enrollWithCompletionHandler:^(BOOL success) {
+    EXPECT_TRUE(success);
+    enrollment_completion_handler_called = YES;
+  }];
+
+  [autofill_controller_ handleVirtualCardEnrollmentResult:YES];
+
+  EXPECT_TRUE(enrollment_completion_handler_called);
+}
+
+// Tests that the delegate is called for VCN enrollment and handles declination.
+TEST_F(CWVAutofillControllerTest, VirtualCardEnrollmentDeclined) {
+  id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = delegate;
+
+  autofill::VirtualCardEnrollmentFields enrollmentFields;
+  enrollmentFields.credit_card = autofill::test::GetCreditCard();
+
+  base::MockOnceCallback<void()> acceptCallback;
+  base::MockOnceCallback<void()> declineCallback;
+
+  OCMExpect([delegate autofillController:autofill_controller_
+                enrollCreditCardWithVCNEnrollmentManager:
+                    [OCMArg isKindOfClass:[CWVVCNEnrollmentManager class]]])
+      .andDo(^(NSInvocation* invocation) {
+        __unsafe_unretained CWVVCNEnrollmentManager* manager;
+        [invocation getArgument:&manager atIndex:3];
+        _retainedEnrollmentManager = manager;
+      });
+
+  [autofill_controller_
+      showVirtualCardEnrollmentWithEnrollmentFields:enrollmentFields
+                                     acceptCallback:acceptCallback.Get()
+                                    declineCallback:declineCallback.Get()];
+
+  [delegate verify];
+  ASSERT_NE(_retainedEnrollmentManager, nil);
+
+  EXPECT_CALL(acceptCallback, Run()).Times(0);
+  EXPECT_CALL(declineCallback, Run());
+
+  [_retainedEnrollmentManager decline];
+}
+
+// Tests that the decline callback is invoked if the enrollment manager is
+// deallocated before a decision is made.
+TEST_F(CWVAutofillControllerTest,
+       VirtualCardEnrollmentImplicitlyDeclinedOnDealloc) {
+  autofill::VirtualCardEnrollmentFields enrollmentFields;
+  enrollmentFields.credit_card = autofill::test::GetCreditCard();
+
+  base::MockOnceCallback<void()> acceptCallback;
+  base::MockOnceCallback<void()> declineCallback;
+
+  EXPECT_CALL(acceptCallback, Run()).Times(0);
+  EXPECT_CALL(declineCallback, Run());
+
+  @autoreleasepool {
+    id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+    autofill_controller_.delegate = delegate;
+
+    __block CWVVCNEnrollmentManager* strongManager = nil;
+
+    OCMExpect([delegate autofillController:autofill_controller_
+                  enrollCreditCardWithVCNEnrollmentManager:
+                      [OCMArg isKindOfClass:[CWVVCNEnrollmentManager class]]])
+        .andDo(^(NSInvocation* invocation) {
+          __unsafe_unretained CWVVCNEnrollmentManager* manager;
+          [invocation getArgument:&manager atIndex:3];
+          strongManager = manager;
+        });
+
+    [autofill_controller_
+        showVirtualCardEnrollmentWithEnrollmentFields:enrollmentFields
+                                       acceptCallback:acceptCallback.Get()
+                                      declineCallback:declineCallback.Get()];
+
+    [delegate verify];
+
+    strongManager = nil;
+  }
+}
+
+// Tests that the delegate is called to show the OTP input dialog.
+TEST_F(CWVAutofillControllerTest, ShowCardUnmaskOtpInputDialog) {
+  id mock_delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = mock_delegate;
+
+  autofill::CardUnmaskChallengeOption option;
+  option.id =
+      autofill::CardUnmaskChallengeOption::ChallengeOptionId("test_otp_id");
+  option.type = autofill::CardUnmaskChallengeOptionType::kSmsOtp;
+
+  MockOtpUnmaskDelegate mock_otp_delegate;
+  base::WeakPtr<autofill::OtpUnmaskDelegate> otp_delegate_ptr =
+      mock_otp_delegate.GetWeakPtr();
+
+  __block CWVCreditCardOTPVerifier* capturedVerifier = nil;
+  OCMExpect([mock_delegate
+                   autofillController:autofill_controller_
+      verifyCreditCardWithOTPVerifier:[OCMArg checkWithBlock:^BOOL(id obj) {
+        capturedVerifier = obj;
+        return [obj isKindOfClass:[CWVCreditCardOTPVerifier class]];
+      }]]);
+
+  [autofill_controller_
+      showCardUnmaskOtpInputDialogForCardType:autofill::CreditCard::RecordType::
+                                                  kVirtualCard
+                              challengeOption:option
+                                     delegate:otp_delegate_ptr];
+
+  [mock_delegate verify];
+  ASSERT_NE(capturedVerifier, nullptr) << "CWVCreditCardOTPVerifier should be "
+                                          "created and passed to the delegate";
+}
+
+// Tests that the verification result is passed to the CWVCreditCardOTPVerifier.
+TEST_F(CWVAutofillControllerTest, DidReceiveUnmaskOtpVerificationResult) {
+  id mock_delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = mock_delegate;
+
+  autofill::CardUnmaskChallengeOption option;
+  option.type = autofill::CardUnmaskChallengeOptionType::kSmsOtp;
+  MockOtpUnmaskDelegate mock_otp_delegate;
+  base::WeakPtr<autofill::OtpUnmaskDelegate> otp_delegate_ptr =
+      mock_otp_delegate.GetWeakPtr();
+
+  __block CWVCreditCardOTPVerifier* capturedVerifier = nil;
+  OCMExpect([mock_delegate
+                   autofillController:autofill_controller_
+      verifyCreditCardWithOTPVerifier:[OCMArg checkWithBlock:^BOOL(id obj) {
+        capturedVerifier = obj;
+        return [obj isKindOfClass:[CWVCreditCardOTPVerifier class]];
+      }]]);
+
+  [autofill_controller_
+      showCardUnmaskOtpInputDialogForCardType:autofill::CreditCard::RecordType::
+                                                  kVirtualCard
+                              challengeOption:option
+                                     delegate:otp_delegate_ptr];
+  [mock_delegate verify];
+  ASSERT_NE(capturedVerifier, nullptr);
+
+  id mockVerifierInstance = OCMPartialMock(capturedVerifier);
+
+  @try {
+    OCMExpect([mockVerifierInstance didReceiveUnmaskOtpVerificationResult:
+                                        autofill::OtpUnmaskResult::kSuccess]);
+
+    [autofill_controller_ didReceiveUnmaskOtpVerificationResult:
+                              autofill::OtpUnmaskResult::kSuccess];
+
+    [mockVerifierInstance verify];
+
+    OCMExpect(
+        [mockVerifierInstance didReceiveUnmaskOtpVerificationResult:
+                                  autofill::OtpUnmaskResult::kOtpExpired]);
+
+    [autofill_controller_ didReceiveUnmaskOtpVerificationResult:
+                              autofill::OtpUnmaskResult::kOtpExpired];
+
+    [(OCMockObject*)mockVerifierInstance verify];
+  } @finally {
+    [mockVerifierInstance stopMocking];
+  }
 }
 
 }  // namespace

@@ -27,10 +27,11 @@ struct ConfigureShortcutsWidgetEntry: TimelineEntry {
   let isExpired: Bool
   // Expiration date of the widget if it hasn't expired.
   let expirationDate: Date?
-  // Profile avatar (to be used when multiprofile flag is enabled).
+  // Account avatar (to be used when multiprofile flag is enabled).
   let avatar: Image?
   let gaiaID: String?
-
+  let email: String?
+  let deleted: Bool
 }
 
 // Advises WidgetKit when to update a widget’s display.
@@ -43,7 +44,7 @@ struct ConfigureShortcutsWidgetEntryProvider: TimelineProvider {
   func placeholder(in context: TimelineProviderContext) -> Entry {
     return Entry(
       date: Date(), mostVisitedSites: [:], isPreview: true, isExpired: false, expirationDate: nil,
-      avatar: nil, gaiaID: nil)
+      avatar: nil, gaiaID: nil, email: nil, deleted: false)
   }
 
   // Provides a timeline entry that represents the current time and state of a widget.
@@ -51,7 +52,7 @@ struct ConfigureShortcutsWidgetEntryProvider: TimelineProvider {
     in context: TimelineProviderContext,
     completion: @escaping (Entry) -> Void
   ) {
-    let entry = loadMostVisitedSitesEntry(isPreview: context.isPreview, gaia: nil)
+    let entry = loadMostVisitedSitesEntry(isPreview: context.isPreview)
     completion(entry)
   }
 
@@ -60,7 +61,7 @@ struct ConfigureShortcutsWidgetEntryProvider: TimelineProvider {
     in context: TimelineProviderContext,
     completion: @escaping (Timeline<Entry>) -> Void
   ) {
-    let entry = loadMostVisitedSitesEntry(isPreview: context.isPreview, gaia: nil)
+    let entry = loadMostVisitedSitesEntry(isPreview: context.isPreview)
     let entries = [entry]
     let timeline = Timeline(
       entries: entries, policy: entry.expirationDate.map { .after($0) } ?? .never)
@@ -69,15 +70,16 @@ struct ConfigureShortcutsWidgetEntryProvider: TimelineProvider {
 }
 
 // Provides the configuration and content of a widget to display on the Home screen.
-struct ShortcutsWidget: Widget {
+struct ShortcutsWidgetConfigurable: Widget {
   // Changing 'kind' or deleting this widget will cause all installed instances of this widget to
   // stop updating and show the placeholder state.
   let kind: String = "ShortcutsWidget"
   let deviceModel = UIDevice.current.model
   var body: some WidgetConfiguration {
-    StaticConfiguration(
+    AppIntentConfiguration(
       kind: kind,
-      provider: ConfigureShortcutsWidgetEntryProvider()
+      intent: SelectAccountIntent.self,
+      provider: ConfigurableShortcutsWidgetEntryProvider()
     ) { entry in
       ShortcutsWidgetEntryView(entry: entry)
     }
@@ -91,84 +93,60 @@ struct ShortcutsWidget: Widget {
     )
     .supportedFamilies([.systemMedium])
     .crDisfavoredLocations()
-    .crContentMarginsDisabled()
-    .crContainerBackgroundRemovable(false)
+    .contentMarginsDisabled()
+    .containerBackgroundRemovable(false)
   }
 }
 
-#if IOS_ENABLE_WIDGETS_FOR_MIM
-  @available(iOS 17, *)
-  // Provides the configuration and content of a widget to display on the Home screen.
-  struct ShortcutsWidgetConfigurable: Widget {
-    // Changing 'kind' or deleting this widget will cause all installed instances of this widget to
-    // stop updating and show the placeholder state.
-    let kind: String = "ShortcutsWidget"
-    let deviceModel = UIDevice.current.model
-    var body: some WidgetConfiguration {
-      AppIntentConfiguration(
-        kind: kind,
-        intent: SelectProfileIntent.self,
-        provider: ConfigurableShortcutsWidgetEntryProvider()
-      ) { entry in
-        ShortcutsWidgetEntryView(entry: entry)
-      }
-      .configurationDisplayName(
-        Text("IDS_IOS_WIDGET_KIT_EXTENSION_SHORTCUTS_DISPLAY_NAME")
-      )
-      .description(
-        deviceModel == "iPhone"
-          ? Text("IDS_IOS_WIDGET_KIT_EXTENSION_SHORTCUTS_DESCRIPTION_IPHONE")
-          : Text("IDS_IOS_WIDGET_KIT_EXTENSION_SHORTCUTS_DESCRIPTION_IPAD")
-      )
-      .supportedFamilies([.systemMedium])
-      .crDisfavoredLocations()
-      .crContentMarginsDisabled()
-      .crContainerBackgroundRemovable(false)
-    }
+// Advises WidgetKit when to update a widget’s display.
+struct ConfigurableShortcutsWidgetEntryProvider: AppIntentTimelineProvider {
+
+  // A type that specifies the entry of the configured timeline entry of the widget.
+  typealias Entry = ConfigureShortcutsWidgetEntry
+
+  // Provides a timeline entry representing a placeholder version of the widget.
+  func placeholder(in context: TimelineProviderContext) -> Entry {
+    return Entry(
+      date: Date(), mostVisitedSites: [:], isPreview: true, isExpired: false, expirationDate: nil,
+      avatar: nil, gaiaID: nil, email: nil, deleted: false)
   }
 
-  // Advises WidgetKit when to update a widget’s display.
-  @available(iOS 17, *)
-  struct ConfigurableShortcutsWidgetEntryProvider: AppIntentTimelineProvider {
+  // Provides a timeline entry that represents the current time and state of a widget.
+  func snapshot(for configuration: SelectAccountIntent, in context: Context) async -> Entry {
 
-    // A type that specifies the entry of the configured timeline entry of the widget.
-    typealias Entry = ConfigureShortcutsWidgetEntry
+    let avatar: Image? = configuration.avatar()
+    let gaiaID: String? = configuration.gaia()
+    let email: String? = configuration.email()
+    let deleted: Bool = configuration.deleted()
 
-    // Provides a timeline entry representing a placeholder version of the widget.
-    func placeholder(in context: TimelineProviderContext) -> Entry {
-      return Entry(
-        date: Date(), mostVisitedSites: [:], isPreview: true, isExpired: false, expirationDate: nil,
-        avatar: nil, gaiaID: nil)
-    }
-
-    // Provides a timeline entry that represents the current time and state of a widget.
-    func snapshot(for configuration: SelectProfileIntent, in context: Context) async -> Entry {
-
-      let avatar: Image? = configuration.avatarForAccount(account: configuration.profile)
-      let gaiaID: String? = configuration.gaiaForAccount(account: configuration.profile)
-      let entry = loadMostVisitedSitesEntry(
-        isPreview: context.isPreview, avatar: avatar, gaia: gaiaID)
-      return entry
-    }
-
-    // Provides an array of timeline entries for the current time.
-    func timeline(for configuration: SelectProfileIntent, in context: Context) async -> Timeline<
-      Entry
-    > {
-      let avatar: Image? = configuration.avatarForAccount(account: configuration.profile)
-      let gaiaID: String? = configuration.gaiaForAccount(account: configuration.profile)
-      let entry = loadMostVisitedSitesEntry(
-        isPreview: context.isPreview, avatar: avatar, gaia: gaiaID)
-      let entries = [entry]
-      let timeline = Timeline(
-        entries: entries, policy: entry.expirationDate.map { .after($0) } ?? .never)
-      return timeline
-    }
+    let entry = loadMostVisitedSitesEntry(
+      isPreview: context.isPreview, avatar: avatar, gaia: gaiaID, email: email, deleted: deleted)
+    return entry
   }
-#endif
+
+  // Provides an array of timeline entries for the current time.
+  func timeline(for configuration: SelectAccountIntent, in context: Context) async -> Timeline<
+    Entry
+  > {
+    let avatar: Image? = configuration.avatar()
+    let gaiaID: String? = configuration.gaia()
+    let email: String? = configuration.email()
+    let deleted: Bool = configuration.deleted()
+
+    let entry = loadMostVisitedSitesEntry(
+      isPreview: context.isPreview, avatar: avatar, gaia: gaiaID, email: email, deleted: deleted)
+    let entries = [entry]
+    let timeline = Timeline(
+      entries: entries, policy: entry.expirationDate.map { .after($0) } ?? .never)
+    return timeline
+  }
+}
 
 // Return ConfigureShortcutsWidgetEntry with the most visited sites
-func loadMostVisitedSitesEntry(isPreview: Bool, avatar: Image? = nil, gaia: String? = nil)
+func loadMostVisitedSitesEntry(
+  isPreview: Bool, avatar: Image? = nil, gaia: String? = nil, email: String? = nil,
+  deleted: Bool = false
+)
   -> ConfigureShortcutsWidgetEntry
 {
   // A type that specifies the entry of the configured timeline entry of the widget.
@@ -182,7 +160,9 @@ func loadMostVisitedSitesEntry(isPreview: Bool, avatar: Image? = nil, gaia: Stri
     isExpired: false,
     expirationDate: nil,
     avatar: avatar,
-    gaiaID: gaia
+    gaiaID: gaia,
+    email: email,
+    deleted: deleted
   )
   // A constant of an expired entry.
   let expiredEntry = Entry(
@@ -192,33 +172,28 @@ func loadMostVisitedSitesEntry(isPreview: Bool, avatar: Image? = nil, gaia: Stri
     isExpired: true,
     expirationDate: nil,
     avatar: avatar,
-    gaiaID: gaia
+    gaiaID: gaia,
+    email: email,
+    deleted: deleted
   )
   // Returns an empty entry if the Shortcuts Widget is in the Widgets Gallery.
   if isPreview {
     return emptyEntry
   }
 
-  #if IOS_ENABLE_WIDGETS_FOR_MIM
-    guard let sharedDefaults: UserDefaults = AppGroupHelper.groupUserDefaults(),
-      let lastModificationDates = sharedDefaults.object(
-        forKey: "SuggestedItemsLastModificationDateForMIM")
-        as? [String: Date]
-    else { return emptyEntry }
-    var date: Date?
-    for (key, value) in lastModificationDates {
-      if gaia == key {
-        date = value
-      }
+  guard let sharedDefaults: UserDefaults = AppGroupHelper.groupUserDefaults(),
+    let lastModificationDates = sharedDefaults.object(
+      forKey: "SuggestedItemsLastModificationDateForMIM")
+      as? [String: Date]
+  else { return emptyEntry }
+  var date: Date?
+  for (key, value) in lastModificationDates {
+    if gaia == key {
+      date = value
     }
-    guard let lastModificationDate = date
-    else { return emptyEntry }
-  #else
-    guard let sharedDefaults: UserDefaults = AppGroupHelper.groupUserDefaults(),
-      let lastModificationDate = sharedDefaults.object(forKey: "SuggestedItemsLastModificationDate")
-        as? Date
-    else { return emptyEntry }
-  #endif
+  }
+  guard let lastModificationDate = date
+  else { return emptyEntry }
 
   let extensionsFlags =
     sharedDefaults.object(forKey: "Extension.FieldTrial") as? [String: Any] ?? [:]
@@ -230,6 +205,7 @@ func loadMostVisitedSitesEntry(isPreview: Bool, avatar: Image? = nil, gaia: Stri
 
   // A constant to get the number of seconds of the last modification date of the installed widget.
   let numberOfSecondsSinceLastModification = Date.now.timeIntervalSince(lastModificationDate)
+
   // A constant to get the number of seconds to refresh the widget after it has been closed.
   let numberOfSecondsFromLastModificationToExpiration =
     fiveMinutestoRefreshTestValue ? Constants.secondsInFiveMinutes : Constants.secondsInFourWeeks
@@ -241,22 +217,17 @@ func loadMostVisitedSitesEntry(isPreview: Bool, avatar: Image? = nil, gaia: Stri
   if numberOfSecondsFromLastModificationToExpiration < numberOfSecondsSinceLastModification {
     return expiredEntry
   }
-  #if IOS_ENABLE_WIDGETS_FOR_MIM
-    guard let data = sharedDefaults.object(forKey: "SuggestedItemsForMIM") as? [String: Data]
-    else { return emptyEntry }
-    var unarchiverForAccount: NSKeyedUnarchiver?
-    for (key, value) in data {
-      if gaia == key {
-        unarchiverForAccount = try? NSKeyedUnarchiver(forReadingFrom: value)
-      }
+
+  guard let data = sharedDefaults.object(forKey: "SuggestedItemsForMIM") as? [String: Data]
+  else { return emptyEntry }
+  var unarchiverForAccount: NSKeyedUnarchiver?
+  for (key, value) in data {
+    if gaia == key {
+      unarchiverForAccount = try? NSKeyedUnarchiver(forReadingFrom: value)
     }
-    guard let unarchiver = unarchiverForAccount
-    else { return emptyEntry }
-  #else
-    guard let data = sharedDefaults.object(forKey: "SuggestedItems") as? Data,
-      let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data)
-    else { return emptyEntry }
-  #endif
+  }
+  guard let unarchiver = unarchiverForAccount
+  else { return emptyEntry }
 
   unarchiver.requiresSecureCoding = false
 
@@ -274,7 +245,9 @@ func loadMostVisitedSitesEntry(isPreview: Bool, avatar: Image? = nil, gaia: Stri
     isExpired: false,
     expirationDate: expirationDate,
     avatar: avatar,
-    gaiaID: gaia
+    gaiaID: gaia,
+    email: email,
+    deleted: deleted
   )
 }
 
@@ -337,32 +310,32 @@ struct ShortcutsWidgetEntryView: View {
     let spacing: CGFloat = 12
     let padding: CGFloat = 8
 
-    Link(
-      destination: destinationURL(
-        url: WidgetConstants.ShortcutsWidget.searchUrl, gaia: entry.gaiaID)
-    ) {
-      ZStack {
-        RoundedRectangle(cornerRadius: cornerRadius)
-          .frame(height: height)
-          .foregroundColor(Colors.widgetSearchBarColor)
-        HStack(spacing: spacing) {
-          Image("widget_chrome_logo")
-            .clipShape(Circle())
-            .padding(.leading, padding)
-            .unredacted()
-          Text(Strings.searchA11yLabel)
-            .font(.subheadline)
-            .foregroundColor(Colors.widgetTextColor)
-          Spacer()
-          #if IOS_ENABLE_WIDGETS_FOR_MIM
-            AvatarForShortcuts(entry: entry)
-          #endif
-        }
+    ZStack {
+      RoundedRectangle(cornerRadius: cornerRadius)
+        .frame(height: height)
+        .foregroundColor(Colors.widgetSearchBarColor)
+        // This is needed so that the voice over will see the widget as a button and not as
+        // an image.
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(Strings.searchA11yLabel)
+      HStack(spacing: spacing) {
+        Image("widget_chrome_logo")
+          .clipShape(Circle())
+          .padding(.leading, padding)
+          .unredacted()
+          .accessibilityHidden(true)
+        Text(Strings.searchA11yLabel)
+          .font(.subheadline)
+          .foregroundColor(Colors.widgetTextColor)
+          .accessibilityHidden(true)
+        Spacer()
+        AvatarForShortcuts(entry: entry)
       }
-      .frame(minWidth: 0, maxWidth: .infinity)
-      .padding([.leading, .trailing], Dimensions.stackFramePadding)
     }
-    .accessibilityLabel(Strings.searchA11yLabel)
+    .frame(minWidth: 0, maxWidth: .infinity)
+    .padding([.leading, .trailing], Dimensions.stackFramePadding)
+    .widgetURL(
+      destinationURL(url: WidgetConstants.ShortcutsWidget.searchUrl, gaia: entry.gaiaID))
   }
 
   // Shows the widget with 4 shortcuts placeholder in the gallery view to respect user's privacy.
@@ -433,40 +406,44 @@ struct ShortcutsWidgetEntryView: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      searchBar.frame(height: Dimensions.searchAreaHeight)
-      ZStack {
-        Rectangle()
-          .foregroundColor(Colors.widgetMostVisitedSitesRow)
-          .frame(minWidth: 0, maxWidth: .infinity)
-          .accessibilityLabel(Strings.widgetDisplayName)
-        HStack {
-          let ntpTiles = Array(entry.mostVisitedSites.values).sorted()
+    // The account to display was deleted.
+    if entry.deleted && !entry.isPreview {
+      MediumWidgetDeletedAccountView()
+    } else {
+      VStack(spacing: 0) {
+        searchBar.frame(height: Dimensions.searchAreaHeight)
+        ZStack {
+          Rectangle()
+            .foregroundColor(Colors.widgetMostVisitedSitesRow)
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .accessibilityLabel(Strings.widgetDisplayName)
+          HStack {
+            let ntpTiles = Array(entry.mostVisitedSites.values).sorted()
 
-          if entry.isPreview {
-            websitesPlaceholder
-          } else if entry.isExpired {
-            expiredMostVisitedSitesView
-          } else {
-            switch ntpTiles.count {
-            case 0:
-              zeroVisitedSitesView
-            case 1:
-              oneVisitedSitesView(ntpTile: ntpTiles[0])
-            default:
-              multipleVisitedSitesView(ntpTiles: ntpTiles)
+            if entry.isPreview {
+              websitesPlaceholder
+            } else if entry.isExpired {
+              expiredMostVisitedSitesView
+            } else {
+              switch ntpTiles.count {
+              case 0:
+                zeroVisitedSitesView
+              case 1:
+                oneVisitedSitesView(ntpTile: ntpTiles[0])
+              default:
+                multipleVisitedSitesView(ntpTiles: ntpTiles)
+              }
             }
+            Spacer()
           }
-          Spacer()
+          .frame(minWidth: 0, maxWidth: .infinity)
         }
-        .frame(minWidth: 0, maxWidth: .infinity)
+        .frame(maxHeight: .infinity)
       }
-      .frame(maxHeight: .infinity)
+      .containerBackground(for: .widget) {
+        Colors.widgetBackgroundColor.unredacted()
+      }
     }
-    .crContainerBackground(
-      Colors.widgetBackgroundColor.unredacted()
-    )
-
   }
 }
 
@@ -608,10 +585,15 @@ struct AvatarForShortcuts: View {
         .opacity(0.2)
         .frame(width: 35, height: 35)
         .padding(.trailing, 8)
-    } else if let avatar = entry.avatar {
+    } else if let avatar = entry.avatar,
+      let email = entry.email
+    {
       avatar
         .resizable()
         .clipShape(Circle())
+        .accessibilityLabel(
+          String(localized: "IDS_IOS_WIDGET_KIT_EXTENSION_AVATAR_A11Y_LABEL") + email
+        )
         .unredacted()
         .scaledToFill()
         .frame(width: 35, height: 35)

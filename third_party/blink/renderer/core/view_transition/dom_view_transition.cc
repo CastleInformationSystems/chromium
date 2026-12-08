@@ -15,8 +15,10 @@
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/events/error_event.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
+#include "third_party/blink/renderer/core/scheduler/task_attribution_util.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
+#include "third_party/blink/renderer/platform/scheduler/public/task_attribution_tracker.h"
 
 namespace blink {
 
@@ -29,6 +31,27 @@ const char kTimeoutMessage[] =
     "Transition was aborted because of timeout in DOM update";
 
 }  // namespace
+
+class DOMViewTransition::WaitUntilPromiseSettledCallback
+    : public ThenCallable<IDLAny, WaitUntilPromiseSettledCallback> {
+ public:
+  explicit WaitUntilPromiseSettledCallback(ViewTransition* view_transition)
+      : view_transition_(view_transition) {}
+
+  ScriptPromise<IDLUndefined> React(ScriptState* script_state,
+                                    const ScriptValue&) {
+    view_transition_->DecrementWaitUntilPromises();
+    return EmptyPromise();
+  }
+
+  void Trace(Visitor* visitor) const override {
+    visitor->Trace(view_transition_);
+    ThenCallable::Trace(visitor);
+  }
+
+ private:
+  Member<ViewTransition> view_transition_;
+};
 
 DOMViewTransition::DOMViewTransition(ExecutionContext& execution_context,
                                      ViewTransition& view_transition)
@@ -57,7 +80,11 @@ DOMViewTransition::DOMViewTransition(
       ready_promise_property_(
           MakeGarbageCollected<PromiseProperty>(execution_context_)),
       dom_updated_promise_property_(
-          MakeGarbageCollected<PromiseProperty>(execution_context_)) {
+          MakeGarbageCollected<PromiseProperty>(execution_context_)),
+      task_state_(update_dom_callback_
+                      ? CaptureCurrentTaskStateIfMainWorld(
+                            update_dom_callback_->CallbackRelevantScriptState())
+                      : nullptr) {
   CHECK(execution_context_->GetAgent());
 }
 
@@ -86,6 +113,18 @@ ScriptPromise<IDLUndefined> DOMViewTransition::updateCallbackDone(
   return dom_updated_promise_property_->Promise(script_state->World());
 }
 
+void DOMViewTransition::waitUntil(ScriptState* script_state,
+                                  const ScriptPromise<IDLAny>& promise) {
+  if (promise.IsEmpty()) {
+    return;
+  }
+  view_transition_->IncrementWaitUntilPromises();
+  auto* promise_settled_callback =
+      MakeGarbageCollected<WaitUntilPromiseSettledCallback>(view_transition_);
+  promise.Then(script_state, promise_settled_callback,
+               promise_settled_callback);
+}
+
 void DOMViewTransition::DidSkipTransition(
     ViewTransition::PromiseResponse response) {
   CHECK_NE(response, ViewTransition::PromiseResponse::kResolve);
@@ -103,10 +142,15 @@ void DOMViewTransition::DidSkipTransition(
   // The finished promise will propagate the result of the updateCallbackDone
   // promise when this callback runs.
   if (dom_callback_result_ == DOMCallbackResult::kNotInvoked) {
+    // Signal that the VT should block any replacement until the callback has
+    // been triggered.  We don't wait for completion of the callback, and the
+    // burden is on the web developer in the case of an async callback to
+    // properly synchronize the transitions.
+    view_transition_->NotifySkippedTransitionDOMCallbackScheduled();
     execution_context_->GetTaskRunner(TaskType::kMiscPlatformAPI)
         ->PostTask(FROM_HERE,
-                   WTF::BindOnce(&DOMViewTransition::InvokeDOMChangeCallback,
-                                 WrapPersistent(this)));
+                   BindOnce(&DOMViewTransition::InvokeDOMChangeCallback,
+                            WrapPersistent(this)));
   } else if (dom_callback_result_ == DOMCallbackResult::kFailed) {
     // If the DOM callback finished and there was a failure then the finished
     // promise should have been rejected with updateCallbackDone.
@@ -137,6 +181,22 @@ void DOMViewTransition::NotifyDOMCallbackFinished() {
 
 void DOMViewTransition::NotifyDOMCallbackRejected(ScriptValue value) {
   CHECK_EQ(dom_callback_result_, DOMCallbackResult::kRunning);
+
+  // TODO(crbug.com/481374782): Consider generalizing solution to ensure
+  // no rejection paths can lead to being unable to detect an unhandled
+  // rejection.
+
+  // If the promises have not been accessed yet, create them here so that they
+  // report an unhandled rejection if they are not subsequently handled.
+  if (ScriptState* script_state =
+          ToScriptStateForMainWorld(execution_context_)) {
+    dom_updated_promise_property_->Promise(script_state->World());
+    if (!view_transition_->IsDone()) {
+      ready_promise_property_->Promise(script_state->World());
+    }
+    finished_promise_property_->Promise(script_state->World());
+  }
+
   // Handle all promises which depend on this callback.
   dom_updated_promise_property_->Reject(value);
 
@@ -208,12 +268,22 @@ void DOMViewTransition::InvokeDOMChangeCallback() {
       << "UpdateDOM callback invoked multiple times.";
 
   if (!execution_context_) {
+    view_transition_->NotifyInvokeDOMChangeCallback();
     return;
   }
 
   dom_callback_result_ = DOMCallbackResult::kRunning;
 
   ScriptPromise<IDLUndefined> result;
+
+  // This has to be set before the ScriptState::Scope, since creating that will
+  // cause the top-level check to fail.
+  std::optional<scheduler::TaskAttributionTracker::TaskScope>
+      task_attribution_scope;
+  if (update_dom_callback_) {
+    task_attribution_scope = SetCurrentTaskStateIfTopLevel(
+        task_state_, execution_context_, TaskScopeType::kCallback);
+  }
 
   // It's ok to use the main world when there is no callback, since we're only
   // using it to call DOMChangeFinishedCallback which doesn't use the script
@@ -246,6 +316,10 @@ void DOMViewTransition::InvokeDOMChangeCallback() {
   result.Then(script_state,
               MakeGarbageCollected<DOMChangeFinishedCallback>(*this),
               MakeGarbageCollected<DOMChangeRejectedCallback>(*this));
+
+  if (view_transition_) {
+    view_transition_->NotifyInvokeDOMChangeCallback();
+  }
 }
 
 void DOMViewTransition::Trace(Visitor* visitor) const {
@@ -255,6 +329,7 @@ void DOMViewTransition::Trace(Visitor* visitor) const {
   visitor->Trace(finished_promise_property_);
   visitor->Trace(ready_promise_property_);
   visitor->Trace(dom_updated_promise_property_);
+  visitor->Trace(task_state_);
 
   ExecutionContextLifecycleObserver::Trace(visitor);
   ScriptWrappable::Trace(visitor);
@@ -266,8 +341,8 @@ void DOMViewTransition::AtMicrotask(ViewTransition::PromiseResponse response,
     return;
   }
   execution_context_->GetAgent()->event_loop()->EnqueueMicrotask(
-      WTF::BindOnce(&DOMViewTransition::HandlePromise, WrapPersistent(this),
-                    response, WrapPersistent(property)));
+      BindOnce(&DOMViewTransition::HandlePromise, WrapPersistent(this),
+               response, WrapPersistent(property)));
 }
 
 void DOMViewTransition::HandlePromise(ViewTransition::PromiseResponse response,
@@ -292,6 +367,12 @@ void DOMViewTransition::HandlePromise(ViewTransition::PromiseResponse response,
 
   if (!main_world_script_state) {
     return;
+  }
+
+  // TODO(crbug.com/481374782): Consider generalizing solution to future proof
+  // handling of all rejection paths.
+  if (response != ViewTransition::PromiseResponse::kResolve) {
+    property->Promise(main_world_script_state->World());
   }
 
   switch (response) {
@@ -330,6 +411,10 @@ void DOMViewTransition::HandlePromise(ViewTransition::PromiseResponse response,
 
 ViewTransitionTypeSet* DOMViewTransition::types() const {
   return view_transition_->Types();
+}
+
+Element* DOMViewTransition::transitionRoot() const {
+  return view_transition_->Scope();
 }
 
 }  // namespace blink

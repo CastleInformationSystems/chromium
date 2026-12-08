@@ -24,11 +24,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/core/testing/internals.h"
 
 #include <atomic>
@@ -44,7 +39,6 @@
 #include "cc/layers/picture_layer.h"
 #include "cc/trees/layer_tree_host.h"
 #include "gpu/command_buffer/client/gles2_interface.h"
-#include "third_party/abseil-cpp/absl/utility/utility.h"
 #include "third_party/blink/public/common/widget/device_emulation_params.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink.h"
 #include "third_party/blink/public/mojom/favicon/favicon_url.mojom-blink.h"
@@ -100,6 +94,7 @@
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/frame/test_report_body.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/geometry/dom_point.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect_list.h"
@@ -214,6 +209,7 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/image/canvas_image_source.h"
 #include "v8/include/v8.h"
 
 namespace blink {
@@ -446,7 +442,7 @@ class TestWritableStreamSink final : public UnderlyingSinkBase {
       PostCrossThreadTask(*task_runner_, FROM_HERE, std::move(error_callback_));
     }
 
-    // We don't use WTF::String because this object can be accessed from
+    // We don't use blink::String because this object can be accessed from
     // multiple threads.
     std::string result_;
 
@@ -642,25 +638,35 @@ void OnLCPPredicted(ScriptPromiseResolver<IDLString>* resolver,
 
 static std::optional<DocumentMarker::MarkerType> MarkerTypeFrom(
     const String& marker_type) {
-  if (EqualIgnoringASCIICase(marker_type, "Spelling"))
+  if (EqualIgnoringAsciiCase(marker_type, "Spelling")) {
     return DocumentMarker::kSpelling;
-  if (EqualIgnoringASCIICase(marker_type, "Grammar"))
+  }
+  if (EqualIgnoringAsciiCase(marker_type, "Grammar")) {
     return DocumentMarker::kGrammar;
-  if (EqualIgnoringASCIICase(marker_type, "TextMatch"))
+  }
+  if (EqualIgnoringAsciiCase(marker_type, "TextMatch")) {
     return DocumentMarker::kTextMatch;
-  if (EqualIgnoringASCIICase(marker_type, "Composition"))
+  }
+  if (EqualIgnoringAsciiCase(marker_type, "Composition")) {
     return DocumentMarker::kComposition;
-  if (EqualIgnoringASCIICase(marker_type, "ActiveSuggestion"))
+  }
+  if (EqualIgnoringAsciiCase(marker_type, "ActiveSuggestion")) {
     return DocumentMarker::kActiveSuggestion;
-  if (EqualIgnoringASCIICase(marker_type, "Suggestion"))
+  }
+  if (EqualIgnoringAsciiCase(marker_type, "Suggestion")) {
     return DocumentMarker::kSuggestion;
+  }
+  if (EqualIgnoringAsciiCase(marker_type, "Glic")) {
+    return DocumentMarker::kGlic;
+  }
   return std::nullopt;
 }
 
 static std::optional<DocumentMarker::MarkerTypes> MarkerTypesFrom(
     const String& marker_type) {
-  if (marker_type.empty() || EqualIgnoringASCIICase(marker_type, "all"))
+  if (marker_type.empty() || EqualIgnoringAsciiCase(marker_type, "all")) {
     return DocumentMarker::MarkerTypes::All();
+  }
   std::optional<DocumentMarker::MarkerType> type = MarkerTypeFrom(marker_type);
   if (!type)
     return std::nullopt;
@@ -702,7 +708,8 @@ void Internals::ResetToConsistentState(Page* page) {
 
   LocalFrame* frame = page->DeprecatedLocalMainFrame();
   frame->View()->LayoutViewport()->SetScrollOffset(
-      ScrollOffset(), mojom::blink::ScrollType::kProgrammatic);
+      ScrollOffset(), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
   OverrideUserPreferredLanguagesForTesting(Vector<AtomicString>());
 
   KeyboardEventManager::SetCurrentCapsLockState(
@@ -942,8 +949,8 @@ ScriptPromise<IDLLong> Internals::getInitialResourcePriority(
   auto promise = resolver->Promise();
   KURL resource_url = url_test_helpers::ToKURL(url.Utf8());
 
-  auto callback = WTF::BindOnce(&Internals::ResolveResourcePriority,
-                                WrapPersistent(this), WrapPersistent(resolver));
+  auto callback = BindOnce(&Internals::ResolveResourcePriority,
+                           WrapPersistent(this), WrapPersistent(resolver));
   document->Fetcher()->AddPriorityObserverForTesting(
       resource_url, std::move(callback), new_load_only);
 
@@ -1007,9 +1014,9 @@ uint16_t Internals::compareTreeScopePosition(
   if (!tree_scope1 || !tree_scope2) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kInvalidAccessError,
-        String::Format(
+        UNSAFE_TODO(String::Format(
             "The %s node is neither a document node, nor a shadow root.",
-            tree_scope1 ? "second" : "first"));
+            tree_scope1 ? "second" : "first")));
     return 0;
   }
   return tree_scope1->ComparePosition(*tree_scope2);
@@ -1035,6 +1042,11 @@ void Internals::pauseAnimations(double pause_time,
 
 bool Internals::isCompositedAnimation(Animation* animation) {
   return animation->HasActiveAnimationsOnCompositor();
+}
+
+bool Internals::isMainThreadAnimation(Animation* animation) {
+  return !(animation->HasActiveAnimationsOnCompositor() ||
+           animation->AnimationHasNoEffect());
 }
 
 void Internals::disableCompositedAnimation(Animation* animation) {
@@ -1339,20 +1351,30 @@ void Internals::setMarker(Document* document,
     return;
   }
 
-  if (type != DocumentMarker::kSpelling && type != DocumentMarker::kGrammar) {
+  if (type != DocumentMarker::kSpelling && type != DocumentMarker::kGrammar &&
+      type != DocumentMarker::kGlic) {
     exception_state.ThrowDOMException(DOMExceptionCode::kSyntaxError,
                                       "internals.setMarker() currently only "
-                                      "supports spelling and grammar markers; "
-                                      "attempted to add marker of type '" +
+                                      "supports spelling, grammar and glic "
+                                      " markers; attempted to add marker of "
+                                      " type '" +
                                           marker_type + "'.");
     return;
   }
 
   document->UpdateStyleAndLayout(DocumentUpdateReason::kTest);
-  if (type == DocumentMarker::kSpelling)
+  if (type == DocumentMarker::kSpelling) {
     document->Markers().AddSpellingMarker(EphemeralRange(range));
-  else
+  } else if (type == DocumentMarker::kGrammar) {
     document->Markers().AddGrammarMarker(EphemeralRange(range));
+  } else {
+    // GLIC markers animate their color and start off transparent. So
+    // we need to start the animation and update it to the end in order to
+    // see the marker appearance.
+    document->Markers().AddGlicMarker(EphemeralRange(range));
+    document->Markers().StartGlicMarkerAnimationIfNeeded();
+    document->Markers().ContinueGlicMarkerAnimation(base::TimeTicks());
+  }
 }
 
 void Internals::removeMarker(Document* document,
@@ -1497,10 +1519,12 @@ unsigned Internals::markerUnderlineColorForNode(
 
 static std::optional<TextMatchMarker::MatchStatus> MatchStatusFrom(
     const String& match_status) {
-  if (EqualIgnoringASCIICase(match_status, "kActive"))
+  if (EqualIgnoringAsciiCase(match_status, "kActive")) {
     return TextMatchMarker::MatchStatus::kActive;
-  if (EqualIgnoringASCIICase(match_status, "kInactive"))
+  }
+  if (EqualIgnoringAsciiCase(match_status, "kInactive")) {
     return TextMatchMarker::MatchStatus::kInactive;
+  }
   return std::nullopt;
 }
 
@@ -1543,27 +1567,35 @@ static bool ParseColor(const String& value,
 
 static std::optional<ImeTextSpanThickness> ThicknessFrom(
     const String& thickness) {
-  if (EqualIgnoringASCIICase(thickness, "none"))
+  if (EqualIgnoringAsciiCase(thickness, "none")) {
     return ImeTextSpanThickness::kNone;
-  if (EqualIgnoringASCIICase(thickness, "thin"))
+  }
+  if (EqualIgnoringAsciiCase(thickness, "thin")) {
     return ImeTextSpanThickness::kThin;
-  if (EqualIgnoringASCIICase(thickness, "thick"))
+  }
+  if (EqualIgnoringAsciiCase(thickness, "thick")) {
     return ImeTextSpanThickness::kThick;
+  }
   return std::nullopt;
 }
 
 static std::optional<ImeTextSpanUnderlineStyle> UnderlineStyleFrom(
     const String& underline_style) {
-  if (EqualIgnoringASCIICase(underline_style, "none"))
+  if (EqualIgnoringAsciiCase(underline_style, "none")) {
     return ImeTextSpanUnderlineStyle::kNone;
-  if (EqualIgnoringASCIICase(underline_style, "solid"))
+  }
+  if (EqualIgnoringAsciiCase(underline_style, "solid")) {
     return ImeTextSpanUnderlineStyle::kSolid;
-  if (EqualIgnoringASCIICase(underline_style, "dot"))
+  }
+  if (EqualIgnoringAsciiCase(underline_style, "dot")) {
     return ImeTextSpanUnderlineStyle::kDot;
-  if (EqualIgnoringASCIICase(underline_style, "dash"))
+  }
+  if (EqualIgnoringAsciiCase(underline_style, "dash")) {
     return ImeTextSpanUnderlineStyle::kDash;
-  if (EqualIgnoringASCIICase(underline_style, "squiggle"))
+  }
+  if (EqualIgnoringAsciiCase(underline_style, "squiggle")) {
     return ImeTextSpanUnderlineStyle::kSquiggle;
+  }
   return std::nullopt;
 }
 
@@ -1742,7 +1774,7 @@ String Internals::viewportAsText(Document* document,
 
   ViewportDescription description = page->GetViewportDescription();
   PageScaleConstraints constraints =
-      description.Resolve(gfx::SizeF(initial_viewport_size), Length());
+      description.Resolve(gfx::SizeF(initial_viewport_size), ViewportLength());
 
   constraints.FitToContentsWidth(constraints.layout_size.width(),
                                  available_width);
@@ -2789,7 +2821,7 @@ void Internals::setMediaControlsTestMode(HTMLMediaElement* media_element,
 void Internals::registerURLSchemeAsBypassingContentSecurityPolicy(
     const String& scheme) {
 #if DCHECK_IS_ON()
-  WTF::SetIsBeforeThreadCreatedForTest();  // Required for next operation:
+  SetIsBeforeThreadCreatedForTest();  // Required for next operation:
 #endif
   SchemeRegistry::RegisterURLSchemeAsBypassingContentSecurityPolicy(scheme);
 }
@@ -2805,7 +2837,7 @@ void Internals::registerURLSchemeAsBypassingContentSecurityPolicy(
       policy_areas_enum |= SchemeRegistry::kPolicyAreaStyle;
   }
 #if DCHECK_IS_ON()
-  WTF::SetIsBeforeThreadCreatedForTest();  // Required for next operation:
+  SetIsBeforeThreadCreatedForTest();  // Required for next operation:
 #endif
   SchemeRegistry::RegisterURLSchemeAsBypassingContentSecurityPolicy(
       scheme, static_cast<SchemeRegistry::PolicyAreas>(policy_areas_enum));
@@ -2814,10 +2846,10 @@ void Internals::registerURLSchemeAsBypassingContentSecurityPolicy(
 void Internals::removeURLSchemeRegisteredAsBypassingContentSecurityPolicy(
     const String& scheme) {
 #if DCHECK_IS_ON()
-  WTF::SetIsBeforeThreadCreatedForTest();  // Required for next operation:
+  SetIsBeforeThreadCreatedForTest();  // Required for next operation:
 #endif
-  SchemeRegistry::RemoveURLSchemeRegisteredAsBypassingContentSecurityPolicy(
-      scheme);
+  SchemeRegistry::
+      RemoveURLSchemeRegisteredAsBypassingContentSecurityPolicyForTest(scheme);
 }
 
 TypeConversions* Internals::typeConversions() const {
@@ -3152,7 +3184,7 @@ DOMArrayBuffer* Internals::serializeObject(
   DOMArrayBuffer* buffer = DOMArrayBuffer::CreateUninitializedOrNull(
       base::checked_cast<uint32_t>(span.size()), sizeof(uint8_t));
   if (buffer)
-    memcpy(buffer->Data(), span.data(), span.size());
+    buffer->ByteSpan().copy_from(span);
   return buffer;
 }
 
@@ -3336,6 +3368,8 @@ void Internals::setForcedColorsAndDarkPreferredColorScheme(Document* document) {
   color_scheme_helper_.emplace(*document);
   color_scheme_helper_->SetPreferredColorScheme(
       mojom::blink::PreferredColorScheme::kDark);
+  color_scheme_helper_->SetPreferredContrast(
+      mojom::blink::PreferredContrast::kMore);
   color_scheme_helper_->SetInForcedColors(*document, /*in_forced_colors=*/true);
   color_scheme_helper_->SetEmulatedForcedColors(*document,
                                                 /*is_dark_theme=*/false);
@@ -3501,8 +3535,14 @@ void Internals::forceLoseCanvasContext(CanvasRenderingContext* context) {
   context->LoseContext(CanvasRenderingContext::kSyntheticLostContext);
 }
 
-void Internals::disableCanvasAcceleration(HTMLCanvasElement* canvas) {
-  canvas->DisableAcceleration();
+void Internals::disableCanvasAccelerationForCanvas2D(
+    HTMLCanvasElement* canvas) {
+  canvas->RenderingContext()->DisableAccelerationForCanvas2D();
+}
+
+bool Internals::isCanvasImageSourceAccelerated(
+    const CanvasImageSource* image_source) const {
+  return image_source->IsAccelerated();
 }
 
 String Internals::selectedHTMLForClipboard() {
@@ -3661,11 +3701,6 @@ bool Internals::setScrollbarVisibilityInScrollableArea(Node* node,
   if (ScrollableArea* scrollable_area = ScrollableAreaForNode(node)) {
     scrollable_area->SetScrollbarsHiddenForTesting(!visible);
 
-    if (MacScrollbarAnimator* scrollbar_animator =
-            scrollable_area->GetMacScrollbarAnimator()) {
-      scrollbar_animator->SetScrollbarsVisibleForTesting(visible);
-    }
-
     return scrollable_area->GetPageScrollbarTheme().UsesOverlayScrollbars();
   }
   return false;
@@ -3723,7 +3758,7 @@ bool Internals::isLowEndDevice() const {
 }
 
 Vector<String> Internals::supportedTextEncodingLabels() const {
-  return WTF::TextEncodingAliasesForTesting();
+  return TextEncodingAliasesForTesting();
 }
 
 void Internals::simulateRasterUnderInvalidations(bool enable) {
@@ -3979,7 +4014,7 @@ ScriptPromise<IDLString> Internals::LCPPrediction(ScriptState* script_state,
   LCPCriticalPathPredictor* lcpp = document->GetFrame()->GetLCPP();
   CHECK(lcpp);
   lcpp->AddLCPPredictedCallback(
-      WTF::BindOnce(&OnLCPPredicted, WrapPersistent(resolver)));
+      BindOnce(&OnLCPPredicted, WrapPersistent(resolver)));
   return promise;
 }
 
@@ -4012,8 +4047,8 @@ ScriptPromise<IDLUndefined> Internals::exemptUrlFromNetworkRevocation(
   auto promise = resolver->Promise();
   frame->GetLocalFrameHostRemote().ExemptUrlFromNetworkRevocationForTesting(
       url_test_helpers::ToKURL(url.Utf8()),
-      WTF::BindOnce(&ExemptUrlFromNetworkRevocationComplete,
-                    WrapPersistent(resolver)));
+      BindOnce(&ExemptUrlFromNetworkRevocationComplete,
+               WrapPersistent(resolver)));
   return promise;
 }
 

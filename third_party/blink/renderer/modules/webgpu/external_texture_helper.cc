@@ -4,8 +4,10 @@
 
 #include "third_party/blink/renderer/modules/webgpu/external_texture_helper.h"
 
+#include "base/debug/crash_logging.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_transformation.h"
+#include "media/base/video_util.h"
 #include "media/renderers/paint_canvas_video_renderer.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
@@ -18,14 +20,43 @@
 #include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_mailbox_texture.h"
-#include "third_party/blink/renderer/platform/graphics/graphics_types.h"
-#include "third_party/blink/renderer/platform/graphics/video_frame_image_util.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/skia/include/effects/SkColorMatrix.h"
 #include "third_party/skia/modules/skcms/skcms.h"
 
 namespace blink {
 namespace {
+
+bool DrawVideoFrameIntoResourceProvider(
+    scoped_refptr<media::VideoFrame> frame,
+    CanvasNon2DResourceProviderSharedImage* resource_provider,
+    viz::RasterContextProvider* raster_context_provider,
+    media::PaintCanvasVideoRenderer* video_renderer) {
+  DCHECK(frame);
+  DCHECK(resource_provider);
+
+  if (frame->HasSharedImage()) {
+    if (!raster_context_provider) {
+      DLOG(ERROR) << "Unable to process a texture backed VideoFrame w/o a "
+                     "RasterContextProvider.";
+      return false;  // Unable to get/create a shared main thread context.
+    }
+  }
+
+  cc::PaintFlags media_flags;
+  media_flags.setAlphaf(1.0f);
+  media_flags.setFilterQuality(cc::PaintFlags::FilterQuality::kLow);
+  media_flags.setBlendMode(SkBlendMode::kSrc);
+
+  media::PaintCanvasVideoRenderer::PaintParams params;
+  params.dest_rect = gfx::RectF(resource_provider->Size());
+  resource_provider->ExternalCanvasDrawHelper([&](cc::PaintCanvas& canvas) {
+    video_renderer->Paint(frame.get(), &canvas, media_flags, params,
+                          raster_context_provider);
+  });
+  return true;
+}
+
 wgpu::ExternalTextureRotation FromVideoRotation(media::VideoRotation rotation) {
   switch (rotation) {
     case media::VIDEO_ROTATION_0:
@@ -304,11 +335,24 @@ ExternalTexture CreateExternalTexture(
     external_texture_desc.plane0 = plane0;
     external_texture_desc.plane1 = plane1;
 
-    // Set color space transformation metas for ExternalTexture
-    std::array<float, 12> yuvToRgbMatrix =
-        GetYUVToRGBMatrix(src_color_space, media_video_frame->BitDepth());
-    external_texture_desc.yuvToRgbConversionMatrix = yuvToRgbMatrix.data();
-
+    std::array<float, 12> yuvToRgbMatrix;
+    auto set_matrix = [&]() {
+      yuvToRgbMatrix =
+          GetYUVToRGBMatrix(src_color_space, media_video_frame->BitDepth());
+      external_texture_desc.yuvToRgbConversionMatrix = yuvToRgbMatrix.data();
+    };
+    // `GetYUVToRGBMatrix` eventually calls into `ToSkYUVColorSpace` which
+    // generates DumpWithoutCrashing for RGB matrix.
+    if (src_color_space.GetMatrixID() == gfx::ColorSpace::MatrixID::RGB) {
+      // Log debug label for a shared image created with YUV color space with an
+      // RGB matrix.
+      SCOPED_CRASH_KEY_STRING32(
+          "ExternalTextureHelper", "SIDebugLabel",
+          media_video_frame->shared_image()->debug_label());
+      set_matrix();
+    } else {
+      set_matrix();
+    }
     // Decide whether color space conversion could be skipped.
     external_texture_desc.doYuvToRgbConversionOnly =
         IsSameGamutAndGamma(src_color_space, dst_color_space);
@@ -339,13 +383,16 @@ ExternalTexture CreateExternalTexture(
 
   // In 0-copy path, uploading shares the whole frame into dawn and apply
   // visible rect and sample from it. For 1-copy path, we should obey the
-  // same behaviour by:
-  // - Get recycle cache with video frame visible size.
-  // - Draw video frame visible rect into recycle cache, uses visible size.
-  // - Reset origin of visible rect in ExternalTextureDesc and use internal
-  // shader to
-  //   handle visible rect.
+  // same behaviour similarly:
+  // - Get recycle cache with video frame natural size.
+  // - Draw video frame visible rect into recycle cache, scaling to natural
+  // size if needed.
+  // - Reset crop origin and size to fit the entire natural size in
+  // ExternalTextureDesc.
   external_texture_desc.cropOrigin = {};
+  external_texture_desc.cropSize = {
+      static_cast<uint32_t>(natural_size.width()),
+      static_cast<uint32_t>(natural_size.height())};
 
   std::unique_ptr<media::PaintCanvasVideoRenderer> local_video_renderer;
   if (!video_renderer) {
@@ -381,16 +428,20 @@ ExternalTexture CreateExternalTexture(
     resource_color_space = media_video_frame->CompatRGBColorSpace();
   }
 
+  // High bit depth formats should also use F16, but do not yet.
+  auto format = GetN32FormatForCanvas();
+  if (media_video_frame->format() == media::PIXEL_FORMAT_RGBAF16) {
+    format = viz::SinglePlaneFormat::kRGBA_F16;
+  }
+
   std::unique_ptr<RecyclableCanvasResource> recyclable_canvas_resource =
       device->GetDawnControlClient()->GetOrCreateCanvasResource(
-          SkImageInfo::MakeN32Premul(natural_size.width(),
-                                     natural_size.height(),
-                                     resource_color_space.ToSkColorSpace()));
+          format, natural_size, resource_color_space, kPremul_SkAlphaType);
   if (!recyclable_canvas_resource) {
     return external_texture;
   }
 
-  CanvasResourceProvider* resource_provider =
+  CanvasNon2DResourceProviderSharedImage* resource_provider =
       recyclable_canvas_resource->resource_provider();
   DCHECK(resource_provider);
 
@@ -398,27 +449,19 @@ ExternalTexture CreateExternalTexture(
       context_provider_wrapper->ContextProvider().RasterContextProvider();
 
   if (use_copy_to_shared_image) {
-    // We don't need to specify a sync token since both CanvasResourceProvider
-    // and PaintCanvasVideoRenderer use the SharedGpuContext.
-    auto client_si =
-        resource_provider->GetBackingClientSharedImageForOverwrite();
-    gpu::Mailbox dest_mailbox(client_si ? client_si->mailbox()
-                                        : gpu::Mailbox());
+    gpu::SyncToken sync_token;
+    auto client_si = resource_provider->BeginExternalWrite(sync_token);
 
-    // The returned sync token is from the SharedGpuContext - it's ok to drop it
-    // here since WebGPUMailboxTexture::FromCanvasResource will generate a new
-    // sync token from the SharedContextState and wait on it anyway.
-    std::ignore = video_renderer->CopyVideoFrameToSharedImage(
-        raster_context_provider, std::move(media_video_frame), dest_mailbox,
-        gpu::SyncToken(),
-        /*use_visible_rect=*/true);
+    // The returned sync token is from the SharedGpuContext.
+    sync_token = video_renderer->CopyVideoFrameToSharedImage(
+        raster_context_provider, std::move(media_video_frame), client_si,
+        sync_token, /*use_visible_rect=*/true);
+    resource_provider->EndExternalWrite(sync_token);
   } else {
-    const gfx::Rect dest_rect = gfx::Rect(media_video_frame->natural_size());
     // Delegate video transformation to Dawn.
     if (!DrawVideoFrameIntoResourceProvider(
             std::move(media_video_frame), resource_provider,
-            raster_context_provider, dest_rect, video_renderer,
-            /* ignore_video_transformation */ true)) {
+            raster_context_provider, video_renderer)) {
       return {};
     }
   }

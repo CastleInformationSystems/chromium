@@ -5,7 +5,6 @@
 #include "chrome/browser/interstitials/security_interstitial_page_test_utils.h"
 
 #include "base/strings/stringprintf.h"
-#include "chrome/common/chrome_features.h"
 #include "components/security_interstitials/content/security_interstitial_page.h"
 #include "components/security_interstitials/content/security_interstitial_tab_helper.h"
 #include "components/security_interstitials/core/controller_client.h"
@@ -98,12 +97,8 @@ HFMInterstitialType GetHFMInterstitialType(content::WebContents* tab) {
                                    "you are in Incognito mode")) {
     return HFMInterstitialType::kIncognito;
   }
-  bool use_new_interstitial = base::FeatureList::IsEnabled(
-      features::kHttpsFirstModeInterstitialAugust2024Refresh);
-  std::string substring = use_new_interstitial
-                              ? "doesn’t support a secure connection"
-                              : "this site does not support HTTPS.";
-  if (IsInterstitialDisplayingText(tab->GetPrimaryMainFrame(), substring)) {
+  if (IsInterstitialDisplayingText(tab->GetPrimaryMainFrame(),
+                                   "doesn’t support a secure connection")) {
     return HFMInterstitialType::kStandard;
   }
   return HFMInterstitialType::kNone;

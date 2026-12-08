@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.browser_controls;
 
+import androidx.annotation.NonNull;
+
 import com.google.errorprone.annotations.DoNotMock;
 
 import org.chromium.build.annotations.NullMarked;
@@ -36,14 +38,14 @@ public final class BrowserControlsOffsetTagsInfo {
      * controls. Only the OffsetTags are set, the other fields should be set properly before being
      * passed to the renderer.
      *
-     * @param topControls An OffsetTag enabling viz to move the top controls. Note: For now, this
-     *     tag is only used when AndroidBcivZeroBrowserFrames is enabled. When the flag is disabled,
-     *     the top controls will be tagged with the content OffsetTag.
+     * @param topControls An OffsetTag enabling viz to move the top controls.
      * @param content An OffsetTag enabling viz to move the viewport of the rendered web contents.
      * @param bottomControls An OffsetTag enabling viz to move the bottom controls.
      */
     public BrowserControlsOffsetTagsInfo(
-            OffsetTag topControls, OffsetTag content, OffsetTag bottomControls) {
+            @Nullable OffsetTag topControls,
+            @Nullable OffsetTag content,
+            @Nullable OffsetTag bottomControls) {
         mTags = new BrowserControlsOffsetTags(topControls, content, bottomControls);
     }
 
@@ -51,11 +53,11 @@ public final class BrowserControlsOffsetTagsInfo {
         return mTags.hasTags();
     }
 
-    public BrowserControlsOffsetTags getTags() {
+    public @NonNull BrowserControlsOffsetTags getTags() {
         return mTags;
     }
 
-    public BrowserControlsOffsetTagConstraints getConstraints() {
+    public @NonNull BrowserControlsOffsetTagConstraints getConstraints() {
         return new BrowserControlsOffsetTagConstraints(
                 mTopControlsConstraints, mContentConstraints, mBottomControlsConstraints);
     }

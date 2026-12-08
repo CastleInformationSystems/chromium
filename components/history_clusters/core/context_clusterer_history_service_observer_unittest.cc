@@ -4,13 +4,16 @@
 
 #include "components/history_clusters/core/context_clusterer_history_service_observer.h"
 
+#include <optional>
+
 #include "base/test/gmock_callback_support.h"
 #include "base/test/gmock_move_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
 #include "components/history_clusters/core/config.h"
-#include "components/optimization_guide/core/test_optimization_guide_decider.h"
+#include "components/optimization_guide/core/hints/test_optimization_guide_decider.h"
 #include "components/search_engines/search_engines_test_environment.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/site_engagement/core/site_engagement_score_provider.h"
@@ -56,7 +59,7 @@ class TestOptimizationGuideDecider
       optimization_guide::OptimizationMetadata* optimization_metadata)
       override {
     DCHECK_EQ(optimization_guide::proto::HISTORY_CLUSTERS, optimization_type);
-    return url.host() == "shouldskip.com"
+    return url.GetHost() == "shouldskip.com"
                ? optimization_guide::OptimizationGuideDecision::kFalse
                : optimization_guide::OptimizationGuideDecision::kTrue;
   }
@@ -82,7 +85,7 @@ class MockHistoryService : public history::HistoryService {
               (override));
   MOCK_METHOD(base::CancelableTaskTracker::TaskId,
               AddVisitsToCluster,
-              (int64_t,
+              (history::ClusterId,
                const std::vector<history::ClusterVisit>&,
                base::OnceClosure callback,
                base::CancelableTaskTracker*),
@@ -103,12 +106,12 @@ class MockHistoryService : public history::HistoryService {
   }
 
   // Runs the last cluster id callback received with `cluster_id`.
-  void RunLastClusterIdCallbackWithClusterId(int64_t cluster_id) {
+  void RunLastClusterIdCallbackWithClusterId(history::ClusterId cluster_id) {
     std::move(cluster_id_callback_).Run(cluster_id);
   }
 
   base::CancelableTaskTracker::TaskId RunAddVisitsToClusterCallback(
-      int64_t cluster_id,
+      history::ClusterId cluster_id,
       const std::vector<history::ClusterVisit>& cluster_visits,
       base::OnceClosure callback,
       base::CancelableTaskTracker* tracker) {
@@ -212,7 +215,9 @@ class ContextClustererHistoryServiceObserverTest : public testing::Test {
                 history::VisitID opener_visit = history::kInvalidVisitID,
                 history::VisitID referring_visit = history::kInvalidVisitID,
                 bool is_synced_visit = false,
-                bool is_visible_visit = true) {
+                bool is_visible_visit = true,
+                history::VisitResponseCodeCategory response_code_category =
+                    history::VisitResponseCodeCategory::kNot404) {
     history::URLRow url_row(url);
     history::VisitRow new_visit;
     new_visit.visit_id = visit_id;
@@ -224,7 +229,9 @@ class ContextClustererHistoryServiceObserverTest : public testing::Test {
         (is_visible_visit ? ui::PAGE_TRANSITION_LINK
                           : ui::PAGE_TRANSITION_AUTO_SUBFRAME) |
         ui::PAGE_TRANSITION_CHAIN_END);
-    observer_->OnURLVisited(history_service_.get(), url_row, new_visit);
+    observer_->OnURLVisited(
+        history_service_.get(),
+        history::VisitedURLInfo(url_row, new_visit, response_code_category));
   }
 
   // Simulates deleting `urls` from history. If `urls` is empty, we will
@@ -276,7 +283,7 @@ TEST_F(ContextClustererHistoryServiceObserverTest, ClusterOneVisit) {
   base::HistogramTester histogram_tester;
 
   SetPersistenceExpectedConfig();
-  int64_t cluster_id = 123;
+  history::ClusterId cluster_id = history::ClusterId(123);
 
   history::ClusterVisit got_cluster_visit;
   EXPECT_CALL(*history_service_, ReserveNextClusterIdWithVisit(
@@ -298,7 +305,7 @@ TEST_F(ContextClustererHistoryServiceObserverTest, ClusterOneVisit) {
 TEST_F(ContextClustererHistoryServiceObserverTest,
        StillPersistsClusterEvenIfClusterIdComesBackWayLaterSingleVisit) {
   SetPersistenceExpectedConfig();
-  int64_t cluster_id = 123;
+  history::ClusterId cluster_id = history::ClusterId(123);
 
   base::HistogramTester histogram_tester;
 
@@ -318,15 +325,6 @@ TEST_F(ContextClustererHistoryServiceObserverTest,
   // Force a cleanup pass.
   MoveClockForwardBy(GetConfig().context_clustering_clean_up_duration);
 
-  // Should clean up cluster even if persisted cluster id hasn't been received
-  // yet since there are no other visits tied to that cluster.
-  histogram_tester.ExpectUniqueSample(
-      "History.Clusters.ContextClusterer.NumClusters.AtCleanUp", 1, 1);
-  histogram_tester.ExpectUniqueSample(
-      "History.Clusters.ContextClusterer.NumClusters.PostCleanUp", 0, 1);
-  histogram_tester.ExpectUniqueSample(
-      "History.Clusters.ContextClusterer.NumClusters.CleanedUp", 1, 1);
-
   // Do not expect any calls to history service.
   history_service_->RunLastClusterIdCallbackWithClusterId(cluster_id);
 
@@ -338,11 +336,9 @@ TEST_F(ContextClustererHistoryServiceObserverTest,
 TEST_F(ContextClustererHistoryServiceObserverTest,
        StillPersistsClusterEvenIfClusterIdComesBackWayLaterMultipleVisits) {
   SetPersistenceExpectedConfig();
-  int64_t cluster_id = 123;
+  history::ClusterId cluster_id = history::ClusterId(123);
 
   {
-    base::HistogramTester histogram_tester;
-
     history::ClusterVisit got_cluster_visit;
     EXPECT_CALL(*history_service_, ReserveNextClusterIdWithVisit(
                                        _, base::test::IsNotNullCallback(), _))
@@ -361,15 +357,6 @@ TEST_F(ContextClustererHistoryServiceObserverTest,
 
     // Force a cleanup pass.
     MoveClockForwardBy(GetConfig().context_clustering_clean_up_duration);
-
-    // Should not actually clean up any clusters.
-    histogram_tester.ExpectUniqueSample(
-        "History.Clusters.ContextClusterer.NumClusters.AtCleanUp", 1, 1);
-    histogram_tester.ExpectUniqueSample(
-        "History.Clusters.ContextClusterer.NumClusters.PostCleanUp", 1, 1);
-    // Though it should have been up for clean up.
-    histogram_tester.ExpectUniqueSample(
-        "History.Clusters.ContextClusterer.NumClusters.CleanedUp", 1, 1);
   }
 
   {
@@ -402,21 +389,6 @@ TEST_F(ContextClustererHistoryServiceObserverTest,
         "NumUnpersistedVisitsBeforeClusterPersisted",
         1, 1);
   }
-
-  {
-    base::HistogramTester histogram_tester;
-
-    // Force a cleanup pass.
-    MoveClockForwardBy(GetConfig().context_clustering_clean_up_duration);
-
-    // Cluster should have already been cleaned up.
-    histogram_tester.ExpectTotalCount(
-        "History.Clusters.ContextClusterer.NumClusters.AtCleanUp", 0);
-    histogram_tester.ExpectTotalCount(
-        "History.Clusters.ContextClusterer.NumClusters.CleanedUp", 0);
-    histogram_tester.ExpectTotalCount(
-        "History.Clusters.ContextClusterer.NumClusters.PostCleanUp", 0);
-  }
 }
 
 TEST_F(ContextClustererHistoryServiceObserverTest,
@@ -424,7 +396,7 @@ TEST_F(ContextClustererHistoryServiceObserverTest,
   base::HistogramTester histogram_tester;
 
   SetPersistenceExpectedConfig();
-  int64_t cluster_id = 123;
+  history::ClusterId cluster_id = history::ClusterId(123);
 
   EXPECT_CALL(*history_service_, ReserveNextClusterIdWithVisit(
                                      _, base::test::IsNotNullCallback(), _))
@@ -465,7 +437,7 @@ TEST_F(ContextClustererHistoryServiceObserverTest,
   base::HistogramTester histogram_tester;
 
   SetPersistenceExpectedConfig();
-  int64_t cluster_id = 123;
+  history::ClusterId cluster_id = history::ClusterId(123);
 
   EXPECT_CALL(*history_service_, ReserveNextClusterIdWithVisit(
                                      _, base::test::IsNotNullCallback(), _))
@@ -556,7 +528,8 @@ TEST_F(ContextClustererHistoryServiceObserverTest, SplitClusterOnSearchTerm) {
                              &MockHistoryService::CaptureClusterIdCallback)));
   VisitURL(GURL("http://default-engine.com/search?q=foo"), 1,
            base::Time::FromTimeT(123));
-  history_service_->RunLastClusterIdCallbackWithClusterId(123);
+  history_service_->RunLastClusterIdCallbackWithClusterId(
+      history::ClusterId(123));
 
   history::ClusterVisit got_second_cluster_visit;
   EXPECT_CALL(*history_service_, ReserveNextClusterIdWithVisit(
@@ -567,7 +540,8 @@ TEST_F(ContextClustererHistoryServiceObserverTest, SplitClusterOnSearchTerm) {
   VisitURL(GURL("http://default-engine.com/search?q=otherterm"), 2,
            base::Time::FromTimeT(123),
            /*opener_visit=*/1);
-  history_service_->RunLastClusterIdCallbackWithClusterId(124);
+  history_service_->RunLastClusterIdCallbackWithClusterId(
+      history::ClusterId(124));
 
   EXPECT_EQ(2, GetNumClustersCreated());
   EXPECT_EQ(got_first_cluster_visit.annotated_visit.visit_row.visit_id, 1);
@@ -677,6 +651,28 @@ TEST_F(ContextClustererHistoryServiceObserverTest, SkipsBlocklistedHost) {
       "History.Clusters.ContextClusterer.DbLatency.ReserveNextClusterId", 0);
 }
 
+TEST_F(ContextClustererHistoryServiceObserverTest, Skips404Visits) {
+  base::HistogramTester histogram_tester;
+
+  SetPersistenceExpectedConfig();
+
+  VisitURL(GURL("https://example.com"), 1, base::Time::FromTimeT(123),
+           history::kInvalidVisitID, history::kInvalidVisitID,
+           /*is_synced_visit=*/false, /*is_visible_visit=*/true,
+           history::VisitResponseCodeCategory::k404);
+
+  EXPECT_EQ(0, GetNumClustersCreated());
+
+  // No DB latency histograms should be recorded.
+  histogram_tester.ExpectTotalCount(
+      "History.Clusters.ContextClusterer.DbLatency.ReserveNextClusterId", 0);
+  histogram_tester.ExpectTotalCount(
+      "History.Clusters.ContextClusterer.DbLatency.UpdateClusterVisit", 0);
+  // Visit processing histogram should not be recorded.
+  histogram_tester.ExpectTotalCount(
+      "History.Clusters.ContextClusterer.VisitProcessingLatency.UrlVisited", 0);
+}
+
 TEST_F(ContextClustererHistoryServiceObserverTest, MultipleClusters) {
   VisitURL(GURL("https://example.com"), 1, base::Time::FromTimeT(1));
   VisitURL(GURL("https://example.com/2"), 2, base::Time::FromTimeT(2), 1);
@@ -714,14 +710,6 @@ TEST_F(ContextClustererHistoryServiceObserverTest, CleansUpClusters) {
     // Force a cleanup pass.
     MoveClockForwardBy(GetConfig().context_clustering_clean_up_duration);
 
-    histogram_tester.ExpectUniqueSample(
-        "History.Clusters.ContextClusterer.NumClusters.AtCleanUp", 3, 1);
-    histogram_tester.ExpectUniqueSample(
-        "History.Clusters.ContextClusterer.NumClusters.CleanedUp", 2, 1);
-    // Should not finalize cluster with visit 10.
-    histogram_tester.ExpectUniqueSample(
-        "History.Clusters.ContextClusterer.NumClusters.PostCleanUp", 1, 1);
-
     histogram_tester.ExpectTotalCount(
         "History.Clusters.ContextClusterer.VisitProcessingLatency.UrlVisited",
         5);
@@ -737,16 +725,6 @@ TEST_F(ContextClustererHistoryServiceObserverTest, CleansUpClusters) {
 
   // Expect only one more cluster to be created, which makes 4 total.
   EXPECT_EQ(4, GetNumClustersCreated());
-
-  // Make sure everything is cleaned up eventually.
-  {
-    base::HistogramTester histogram_tester;
-
-    MoveClockForwardBy(2 * GetConfig().cluster_navigation_time_cutoff);
-
-    histogram_tester.ExpectBucketCount(
-        "History.Clusters.ContextClusterer.NumClusters.PostCleanUp", 0, 1);
-  }
 }
 
 TEST_F(ContextClustererHistoryServiceObserverTest, DeleteAllHistory) {
@@ -760,15 +738,6 @@ TEST_F(ContextClustererHistoryServiceObserverTest, DeleteAllHistory) {
 
   // Force a cleanup pass.
   MoveClockForwardBy(GetConfig().context_clustering_clean_up_duration);
-
-  // There should be nothing to clean up so it shouldn't even initiate a clean
-  // up pass.
-  histogram_tester.ExpectTotalCount(
-      "History.Clusters.ContextClusterer.NumClusters.AtCleanUp", 0);
-  histogram_tester.ExpectTotalCount(
-      "History.Clusters.ContextClusterer.NumClusters.CleanedUp", 0);
-  histogram_tester.ExpectTotalCount(
-      "History.Clusters.ContextClusterer.NumClusters.PostCleanUp", 0);
 
   histogram_tester.ExpectTotalCount(
       "History.Clusters.ContextClusterer.VisitProcessingLatency.UrlsDeleted",
@@ -789,14 +758,6 @@ TEST_F(ContextClustererHistoryServiceObserverTest, DeleteSelectURLs) {
 
   // Force a cleanup pass.
   MoveClockForwardBy(GetConfig().context_clustering_clean_up_duration);
-
-  // There should be 1 cluster untouched by the deletion.
-  histogram_tester.ExpectUniqueSample(
-      "History.Clusters.ContextClusterer.NumClusters.AtCleanUp", 1, 1);
-  histogram_tester.ExpectUniqueSample(
-      "History.Clusters.ContextClusterer.NumClusters.CleanedUp", 0, 1);
-  histogram_tester.ExpectUniqueSample(
-      "History.Clusters.ContextClusterer.NumClusters.PostCleanUp", 1, 1);
 
   histogram_tester.ExpectTotalCount(
       "History.Clusters.ContextClusterer.VisitProcessingLatency.UrlsDeleted",

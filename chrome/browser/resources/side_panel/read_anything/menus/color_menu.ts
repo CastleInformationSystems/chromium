@@ -3,32 +3,51 @@
 // found in the LICENSE file.
 
 import './simple_action_menu.js';
-import '../read_anything_toolbar.css.js';
 
-import {WebUiListenerMixin} from '//resources/cr_elements/web_ui_listener_mixin.js';
+import {WebUiListenerMixinLit} from '//resources/cr_elements/web_ui_listener_mixin_lit.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
-import {PolymerElement} from '//resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
-import {ToolbarEvent} from '../common.js';
-import {ReadAnythingSettingsChange} from '../metrics_browser_proxy.js';
-import {ReadAnythingLogger} from '../read_anything_logger.js';
+import {DEFAULT_SETTINGS, ToolbarEvent} from '../content/read_anything_types.js';
+import type {SettingsPrefs, ShowAtConfigPrefs} from '../content/read_anything_types.js';
+import {ReadAnythingSettingsChange} from '../shared/metrics_browser_proxy.js';
+import {ReadAnythingLogger} from '../shared/read_anything_logger.js';
 
-import {getTemplate} from './color_menu.html.js';
-import type {MenuStateItem} from './menu_util.js';
+import {getHtml} from './color_menu.html.js';
+import type {MenuStateItem, ToolbarMenu} from './menu_util.js';
 import {getIndexOfSetting} from './menu_util.js';
-import type {SimpleActionMenu} from './simple_action_menu.js';
+import type {SimpleActionMenuElement} from './simple_action_menu.js';
 
-export interface ColorMenu {
+export interface ColorMenuElement {
   $: {
-    menu: SimpleActionMenu,
+    menu: SimpleActionMenuElement,
   };
 }
 
-const ColorMenuBase = WebUiListenerMixin(PolymerElement);
+const ColorMenuElementBase = WebUiListenerMixinLit(CrLitElement);
 
 // Stores and propagates the data for the color theme menu.
-export class ColorMenu extends ColorMenuBase {
-  private options_: Array<MenuStateItem<number>> = [
+export class ColorMenuElement extends ColorMenuElementBase implements
+    ToolbarMenu {
+  static get is() {
+    return 'color-menu';
+  }
+
+  override render() {
+    return getHtml.bind(this)();
+  }
+
+  static override get properties() {
+    return {
+      settingsPrefs: {type: Object},
+      nonModal: {type: Boolean},
+    };
+  }
+
+  accessor settingsPrefs: SettingsPrefs = DEFAULT_SETTINGS;
+  accessor nonModal: boolean = false;
+
+  protected options_: Array<MenuStateItem<number>> = [
     {
       title: loadTimeData.getString('defaultColorTitle'),
       icon: 'read-anything-20:default-theme',
@@ -54,47 +73,47 @@ export class ColorMenu extends ColorMenuBase {
       icon: 'read-anything-20:blue-theme',
       data: chrome.readingMode.blueTheme,
     },
+    {
+      title: loadTimeData.getString('highContrastColorTitle'),
+      icon: 'read-anything-20:high-contrast-theme',
+      data: chrome.readingMode.highContrastTheme,
+    },
+    {
+      title: loadTimeData.getString('lowContrastLightColorTitle'),
+      icon: 'read-anything-20:low-contrast-light-theme',
+      data: chrome.readingMode.lowContrastLightTheme,
+    },
+    {
+      title: loadTimeData.getString('lowContrastDarkColorTitle'),
+      icon: 'read-anything-20:low-contrast-dark-theme',
+      data: chrome.readingMode.lowContrastDarkTheme,
+    },
   ];
-
   private logger_: ReadAnythingLogger = ReadAnythingLogger.getInstance();
 
-  static get is() {
-    return 'color-menu';
+  open(anchor: HTMLElement, showAtConfig?: ShowAtConfigPrefs) {
+    this.$.menu.open(anchor, showAtConfig);
   }
 
-  static get template() {
-    return getTemplate();
+  close() {
+    this.$.menu.close();
   }
 
-  static get properties() {
-    return {
-      options_: Array,
-      settingsPrefs: Object,
-      toolbarEventEnum_: {
-        type: Object,
-        value: ToolbarEvent,
-      },
-    };
+  protected restoredThemeIndex_(): number {
+    return getIndexOfSetting(this.options_, this.settingsPrefs['theme']);
   }
 
-  open(anchor: HTMLElement) {
-    this.$.menu.open(anchor);
-  }
-
-  private restoredThemeIndex_(): number {
-    return getIndexOfSetting(this.options_, chrome.readingMode.colorTheme);
-  }
-
-  private onThemeChange_(event: CustomEvent<{data: number}>) {
+  protected onThemeChange_(event: CustomEvent<{data: number}>) {
     chrome.readingMode.onThemeChange(event.detail.data);
     this.logger_.logTextSettingsChange(ReadAnythingSettingsChange.THEME_CHANGE);
+    this.fire(ToolbarEvent.CLOSE_ALL_MENUS);
   }
 }
 
 declare global {
   interface HTMLElementTagNameMap {
-    'color-menu': ColorMenu;
+    'color-menu': ColorMenuElement;
   }
 }
 
-customElements.define(ColorMenu.is, ColorMenu);
+customElements.define(ColorMenuElement.is, ColorMenuElement);

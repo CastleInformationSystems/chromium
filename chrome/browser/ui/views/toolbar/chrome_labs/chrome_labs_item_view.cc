@@ -33,6 +33,7 @@
 #include "ui/views/layout/flex_layout_types.h"
 #include "ui/views/layout/flex_layout_view.h"
 #include "ui/views/layout/layout_provider.h"
+#include "ui/views/metadata/view_factory.h"
 
 namespace {
 
@@ -120,7 +121,7 @@ ChromeLabsItemView::ChromeLabsItemView(
       ->SetOrientation(views::LayoutOrientation::kVertical);
   SetBorder(views::CreateEmptyBorder(
       gfx::Insets::VH(ChromeLayoutProvider::Get()->GetDistanceMetric(
-                          DISTANCE_CONTROL_LIST_VERTICAL),
+                          views::DISTANCE_CONTROL_LIST_VERTICAL),
                       0)));
 
   experiment_name_ = AddChildView(

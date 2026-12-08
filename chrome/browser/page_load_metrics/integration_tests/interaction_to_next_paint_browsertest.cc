@@ -4,6 +4,7 @@
 
 #include <string_view>
 
+#include "base/strings/string_number_conversions.h"
 #include "base/test/trace_event_analyzer.h"
 #include "build/build_config.h"
 #include "chrome/browser/page_load_metrics/integration_tests/metric_integration_test.h"
@@ -23,7 +24,6 @@
 #include "services/metrics/public/cpp/ukm_builders.h"
 
 using base::Bucket;
-using base::Value;
 using std::optional;
 using trace_analyzer::Query;
 using trace_analyzer::TraceAnalyzer;
@@ -31,12 +31,6 @@ using trace_analyzer::TraceEventVector;
 using ukm::builders::PageLoad;
 
 class InteractionToNextPaintTest : public MetricIntegrationTest {
- public:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    command_line->AppendSwitchASCII(switches::kEnableBlinkFeatures,
-                                    "ReportEventTimingAtVisibilityChange");
-  }
-
  protected:
   // This function will extract the target UKM value from ukm_recorder
   // by the given metric_name in PageLoad.
@@ -86,7 +80,7 @@ int InteractionToNextPaintTest::ExtractMaxInteractionDurationFromTrace(
     // If the traceEvent doesn't contain args data, it is not
     // one of pointerdown, pointerup and click.
     if (traceEvent->HasDictArg("data")) {
-      Value::Dict data = traceEvent->GetKnownArgAsDict("data");
+      base::DictValue data = traceEvent->GetKnownArgAsDict("data");
 
       // INP only consider the events with interactionID greater than 0.
       std::string* event_name = data.FindString("type");

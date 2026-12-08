@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.compositor.overlays.strip;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.graphics.drawable.BitmapDrawable;
 import android.util.AttributeSet;
@@ -13,14 +15,15 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
-import androidx.annotation.Nullable;
 import androidx.coordinatorlayout.widget.CoordinatorLayout;
 import androidx.core.view.ViewCompat;
 
 import org.chromium.base.Callback;
 import org.chromium.base.MathUtils;
 import org.chromium.base.SysUtils;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabUtils;
@@ -32,6 +35,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeProvider;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.ui.base.LocalizationUtils;
 
+@NullMarked
 public class StripTabHoverCardView extends FrameLayout {
     // The max width of the tab hover card in terms of the enclosing window width percent.
     static final float HOVER_CARD_MAX_WIDTH_PERCENT = 0.9f;
@@ -41,9 +45,9 @@ public class StripTabHoverCardView extends FrameLayout {
     private TextView mTitleView;
     private TextView mUrlView;
     private TabThumbnailView mThumbnailView;
-    private TabModelSelector mTabModelSelector;
-    private Callback<TabModel> mCurrentTabModelObserver;
-    private TabContentManager mTabContentManager;
+    private @Nullable TabModelSelector mTabModelSelector;
+    private @Nullable Callback<TabModel> mCurrentTabModelObserver;
+    private @Nullable TabContentManager mTabContentManager;
 
     private int mLastHoveredTabId = INVALID_TAB_ID;
     private boolean mIsShowing;
@@ -74,7 +78,7 @@ public class StripTabHoverCardView extends FrameLayout {
      * @param topPadding The top padding applied to the tab strip, in dp.
      */
     public void show(
-            Tab hoveredTab,
+            @Nullable Tab hoveredTab,
             boolean isSelectedTab,
             float tabX,
             float tabWidth,
@@ -83,7 +87,6 @@ public class StripTabHoverCardView extends FrameLayout {
         if (hoveredTab == null) return;
         mLastHoveredTabId = hoveredTab.getId();
         mIsShowing = true;
-        updateThumbnail(hoveredTab);
 
         mTitleView.setText(hoveredTab.getTitle());
         String url = hoveredTab.getUrl().getHost();
@@ -99,6 +102,9 @@ public class StripTabHoverCardView extends FrameLayout {
         float[] position = getHoverCardPosition(isSelectedTab, tabX, tabWidth, height, topPadding);
         setX(position[0]);
         setY(position[1]);
+
+        float width = getLayoutParams().width;
+        updateThumbnail(hoveredTab, width);
 
         setVisibility(VISIBLE);
     }
@@ -120,14 +126,16 @@ public class StripTabHoverCardView extends FrameLayout {
      */
     public void initialize(
             TabModelSelector tabModelSelector,
-            ObservableSupplier<TabContentManager> tabContentManagerSupplier) {
+            MonotonicObservableSupplier<TabContentManager> tabContentManagerSupplier) {
         mTabModelSelector = tabModelSelector;
         mTabContentManager = tabContentManagerSupplier.get();
         mCurrentTabModelObserver =
                 (tabModel) -> {
                     updateHoverCardColors(tabModel.isIncognitoBranded());
                 };
-        mTabModelSelector.getCurrentTabModelSupplier().addObserver(mCurrentTabModelObserver);
+        mTabModelSelector
+                .getCurrentTabModelSupplier()
+                .addSyncObserverAndPostIfNonNull(mCurrentTabModelObserver);
         updateHoverCardColors(mTabModelSelector.isIncognitoSelected());
     }
 
@@ -150,6 +158,7 @@ public class StripTabHoverCardView extends FrameLayout {
 
     public void destroy() {
         if (mTabModelSelector != null) {
+            assumeNonNull(mCurrentTabModelObserver);
             mTabModelSelector.getCurrentTabModelSupplier().removeObserver(mCurrentTabModelObserver);
             mTabModelSelector = null;
         }
@@ -179,6 +188,7 @@ public class StripTabHoverCardView extends FrameLayout {
         // applicable.
         float hoverCardWidthPx =
                 getContext().getResources().getDimension(R.dimen.tab_hover_card_width);
+
         // Hover card width should be a maximum of 90% of the window width.
         hoverCardWidthPx = Math.min(hoverCardWidthPx, HOVER_CARD_MAX_WIDTH_PERCENT * windowWidthPx);
         float hoverCardWidthDp = hoverCardWidthPx / displayDensity;
@@ -247,17 +257,26 @@ public class StripTabHoverCardView extends FrameLayout {
         setBackground(null);
     }
 
-    private void updateThumbnail(Tab hoveredTab) {
-        var thumbnailSize =
-                new Size(
-                        Math.round(
-                                getContext()
-                                        .getResources()
-                                        .getDimension(R.dimen.tab_hover_card_width)),
-                        Math.round(
-                                getContext()
-                                        .getResources()
-                                        .getDimension(R.dimen.tab_hover_card_thumbnail_height)));
+    private void updateThumbnail(Tab hoveredTab, float hoverCardWidthPx) {
+        float hoverCardDefaultWidthPx =
+                getContext().getResources().getDimension(R.dimen.tab_hover_card_width);
+        float hoverCardThumbnailDefaultHeightPx =
+                getContext().getResources().getDimension(R.dimen.tab_hover_card_thumbnail_height);
+
+        // Update the thumbnail height to maintain the aspect ratio.
+        var thumbnailLayoutParams = mThumbnailView.getLayoutParams();
+        float thumbnailHeightPx = hoverCardThumbnailDefaultHeightPx;
+        if (hoverCardDefaultWidthPx > 0) {
+            thumbnailHeightPx =
+                    hoverCardWidthPx / hoverCardDefaultWidthPx * hoverCardThumbnailDefaultHeightPx;
+        }
+        if (Math.round(thumbnailHeightPx) != thumbnailLayoutParams.height) {
+            thumbnailLayoutParams.height = Math.round(thumbnailHeightPx);
+            mThumbnailView.setLayoutParams(thumbnailLayoutParams);
+        }
+
+        var thumbnailSize = new Size(Math.round(hoverCardWidthPx), Math.round(thumbnailHeightPx));
+        assumeNonNull(mTabContentManager);
         mTabContentManager.getTabThumbnailWithCallback(
                 hoveredTab.getId(),
                 thumbnailSize,
@@ -272,13 +291,15 @@ public class StripTabHoverCardView extends FrameLayout {
                     } else {
                         // Always use the unselected tab version of the thumbnail placeholder.
                         mThumbnailView.updateThumbnailPlaceholder(
-                                hoveredTab.isIncognito(), /* isSelected= */ false);
+                                hoveredTab.isIncognito(),
+                                /* isSelected= */ false,
+                                /* colorId */ null);
                     }
                     mThumbnailView.setVisibility(VISIBLE);
                 });
     }
 
-    Callback<TabModel> getCurrentTabModelObserverForTesting() {
+    @Nullable Callback<TabModel> getCurrentTabModelObserverForTesting() {
         return mCurrentTabModelObserver;
     }
 

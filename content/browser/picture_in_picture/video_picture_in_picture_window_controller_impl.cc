@@ -30,17 +30,6 @@ PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(
       web_contents);
 }
 
-// static
-VideoPictureInPictureWindowControllerImpl*
-VideoPictureInPictureWindowControllerImpl::GetOrCreateForWebContents(
-    WebContents* web_contents) {
-  DCHECK(web_contents);
-
-  // This is a no-op if the controller already exists.
-  CreateForWebContents(web_contents);
-  return FromWebContents(web_contents);
-}
-
 VideoPictureInPictureWindowControllerImpl::
     ~VideoPictureInPictureWindowControllerImpl() = default;
 
@@ -200,13 +189,27 @@ void VideoPictureInPictureWindowControllerImpl::UpdatePlaybackState() {
     return;
 
   auto playback_state = VideoOverlayWindow::PlaybackState::kPaused;
+  const std::optional<media_session::MediaPosition>& effective_media_position =
+      GetEffectiveMediaPosition();
   if (IsPlayerActive()) {
     playback_state = VideoOverlayWindow::PlaybackState::kPlaying;
-  } else if (media_position_ && media_position_->end_of_media()) {
+  } else if (effective_media_position.has_value() &&
+             effective_media_position->end_of_media()) {
     playback_state = VideoOverlayWindow::PlaybackState::kEndOfVideo;
   }
 
   window_->SetPlaybackState(playback_state);
+}
+
+void VideoPictureInPictureWindowControllerImpl::UpdateMediaPosition() {
+  const std::optional<media_session::MediaPosition>& effective_position =
+      GetEffectiveMediaPosition();
+  if (window_ && effective_position.has_value()) {
+    window_->SetMediaPosition(*effective_position);
+    window_received_media_position_ = true;
+  } else {
+    window_received_media_position_ = false;
+  }
 }
 
 bool VideoPictureInPictureWindowControllerImpl::TogglePlayPause() {
@@ -262,6 +265,14 @@ bool VideoPictureInPictureWindowControllerImpl::PauseInternal() {
   return false /* paused */;
 }
 
+const std::optional<media_session::MediaPosition>&
+VideoPictureInPictureWindowControllerImpl::GetEffectiveMediaPosition() const {
+  if (media_session_media_position_.has_value()) {
+    return media_session_media_position_;
+  }
+  return pip_session_media_position_;
+}
+
 PictureInPictureResult VideoPictureInPictureWindowControllerImpl::StartSession(
     PictureInPictureServiceImpl* service,
     const MediaPlayerId& player_id,
@@ -280,8 +291,10 @@ PictureInPictureResult VideoPictureInPictureWindowControllerImpl::StartSession(
   if (result != PictureInPictureResult::kSuccess)
     return result;
 
-  if (active_session_)
+  if (active_session_) {
     active_session_->Disconnect();
+    pip_session_media_position_ = std::nullopt;
+  }
 
   source_bounds_ = source_bounds;
 
@@ -321,12 +334,35 @@ void VideoPictureInPictureWindowControllerImpl::OnServiceDeleted(
 
   active_session_->Shutdown();
   active_session_ = nullptr;
+  pip_session_media_position_ = std::nullopt;
 }
 
 void VideoPictureInPictureWindowControllerImpl::SetShowPlayPauseButton(
     bool show_play_pause_button) {
   always_show_play_pause_button_ = show_play_pause_button;
   UpdatePlayPauseButtonVisibility();
+}
+
+void VideoPictureInPictureWindowControllerImpl::SetMediaPosition(
+    const media_session::MediaPosition& media_position) {
+  if (media_position == pip_session_media_position_ &&
+      window_received_media_position_) {
+    return;
+  }
+  pip_session_media_position_ = media_position;
+  UpdatePlaybackState();
+  UpdateMediaPosition();
+}
+
+void VideoPictureInPictureWindowControllerImpl::SetPlaybackControlsVisibility(
+    bool is_visible) {
+  always_show_play_pause_button_ = false;
+
+  UpdatePlayPauseButtonVisibility();
+
+  if (window_) {
+    window_->SetPlaybackControlsVisibility(is_visible);
+  }
 }
 
 void VideoPictureInPictureWindowControllerImpl::SkipAd() {
@@ -374,9 +410,13 @@ void VideoPictureInPictureWindowControllerImpl::HangUp() {
 }
 
 void VideoPictureInPictureWindowControllerImpl::SeekTo(base::TimeDelta time) {
+  // Default to the Media Session handler if it's available.
   if (media_session_action_seek_to_handled_) {
     MediaSession::Get(web_contents())->SeekTo(time);
+    return;
   }
+  // Otherwise, directly seek the video player.
+  active_session_->GetMediaPlayerRemote()->RequestSeekTo(time);
 }
 
 void VideoPictureInPictureWindowControllerImpl::MediaSessionInfoChanged(
@@ -442,6 +482,7 @@ void VideoPictureInPictureWindowControllerImpl::MediaSessionActionsChanged(
     return;
 
   UpdatePlayPauseButtonVisibility();
+  UpdateHidePictureInPictureButtonVisibility();
   window_->SetSkipAdButtonVisibility(media_session_action_skip_ad_handled_);
   window_->SetNextTrackButtonVisibility(
       media_session_action_next_track_handled_);
@@ -462,19 +503,14 @@ void VideoPictureInPictureWindowControllerImpl::MediaSessionPositionChanged(
     const std::optional<media_session::MediaPosition>& media_position) {
   // If we've already sent this position to |window|, then no need to update
   // again.
-  if (media_position == media_position_ && window_received_media_position_) {
+  if (media_position == media_session_media_position_ &&
+      window_received_media_position_) {
     return;
   }
 
-  media_position_ = media_position;
+  media_session_media_position_ = media_position;
   UpdatePlaybackState();
-
-  if (window_ && media_position.has_value()) {
-    window_->SetMediaPosition(*media_position);
-    window_received_media_position_ = true;
-  } else {
-    window_received_media_position_ = false;
-  }
+  UpdateMediaPosition();
 }
 
 void VideoPictureInPictureWindowControllerImpl::MediaSessionImagesChanged(
@@ -558,6 +594,7 @@ void VideoPictureInPictureWindowControllerImpl::OnLeavingPictureInPicture(
 
   active_session_->Shutdown();
   active_session_ = nullptr;
+  pip_session_media_position_ = std::nullopt;
 }
 
 void VideoPictureInPictureWindowControllerImpl::CloseInternal(
@@ -592,7 +629,7 @@ void VideoPictureInPictureWindowControllerImpl::GetMediaImage(
 }
 
 std::optional<gfx::Rect>
-VideoPictureInPictureWindowControllerImpl::GetWindowBounds() {
+VideoPictureInPictureWindowControllerImpl::GetWindowBoundsInScreen() {
   if (!window_)
     return std::nullopt;
   return window_->GetBounds();
@@ -603,9 +640,25 @@ void VideoPictureInPictureWindowControllerImpl::
   if (!window_)
     return;
 
-  window_->SetPlayPauseButtonVisibility((media_session_action_pause_handled_ &&
-                                         media_session_action_play_handled_) ||
-                                        always_show_play_pause_button_);
+  window_->SetPlayPauseButtonVisibility(ShouldShowPlayPauseButton());
+}
+
+bool VideoPictureInPictureWindowControllerImpl::ShouldShowPlayPauseButton() {
+  return (media_session_action_pause_handled_ &&
+          media_session_action_play_handled_) ||
+         always_show_play_pause_button_;
+}
+
+void VideoPictureInPictureWindowControllerImpl::
+    UpdateHidePictureInPictureButtonVisibility() {
+  if (!window_) {
+    return;
+  }
+
+  // The button's visibility is tied to the play/pause button. The final
+  // decision to show the button is delegated to the platform-specific window
+  // implementation.
+  window_->SetHidePictureInPictureButtonVisibility(ShouldShowPlayPauseButton());
 }
 
 void VideoPictureInPictureWindowControllerImpl::

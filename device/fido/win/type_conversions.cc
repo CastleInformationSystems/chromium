@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/containers/span.h"
 #include "base/logging.h"
@@ -25,12 +26,13 @@
 #include "device/fido/authenticator_get_assertion_response.h"
 #include "device/fido/authenticator_make_credential_response.h"
 #include "device/fido/discoverable_credential_metadata.h"
-#include "device/fido/fido_transport_protocol.h"
-#include "device/fido/fido_types.h"
 #include "device/fido/get_assertion_request_handler.h"
 #include "device/fido/make_credential_request_handler.h"
 #include "device/fido/opaque_attestation_statement.h"
-#include "third_party/microsoft_webauthn/webauthn.h"
+#include "device/fido/public/features.h"
+#include "device/fido/public/fido_transport_protocol.h"
+#include "device/fido/public/fido_types.h"
+#include "third_party/microsoft_webauthn/src/webauthn.h"
 
 namespace device {
 
@@ -159,6 +161,12 @@ ToAuthenticatorMakeCredentialResponse(
   if (credential_attestation.dwVersion >=
       WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_5) {
     ret.prf_enabled = credential_attestation.bPrfEnabled;
+  }
+
+  if (credential_attestation.dwVersion >=
+          WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_7 &&
+      credential_attestation.pHmacSecret) {
+    ret.prf_results = HMACSecretOutputs(*credential_attestation.pHmacSecret);
   }
 
   return ret;
@@ -384,6 +392,99 @@ WinCredentialDetailsListToCredentialMetadata(
     result.push_back(std::move(metadata));
   }
   return result;
+}
+
+std::vector<const wchar_t*> ToWinCredentialHints(
+    base::span<const blink::mojom::Hint> hints) {
+  if (!base::FeatureList::IsEnabled(kWebAuthenticationWindowsHints)) {
+    return {};
+  }
+  std::vector<const wchar_t*> ret;
+  ret.reserve(hints.size());
+  for (const blink::mojom::Hint& hint : hints) {
+    switch (hint) {
+      case blink::mojom::Hint::SECURITY_KEY:
+        ret.emplace_back(WEBAUTHN_CREDENTIAL_HINT_SECURITY_KEY);
+        break;
+      case blink::mojom::Hint::CLIENT_DEVICE:
+        ret.emplace_back(WEBAUTHN_CREDENTIAL_HINT_CLIENT_DEVICE);
+        break;
+      case blink::mojom::Hint::HYBRID:
+        ret.emplace_back(WEBAUTHN_CREDENTIAL_HINT_HYBRID);
+        break;
+    }
+  }
+  return ret;
+}
+
+base::span<const uint8_t> ToAuthenticatorDataSpan(
+    const WEBAUTHN_ASSERTION& in) {
+  // SAFETY: The size of `in.pbAuthenticatorData` must be
+  // `in.cbAuthenticatorData`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(in.pbAuthenticatorData,
+                                                  in.cbAuthenticatorData));
+}
+
+base::span<const uint8_t> ToAuthenticatorDataSpan(
+    const WEBAUTHN_CREDENTIAL_ATTESTATION& in) {
+  // SAFETY: The size of `in.pbAuthenticatorData` must be
+  // `in.cbAuthenticatorData`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(in.pbAuthenticatorData,
+                                                  in.cbAuthenticatorData));
+}
+
+base::span<const uint8_t> ToUserIdSpan(const WEBAUTHN_ASSERTION& in) {
+  // SAFETY: The size of `in.pbUserId` must be `in.cbUserId`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(in.pbUserId, in.cbUserId));
+}
+
+base::span<const uint8_t> ToCredentialIdSpan(
+    const WEBAUTHN_CREDENTIAL_ATTESTATION& in) {
+  // SAFETY: The size of `in.pbCredentialId` must be `in.cbCredentialId`.
+  return UNSAFE_BUFFERS(
+      base::span<const uint8_t>(in.pbCredentialId, in.cbCredentialId));
+}
+
+base::span<const uint8_t> ToAttestationSpan(
+    const WEBAUTHN_CREDENTIAL_ATTESTATION& in) {
+  // SAFETY: The size of `in.pbAttestation` must be `in.cbAttestation`.
+  return UNSAFE_BUFFERS(
+      base::span<const uint8_t>(in.pbAttestation, in.cbAttestation));
+}
+
+base::span<const uint8_t> ToAttestationObjectSpan(
+    const WEBAUTHN_CREDENTIAL_ATTESTATION& in) {
+  // SAFETY: The size of `in.pbAttestationObject` must be
+  // `in.cbAttestationObject`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(in.pbAttestationObject,
+                                                  in.cbAttestationObject));
+}
+
+base::span<const uint8_t> ToIdSpan(const WEBAUTHN_CREDENTIAL& in) {
+  // SAFETY: The size of `in.pbId` must be `in.cbId`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(in.pbId, in.cbId));
+}
+
+base::span<const uint8_t> ToIdSpan(const WEBAUTHN_CREDENTIAL_EX& in) {
+  // SAFETY: The size of `in.pbId` must be `in.cbId`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(in.pbId, in.cbId));
+}
+
+base::span<const uint8_t> ToIdSpan(const WEBAUTHN_USER_ENTITY_INFORMATION& in) {
+  // SAFETY: The size of `in.pbId` must be `in.cbId`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(in.pbId, in.cbId));
+}
+
+base::span<const uint8_t> ToExtensionSpan(const WEBAUTHN_EXTENSION& in) {
+  // SAFETY: The size of `in.pvExtension` must be `in.cbExtension`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(
+      reinterpret_cast<const uint8_t*>(in.pvExtension), in.cbExtension));
+}
+
+base::span<const uint8_t> ToCredIdSpan(
+    const WEBAUTHN_CRED_WITH_HMAC_SECRET_SALT& in) {
+  // SAFETY: The size of `in.pbCredID` must be `in.cbCredID`.
+  return UNSAFE_BUFFERS(base::span<const uint8_t>(in.pbCredID, in.cbCredID));
 }
 
 }  // namespace device

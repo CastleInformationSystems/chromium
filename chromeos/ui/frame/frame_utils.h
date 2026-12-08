@@ -8,6 +8,7 @@
 #include "base/component_export.h"
 #include "chromeos/ui/base/window_state_type.h"
 #include "chromeos/ui/frame/caption_buttons/snap_controller.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/views/widget/widget.h"
 
 namespace gfx {
@@ -15,14 +16,18 @@ class Point;
 }  // namespace gfx
 
 namespace views {
-class NonClientFrameView;
-}
+class FrameView;
+}  // namespace views
+
+namespace aura {
+class Window;
+}  // namespace aura
 
 namespace chromeos {
 
 // Returns the HitTestCompat for the specified point.
 COMPONENT_EXPORT(CHROMEOS_UI_FRAME)
-int FrameBorderNonClientHitTest(views::NonClientFrameView* view,
+int FrameBorderNonClientHitTest(views::FrameView* view,
                                 const gfx::Point& point_in_widget);
 
 // Resolve the inferred opacity and updates the params.
@@ -33,26 +38,20 @@ void ResolveInferredOpacity(views::Widget::InitParams* params);
 COMPONENT_EXPORT(CHROMEOS_UI_FRAME)
 bool ShouldUseRestoreFrame(const views::Widget* widget);
 
+COMPONENT_EXPORT(CHROMEOS_UI_FRAME)
+bool ShouldShowResizeBorder(const aura::Window* window);
+
 // Gets the snap direction given a button associated with left/top or
 // right/bottom. Takes into account the orientation of the display.
 SnapDirection GetSnapDirectionForWindow(aura::Window* window, bool left_top);
 
-// Returns the corner radius of `window` based on its state.
+// Returns the radii of the window's corners.
 COMPONENT_EXPORT(CHROMEOS_UI_FRAME)
-int GetWindowCornerRadius(const aura::Window* window);
+gfx::RoundedCornersF GetWindowRoundedCorners();
 
-// Returns true if the ClassProperty can effect the radius of the window.
+// Returns true if the ClassProperty can effect the radii of the window.
 COMPONENT_EXPORT(CHROMEOS_UI_FRAME)
-bool CanPropertyEffectWindowRadius(const void* class_property_key);
-
-// Returns true if window should have rounded corners for a given
-// `window_state`.
-COMPONENT_EXPORT(CHROMEOS_UI_FRAME)
-bool ShouldWindowStateHaveRoundedCorners(WindowStateType window_state);
-
-// Returns true if the `window` should have rounded corners.
-COMPONENT_EXPORT(CHROMEOS_UI_FRAME)
-bool ShouldWindowHaveRoundedCorners(const aura::Window* window);
+bool CanPropertyEffectWindowRoundedCorners(const void* class_property_key);
 
 }  // namespace chromeos
 

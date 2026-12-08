@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 
+#include <memory>
 #include <string_view>
 #include <utility>
 
@@ -15,6 +16,7 @@
 #include "base/compiler_specific.h"
 #include "base/feature_list.h"
 #include "base/memory/ptr_util.h"
+#include "base/metrics/field_trial_entry.h"
 #include "base/metrics/field_trial_list_including_low_anonymity.h"
 #include "base/metrics/field_trial_param_associator.h"
 #include "base/rand_util.h"
@@ -34,16 +36,8 @@
 #include "testing/multiprocess_func_list.h"
 
 #if BUILDFLAG(USE_BLINK)
+#include "base/memory/shared_memory_switch.h"
 #include "base/process/launch.h"
-#endif
-
-#if BUILDFLAG(IS_POSIX)
-#include "base/files/platform_file.h"
-#include "base/posix/global_descriptors.h"
-#endif
-
-#if BUILDFLAG(IS_MAC)
-#include "base/apple/mach_port_rendezvous.h"
 #endif
 
 namespace base {
@@ -1115,13 +1109,14 @@ TEST_F(FieldTrialListTest, DumpAndFetchFromSharedMemory) {
 
   // Dump and subsequently retrieve the field trial to |allocator|.
   FieldTrialList::DumpAllFieldTrialsToPersistentAllocator(&allocator);
-  std::vector<const FieldTrial::FieldTrialEntry*> entries =
-      FieldTrialList::GetAllFieldTrialsFromPersistentAllocator(allocator);
+  std::vector<const internal::FieldTrialEntry*> entries =
+      internal::FieldTrialEntry::GetAllFieldTrialsFromPersistentAllocator(
+          allocator);
 
   // Check that we have the entry we put in.
   EXPECT_EQ(2u, entries.size());
-  const FieldTrial::FieldTrialEntry* entry1 = entries[0];
-  const FieldTrial::FieldTrialEntry* entry2 = entries[1];
+  const internal::FieldTrialEntry* entry1 = entries[0];
+  const internal::FieldTrialEntry* entry2 = entries[1];
 
   // Check that the trial information matches.
   std::string_view shm_trial_name;
@@ -1147,8 +1142,8 @@ TEST_F(FieldTrialListTest, DumpAndFetchFromSharedMemory) {
 
 #if BUILDFLAG(USE_BLINK)
 
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
-constexpr GlobalDescriptors::Key kFDKey = 42;
+#if !BUILDFLAG(IS_IOS)
+constexpr shared_memory::SharedMemorySwitch::DescriptorKey kFDKey = 42;
 #endif
 
 BASE_FEATURE(kTestFeatureA, "TestFeatureA", base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1186,7 +1181,7 @@ TEST_F(FieldTrialListTest, PassFieldTrialSharedMemoryOnCommandLine) {
   // Setup some field trial state.
   test::ScopedFeatureList scoped_feature_list1;
   scoped_feature_list1.InitWithEmptyFeatureAndFieldTrialLists();
-  std::unique_ptr<FeatureList> feature_list(new FeatureList);
+  auto feature_list = std::make_unique<FeatureList>();
   feature_list->InitFromCommandLine(kTestFeatureA.name, kTestFeatureB.name);
   FieldTrial* trial = FieldTrialList::CreateFieldTrial("Trial1", "Group1");
   feature_list->RegisterFieldTrialOverride(
@@ -1197,16 +1192,15 @@ TEST_F(FieldTrialListTest, PassFieldTrialSharedMemoryOnCommandLine) {
   // Prepare to launch a child process.
   CommandLine command_line = GetMultiProcessTestChildBaseCommandLine();
   LaunchOptions launch_options;
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
-  ScopedFD fd_to_share;
-#endif
+
+  base::shared_memory::SharedMemorySwitch shared_memory_switch(
+      switches::kFieldTrialHandle, 'fldt', kFDKey);
+
   FieldTrialList::PopulateLaunchOptionsWithFieldTrialState(
+      &shared_memory_switch, &command_line, &launch_options);
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
-      kFDKey, fd_to_share,
-#endif
-      &command_line, &launch_options);
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
-  launch_options.fds_to_remap.emplace_back(fd_to_share.get(), kFDKey);
+  launch_options.fds_to_remap.emplace_back(
+      shared_memory_switch.out_descriptor_to_share.get(), kFDKey);
 #endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
 
   // The shared memory handle should be specified.

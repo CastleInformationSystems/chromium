@@ -36,18 +36,17 @@ class FakeBaseTabStripController : public TabStripController {
   void MoveTabIntoGroup(int index,
                         std::optional<tab_groups::TabGroupId> new_group);
 
-  ui::ListSelectionModel* selection_model() { return &selection_model_; }
-
   void set_tab_strip(TabStrip* tab_strip) { tab_strip_ = tab_strip; }
 
   // TabStripController overrides:
-  const ui::ListSelectionModel& GetSelectionModel() const override;
+  ui::ListSelectionModel GetSelectionModel() const override;
   int GetCount() const override;
   bool IsValidIndex(int index) const override;
   bool IsActiveTab(int index) const override;
   std::optional<int> GetActiveIndex() const override;
   bool IsTabSelected(int index) const override;
   bool IsTabPinned(int index) const override;
+  bool IsBrowserClosing() const override;
   void SelectTab(int index, const ui::Event& event) override;
   void RecordMetricsOnTabSelectionChange(
       std::optional<tab_groups::TabGroupId> group) override;
@@ -69,11 +68,10 @@ class FakeBaseTabStripController : public TabStripController {
                              ui::mojom::MenuSourceType source_type) override;
   int HasAvailableDragActions() const override;
   void OnDropIndexUpdate(std::optional<int> index, bool drop_before) override;
-  void CreateNewTab() override;
-  void CreateNewTabWithLocation(const std::u16string& loc) override;
-  void OnStartedDragging(bool dragging_window) override;
+  void CreateNewTab(NewTabTypes context) override;
+  void OnStartedDragging() override;
   void OnStoppedDragging() override;
-  void OnKeyboardFocusedTabChanged(std::optional<int> index) override;
+  void TabKeyboardFocusChangedTo(const tabs::TabInterface* tab) override;
   std::u16string GetGroupTitle(
       const tab_groups::TabGroupId& group_id) const override;
   std::u16string GetGroupContentString(
@@ -91,46 +89,27 @@ class FakeBaseTabStripController : public TabStripController {
   void AddTabToGroup(int model_index,
                      const tab_groups::TabGroupId& group) override;
   void RemoveTabFromGroup(int model_index) override;
-  bool IsFrameCondensed() const override;
-  bool HasVisibleBackgroundTabShapes() const override;
-  bool EverHasVisibleBackgroundTabShapes() const override;
-  bool CanDrawStrokes() const override;
-  bool IsFrameButtonsRightAligned() const override;
-  SkColor GetFrameColor(BrowserFrameActiveState active_state) const override;
-  std::optional<int> GetCustomBackgroundId(
-      BrowserFrameActiveState active_state) const override;
   std::u16string GetAccessibleTabName(const Tab* tab) const override;
   TabGroup* GetTabGroup(const tab_groups::TabGroupId& group_id) const override;
-  Profile* GetProfile() const override;
   BrowserWindowInterface* GetBrowserWindowInterface() override;
-  const Browser* GetBrowser() const override;
-  bool CanShowModalUI() const override;
-  std::unique_ptr<ScopedTabStripModalUI> ShowModalUI() override;
 
-#if BUILDFLAG(IS_CHROMEOS)
-  bool IsLockedForOnTask() override;
-
-  // Sets OnTask locked for testing purposes. Only relevant for non-web browser
-  // scenarios.
-  void SetLockedForOnTask(bool locked) { on_task_locked_ = locked; }
-#endif
+  std::optional<tab_groups::TabGroupId> GetFocusedGroup() const override;
+  void SetFocusedGroup(std::optional<tab_groups::TabGroupId> group) override;
 
  private:
   void SetActiveIndex(int new_index);
 
-  // If not nullptr, is kept in sync as |this| is changed.
+  // If not nullptr, is kept in sync as `this` is changed.
   raw_ptr<TabStrip> tab_strip_ = nullptr;
 
   int num_tabs_ = 0;
   int num_pinned_tabs_ = 0;
   std::optional<int> active_index_ = std::nullopt;
-#if BUILDFLAG(IS_CHROMEOS)
-  bool on_task_locked_ = false;
-#endif
 
   tab_groups::TabGroupVisualData fake_group_data_;
   std::vector<std::optional<tab_groups::TabGroupId>> tab_groups_;
 
+  std::optional<tab_groups::TabGroupId> focused_group_;
   ui::ListSelectionModel selection_model_;
 };
 

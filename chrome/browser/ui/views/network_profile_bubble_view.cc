@@ -24,8 +24,6 @@
 #include "ui/views/controls/link.h"
 #include "ui/views/layout/fill_layout.h"
 
-namespace {
-
 class NetworkProfileBubbleView : public views::BubbleDialogDelegateView {
   METADATA_HEADER(NetworkProfileBubbleView, views::BubbleDialogDelegateView)
 
@@ -81,7 +79,7 @@ void NetworkProfileBubbleView::Init() {
   constexpr int kNotificationBubbleWidth = 250;
   label->SizeToFit(kNotificationBubbleWidth);
   label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  AddChildView(label);
+  AddChildViewRaw(label);
 }
 
 bool NetworkProfileBubbleView::Accept() {
@@ -112,24 +110,22 @@ void NetworkProfileBubbleView::LinkClicked(const ui::Event& event) {
 BEGIN_METADATA(NetworkProfileBubbleView)
 END_METADATA
 
-}  // namespace
-
 // static
-void NetworkProfileBubble::ShowNotification(Browser* browser) {
+void NetworkProfileBubble::ShowNotification(BrowserWindowInterface* browser) {
   views::View* anchor = NULL;
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
   if (browser_view && browser_view->toolbar()) {
     anchor = browser_view->toolbar_button_provider()->GetAppMenuButton();
   }
   NetworkProfileBubbleView* bubble =
-      new NetworkProfileBubbleView(anchor, browser, browser->profile());
+      new NetworkProfileBubbleView(anchor, browser, browser->GetProfile());
   views::BubbleDialogDelegateView::CreateBubble(bubble)->Show();
 
   NetworkProfileBubble::SetNotificationShown(true);
 
   // Mark the time of the last bubble and reduce the number of warnings left
   // before the next silence period starts.
-  PrefService* prefs = browser->profile()->GetPrefs();
+  PrefService* prefs = browser->GetProfile()->GetPrefs();
   prefs->SetInt64(prefs::kNetworkProfileLastWarningTime,
                   base::Time::Now().ToTimeT());
   int left_warnings = prefs->GetInteger(prefs::kNetworkProfileWarningsLeft);

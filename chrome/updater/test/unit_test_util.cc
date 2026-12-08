@@ -18,11 +18,11 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/functional/function_ref.h"
 #include "base/i18n/time_formatting.h"
 #include "base/logging.h"
+#include "base/logging/logging_settings.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/path_service.h"
 #include "base/process/kill.h"
@@ -160,7 +160,7 @@ void SetupFakeUpdaterInstallFolder(UpdaterScope scope,
 
   if (should_create_updater_executable) {
     // Create a fake `updater.exe` inside the install folder.
-    ASSERT_TRUE(base::CopyFile(folder_path->DirName().AppendASCII("prefs.json"),
+    ASSERT_TRUE(base::CopyFile(folder_path->DirName().AppendUTF8("prefs.json"),
                                updater_executable_path));
   }
 }
@@ -174,8 +174,6 @@ void SetupFakeUpdater(UpdaterScope scope,
 }
 
 }  // namespace
-
-const char kChromeAppId[] = "{8A69D345-D564-463C-AFF1-A69D9E530F96}";
 
 bool IsProcessRunning(const base::FilePath::StringType& executable_name,
                       const base::ProcessFilter* filter) {
@@ -220,8 +218,7 @@ bool KillProcesses(const base::FilePath::StringType& executable_name,
 scoped_refptr<PolicyService> CreateTestPolicyService() {
   return base::MakeRefCounted<PolicyService>(
       /*external_constants=*/nullptr,
-      /*persisted_data=*/nullptr,
-      /*is_ceca_experiment_enabled=*/false);
+      /*persisted_data=*/nullptr);
 }
 
 std::string GetTestName() {
@@ -310,7 +307,7 @@ base::FilePath StartProcmonLogging() {
     return {};
   }
 
-  dest_dir = dest_dir.AppendASCII(GetTestName());
+  dest_dir = dest_dir.AppendUTF8(GetTestName());
   if (!base::CreateDirectory(dest_dir)) {
     LOG(ERROR) << __func__
                << ": failed to create log destination dir: " << dest_dir;
@@ -418,7 +415,7 @@ std::string PrintProcesses(const base::FilePath::StringType& executable_name,
 
 bool WaitFor(base::FunctionRef<bool()> predicate,
              base::FunctionRef<void()> still_waiting) {
-  constexpr base::TimeDelta kOutputInterval = base::Seconds(10);
+  static constexpr base::TimeDelta kOutputInterval = base::Seconds(10);
   auto notify_next = base::TimeTicks::Now() + kOutputInterval;
   const auto deadline = base::TimeTicks::Now() + TestTimeouts::action_timeout();
   while (base::TimeTicks::Now() < deadline) {
@@ -437,11 +434,11 @@ bool WaitFor(base::FunctionRef<bool()> predicate,
 base::FilePath GetTestFilePath(const char* file_name) {
   base::FilePath test_data_root;
   base::PathService::Get(base::DIR_SRC_TEST_DATA_ROOT, &test_data_root);
-  return test_data_root.AppendASCII("chrome")
-      .AppendASCII("updater")
-      .AppendASCII("test")
-      .AppendASCII("data")
-      .AppendASCII(file_name);
+  return test_data_root.AppendUTF8("chrome")
+      .AppendUTF8("updater")
+      .AppendUTF8("test")
+      .AppendUTF8("data")
+      .AppendUTF8(file_name);
 }
 
 void SetupFakeUpdaterVersion(UpdaterScope scope,

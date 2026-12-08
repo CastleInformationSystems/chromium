@@ -59,10 +59,6 @@ public class TabListEditorActionUnitTestHelper {
             return mIsCollaboration ? getTabGroupId().toString() + "_collaboration" : null;
         }
 
-        int getRootId() {
-            return mTabIds[0];
-        }
-
         @Nullable
         Token getTabGroupId() {
             return mIsGroup ? new Token(1L, mTabIds[0]) : null;
@@ -82,8 +78,8 @@ public class TabListEditorActionUnitTestHelper {
      * {@link TabListEditorAction}.
      */
     public static class TabListHolder {
-        private List<Tab> mSelectedTabs;
-        private List<Tab> mSelectedAndRelatedTabs;
+        private final List<Tab> mSelectedTabs;
+        private final List<Tab> mSelectedAndRelatedTabs;
 
         /**
          * @param selectedTabs the selected tabs in the TabListEditor.
@@ -102,12 +98,12 @@ public class TabListEditorActionUnitTestHelper {
             return mSelectedAndRelatedTabs;
         }
 
-        List<Integer> getSelectedTabIds() {
-            List<Integer> tabIds = new ArrayList<>();
+        List<TabListEditorItemSelectionId> getSelectedItemIds() {
+            List<TabListEditorItemSelectionId> itemIds = new ArrayList<>();
             for (Tab tab : mSelectedTabs) {
-                tabIds.add(tab.getId());
+                itemIds.add(TabListEditorItemSelectionId.createTabId(tab.getId()));
             }
-            return tabIds;
+            return itemIds;
         }
     }
 
@@ -125,20 +121,19 @@ public class TabListEditorActionUnitTestHelper {
             MockTabModel tabModel,
             TabGroupModelFilter filter,
             TabGroupSyncService tabGroupSyncService,
-            SelectionDelegate<Integer> selectionDelegate,
+            SelectionDelegate<TabListEditorItemSelectionId> selectionDelegate,
             List<TabIdGroup> tabIdGroups,
             boolean deterministicSetOrder) {
         List<Tab> selectedTabs = new ArrayList<>();
         List<Tab> selectedAndRelatedTabs = new ArrayList<>();
-        Set<Integer> selectedTabIds =
-                deterministicSetOrder ? new LinkedHashSet<Integer>() : new HashSet<Integer>();
+        Set<TabListEditorItemSelectionId> selectedItemIds =
+                deterministicSetOrder ? new LinkedHashSet<>() : new HashSet<>();
 
         for (TabIdGroup group : tabIdGroups) {
             List<Tab> groupTabs = new ArrayList<>();
             List<SavedTabGroupTab> savedTabs = new ArrayList<>();
             for (int tabId : group.getTabIds()) {
                 Tab tab = tabModel.addTab(tabId);
-                tab.setRootId(group.getRootId());
                 tab.setTabGroupId(group.getTabGroupId());
                 if (group.isSelected() && groupTabs.isEmpty()) {
                     selectedTabs.add(tab);
@@ -151,13 +146,11 @@ public class TabListEditorActionUnitTestHelper {
                 savedTabs.add(savedTab);
             }
             if (group.isSelected()) {
-                selectedTabIds.add(group.getTabIdAt(0));
+                selectedItemIds.add(TabListEditorItemSelectionId.createTabId(group.getTabIdAt(0)));
                 selectedAndRelatedTabs.addAll(groupTabs);
             }
-            groupTabs.get(0).setRootId(group.getTabIdAt(0));
             when(filter.getRelatedTabList(group.getTabIdAt(0))).thenReturn(groupTabs);
-            when(filter.getRelatedTabCountForRootId(group.getTabIdAt(0)))
-                    .thenReturn(groupTabs.size());
+            when(filter.getTabCountForGroup(group.getTabGroupId())).thenReturn(groupTabs.size());
 
             if (!group.isGroup() || tabGroupSyncService == null) continue;
 
@@ -169,7 +162,7 @@ public class TabListEditorActionUnitTestHelper {
 
             when(tabGroupSyncService.getGroup(localTabGroupId)).thenReturn(savedGroup);
         }
-        when(selectionDelegate.getSelectedItems()).thenReturn(selectedTabIds);
+        when(selectionDelegate.getSelectedItems()).thenReturn(selectedItemIds);
         return new TabListHolder(selectedTabs, selectedAndRelatedTabs);
     }
 }

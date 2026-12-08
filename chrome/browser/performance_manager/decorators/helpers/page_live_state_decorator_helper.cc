@@ -12,37 +12,148 @@
 #include "components/permissions/permissions_client.h"
 #include "content/public/browser/web_contents_observer.h"
 
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID)
+#include <memory>
+
+#include "base/check.h"
+#include "base/feature_list.h"
+#include "base/not_fatal_until.h"
+#include "base/sequence_checker.h"
+#include "chrome/browser/android/tab_android.h"
+#include "chrome/browser/flags/android/chrome_feature_list.h"
+#include "chrome/browser/ui/android/tab_model/tab_model.h"
+#include "chrome/browser/ui/android/tab_model/tab_model_list.h"
+#include "chrome/browser/ui/android/tab_model/tab_model_list_observer.h"
+#include "chrome/browser/ui/android/tab_model/tab_model_observer.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+#else
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_list_observer.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck crbug.com/40147906
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_ANDROID)
 
 namespace performance_manager {
 namespace {
 
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID)
+class ActiveTabTracker : public TabModelObserver {
+ public:
+  ActiveTabTracker() = default;
+  ActiveTabTracker(const ActiveTabTracker&) = delete;
+  ActiveTabTracker& operator=(const ActiveTabTracker&) = delete;
+  ~ActiveTabTracker() override = default;
+
+  void DidSelectTab(TabAndroid* tab, TabModel::TabSelectionType type) override {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    if (tab == active_tab_) {
+      return;
+    }
+    if (active_tab_ && active_tab_->web_contents()) {
+      PageLiveStateDecorator::SetIsActiveTab(active_tab_->web_contents(),
+                                             false);
+    }
+    if (tab && tab->web_contents()) {
+      PageLiveStateDecorator::SetIsActiveTab(tab->web_contents(), true);
+    }
+    active_tab_ = tab;
+  }
+
+  // OnFinishingTabClosure is not triggered when the tab model goes away. But it
+  // does not cause holding a dead tab in active_tab_ because `ActiveTabTracker`
+  // itself is removed anyway at `ActiveTabObserver::OnTabModelRemoved()`.
+  void OnFinishingTabClosure(TabAndroid* tab,
+                             TabModel::TabClosingSource source) override {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    if (tab == active_tab_) {
+      active_tab_ = nullptr;
+    }
+  }
+
+  // This is triggered when a tab is removed from a tab model (e.g. tab is moved
+  // to another window).
+  void TabRemoved(TabAndroid* tab) override {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    if (tab == active_tab_) {
+      if (tab && tab->web_contents()) {
+        PageLiveStateDecorator::SetIsActiveTab(tab->web_contents(), false);
+      }
+      active_tab_ = nullptr;
+    }
+  }
+
+ private:
+  // The cached TabAndroid* is cleared on OnFinishingTabClosure() or
+  // TabRemoved() so that no obsolete pointer is left.
+  raw_ptr<TabAndroid> active_tab_ GUARDED_BY_CONTEXT(sequence_checker_) =
+      nullptr;
+
+  SEQUENCE_CHECKER(sequence_checker_);
+};
+
+// Encapsulates all of the "Active tab" tracking logic, which uses
+// `ActiveTabTracker` with `TabModelObserver` on Android.
+class ActiveTabObserver : public TabModelListObserver {
+ public:
+  ActiveTabObserver() { TabModelList::AddObserver(this); }
+  ~ActiveTabObserver() override { TabModelList::RemoveObserver(this); }
+
+ private:
+  void OnTabModelAdded(TabModel* tab_model) override {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    std::unique_ptr<ActiveTabTracker> tracker =
+        std::make_unique<ActiveTabTracker>();
+    tab_model->AddObserver(tracker.get());
+    tracker_map_[tab_model] = std::move(tracker);
+  }
+
+  void OnTabModelRemoved(TabModel* tab_model) override {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    auto tracker_iter = tracker_map_.find(tab_model);
+    CHECK(tracker_iter != tracker_map_.end(), base::NotFatalUntil::M140)
+        << "Untracked TabModel by ActiveTabObserver is removed";
+    if (tracker_iter == tracker_map_.end()) {
+      return;
+    }
+    tab_model->RemoveObserver(tracker_iter->second.get());
+    tracker_map_.erase(tab_model);
+  }
+
+  absl::flat_hash_map<const TabModel*, std::unique_ptr<ActiveTabTracker>>
+      tracker_map_ GUARDED_BY_CONTEXT(sequence_checker_);
+
+  SEQUENCE_CHECKER(sequence_checker_);
+};
+
+#else
+
 // Encapsulates all of the "Active tab" tracking logic, which uses `BrowserList`
 // and is therefore not available on Android. This class keeps track of existing
 // Browsers and their tab strips, and updates PageLiveState data with whether
 // each tab is currently active or not.
 class ActiveTabObserver : public TabStripModelObserver,
-                          public BrowserListObserver {
+                          public BrowserCollectionObserver {
  public:
   ActiveTabObserver() {
-    BrowserList::AddObserver(this);
-    for (Browser* browser : *BrowserList::GetInstance()) {
-      AddBrowserTabStripObservation(browser);
-    }
+    browser_collection_observation_.Observe(
+        GlobalBrowserCollection::GetInstance());
+    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+        [this](BrowserWindowInterface* browser) {
+          AddBrowserTabStripObservation(browser);
+          return true;
+        });
   }
 
-  ~ActiveTabObserver() override { BrowserList::RemoveObserver(this); }
+  ~ActiveTabObserver() override = default;
 
  private:
-  void AddBrowserTabStripObservation(Browser* browser) {
-    browser->tab_strip_model()->AddObserver(this);
+  void AddBrowserTabStripObservation(BrowserWindowInterface* browser) {
+    // TODO(crbug.com/452120900): TabStripModel auto-unregistered by dtor
+    browser->GetTabStripModel()->AddObserver(this);
   }
 
   // TabStripModelObserver:
@@ -65,32 +176,34 @@ class ActiveTabObserver : public TabStripModelObserver,
            change.GetInsert()->contents) {
         // Pinned tabs can be restored from previous session in pinned state
         // and hence won't trigger a pinned state changed event
+        PageLiveStateDecorator::SetIsPinnedTab(tab.contents,
+                                               tab.tab->IsPinned());
+      }
+    } else if (change.type() == TabStripModelChange::kReplaced) {
+      auto* replace = change.GetReplace();
+      if (replace->new_contents) {
         PageLiveStateDecorator::SetIsPinnedTab(
-            tab.contents, tab_strip_model->IsTabPinned(tab.index));
+            replace->new_contents,
+            tab_strip_model->IsTabPinned(replace->index));
       }
     }
   }
 
-  void TabPinnedStateChanged(TabStripModel* tab_strip_model,
-                             content::WebContents* contents,
-                             int index) override {
+  void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    PageLiveStateDecorator::SetIsPinnedTab(contents,
-                                           tab_strip_model->IsTabPinned(index));
+    PageLiveStateDecorator::SetIsPinnedTab(tab->GetContents(), tab->IsPinned());
   }
 
-  // BrowserListObserver:
-  void OnBrowserAdded(Browser* browser) override {
+  // BrowserCollectionObserver:
+  void OnBrowserCreated(BrowserWindowInterface* browser) override {
     AddBrowserTabStripObservation(browser);
   }
 
-  void OnBrowserRemoved(Browser* browser) override {
-    browser->tab_strip_model()->RemoveObserver(this);
-  }
-
+  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
+      browser_collection_observation_{this};
   SEQUENCE_CHECKER(sequence_checker_);
 };
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 // Listens to content::WebContentsObserver notifications for a given WebContents
@@ -167,9 +280,14 @@ PageLiveStateDecoratorHelper::PageLiveStateDecoratorHelper() {
       ->GetMediaStreamCaptureIndicator()
       ->AddObserver(this);
 
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(
+          chrome::android::kProcessRankPolicyAndroid)) {
+    active_tab_observer_ = std::make_unique<ActiveTabObserver>();
+  }
+#else
   active_tab_observer_ = std::make_unique<ActiveTabObserver>();
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_ANDROID)
 
   content::DevToolsAgentHost::AddObserver(this);
 }
@@ -212,6 +330,15 @@ void PageLiveStateDecoratorHelper::OnIsBeingMirroredChanged(
     bool is_being_mirrored) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   PageLiveStateDecorator::OnIsBeingMirroredChanged(contents, is_being_mirrored);
+}
+
+void PageLiveStateDecoratorHelper::OnIsCapturingTabChanged(
+    content::WebContents* contents,
+    bool is_capturing_tab) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Treat tab capturing the same as window capturing here.
+  PageLiveStateDecorator::OnIsCapturingWindowChanged(contents,
+                                                     is_capturing_tab);
 }
 
 void PageLiveStateDecoratorHelper::OnIsCapturingWindowChanged(
@@ -257,8 +384,6 @@ void PageLiveStateDecoratorHelper::OnPageNodeCreatedForWebContents(
   // Start observing the WebContents. See comment on
   // |first_web_contents_observer_| for lifetime management details.
   new WebContentsObserver(web_contents, this);
-  PageLiveStateDecorator::SetWasDiscarded(web_contents,
-                                          web_contents->WasDiscarded());
 }
 
 }  // namespace performance_manager

@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -14,14 +15,14 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_view_util.h"
 #include "base/time/time.h"
 #include "base/types/optional_ref.h"
-#include "crypto/sha2.h"
+#include "crypto/hash.h"
 #include "third_party/blink/public/common/common_export.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/interest_group/ad_display_size_utils.h"
@@ -88,18 +89,16 @@ void AppendReportingIdForSelectedReportingKeyKAnonKey(
     base::optional_ref<const std::string> reporting_id,
     std::string& k_anon_key) {
   if (!reporting_id.has_value()) {
-    base::StrAppend(&k_anon_key,
-                    {"\n", std::string_view("\x00\x00\x00\x00\x00", 5)});
+    base::StrAppend(
+        &k_anon_key,
+        {base::MakeStringViewWithNulChars("\n\x00\x00\x00\x00\x00")});
     return;
   }
 
   std::array<uint8_t, 4u> size_in_bytes =
       base::U32ToBigEndian(reporting_id->size());
-  base::StrAppend(
-      &k_anon_key,
-      {"\n", std::string_view("\x01", 1),
-       base::as_string_view(base::as_chars(base::span(size_in_bytes))),
-       *reporting_id});
+  base::StrAppend(&k_anon_key, {"\n\x01", base::as_string_view(size_in_bytes),
+                                *reporting_id});
 }
 
 std::string InternalPlainTextKAnonKeyForAdNameReporting(
@@ -557,6 +556,54 @@ size_t InterestGroup::EstimateSize() const {
   return size;
 }
 
+std::vector<std::string> InterestGroup::GetAllKAnonKeys() const {
+  std::vector<std::string> hashed_keys;
+
+  std::optional<int> max_selectable_kanon_keys;
+  if (base::FeatureList::IsEnabled(
+          features::
+              kFledgeLimitSelectableBuyerAndSellerReportingIdsFetchedFromKAnon)) {
+    max_selectable_kanon_keys =
+        features::
+            kFledgeSelectableBuyerAndSellerReportingIdsFetchedFromKAnonLimit
+                .Get();
+    if (*max_selectable_kanon_keys < 0) {
+      max_selectable_kanon_keys.reset();
+    }
+  }
+  if (ads.has_value() && bidding_url.has_value()) {
+    for (const auto& ad : *ads) {
+      hashed_keys.emplace_back(HashedKAnonKeyForAdNameReporting(
+          *this, ad,
+          /*selected_buyer_and_seller_reporting_id=*/std::nullopt));
+      if (base::FeatureList::IsEnabled(features::kFledgeAuctionDealSupport) &&
+          ad.selectable_buyer_and_seller_reporting_ids) {
+        size_t num_selectable_kanon_keys =
+            ad.selectable_buyer_and_seller_reporting_ids->size();
+        if (max_selectable_kanon_keys) {
+          num_selectable_kanon_keys =
+              std::min(num_selectable_kanon_keys,
+                       static_cast<size_t>(*max_selectable_kanon_keys));
+        }
+        for (size_t selectable_idx = 0;
+             selectable_idx < num_selectable_kanon_keys; ++selectable_idx) {
+          hashed_keys.emplace_back(HashedKAnonKeyForAdNameReporting(
+              *this, ad,
+              (*ad.selectable_buyer_and_seller_reporting_ids)[selectable_idx]));
+        }
+      }
+      hashed_keys.emplace_back(HashedKAnonKeyForAdBid(*this, ad.render_url()));
+    }
+  }
+  if (ad_components.has_value()) {
+    for (const auto& ad : *ad_components) {
+      hashed_keys.emplace_back(
+          HashedKAnonKeyForAdComponentBid(ad.render_url()));
+    }
+  }
+  return hashed_keys;
+}
+
 std::string_view InterestGroup::TrustedBiddingSignalsSlotSizeModeToString(
     TrustedBiddingSignalsSlotSizeMode slot_size_mode) {
   switch (slot_size_mode) {
@@ -581,7 +628,7 @@ std::string DEPRECATED_KAnonKeyForAdBid(
     const InterestGroup& group,
     const std::string& ad_url_from_gurl_spec) {
   DCHECK(group.ads);
-  DCHECK(base::Contains(
+  DCHECK(std::ranges::contains(
       *group.ads, ad_url_from_gurl_spec,
       [](const blink::InterestGroup::Ad& ad) { return ad.render_url(); }))
       << "No such ad: " << ad_url_from_gurl_spec;
@@ -593,14 +640,14 @@ std::string DEPRECATED_KAnonKeyForAdBid(
 std::string HashedKAnonKeyForAdBid(const url::Origin& owner,
                                    const GURL& bidding_url,
                                    const std::string& ad_url_from_gurl_spec) {
-  return crypto::SHA256HashString(
-      DEPRECATED_KAnonKeyForAdBid(owner, bidding_url, ad_url_from_gurl_spec));
+  return std::string(base::as_string_view(crypto::hash::Sha256(
+      DEPRECATED_KAnonKeyForAdBid(owner, bidding_url, ad_url_from_gurl_spec))));
 }
 
 std::string HashedKAnonKeyForAdBid(const InterestGroup& group,
                                    const std::string& ad_url_from_gurl_spec) {
-  return crypto::SHA256HashString(
-      DEPRECATED_KAnonKeyForAdBid(group, ad_url_from_gurl_spec));
+  return std::string(base::as_string_view(crypto::hash::Sha256(
+      DEPRECATED_KAnonKeyForAdBid(group, ad_url_from_gurl_spec))));
 }
 
 std::string HashedKAnonKeyForAdBid(const InterestGroup& group,
@@ -616,13 +663,13 @@ std::string DEPRECATED_KAnonKeyForAdComponentBid(
 
 std::string HashedKAnonKeyForAdComponentBid(
     const std::string& ad_url_from_gurl_spec) {
-  return crypto::SHA256HashString(
-      DEPRECATED_KAnonKeyForAdComponentBid(ad_url_from_gurl_spec));
+  return std::string(base::as_string_view(crypto::hash::Sha256(
+      DEPRECATED_KAnonKeyForAdComponentBid(ad_url_from_gurl_spec))));
 }
 
 std::string HashedKAnonKeyForAdComponentBid(const GURL& ad_url) {
-  return crypto::SHA256HashString(
-      DEPRECATED_KAnonKeyForAdComponentBid(ad_url.spec()));
+  return std::string(base::as_string_view(crypto::hash::Sha256(
+      DEPRECATED_KAnonKeyForAdComponentBid(ad_url.spec()))));
 }
 
 std::string HashedKAnonKeyForAdComponentBid(
@@ -636,7 +683,8 @@ std::string DEPRECATED_KAnonKeyForAdNameReporting(
     base::optional_ref<const std::string>
         selected_buyer_and_seller_reporting_id) {
   DCHECK(group.ads);
-  DCHECK(base::Contains(*group.ads, ad)) << "No such ad: " << ad.render_url();
+  DCHECK(std::ranges::contains(*group.ads, ad))
+      << "No such ad: " << ad.render_url();
   DCHECK(group.bidding_url);
   return InternalPlainTextKAnonKeyForAdNameReporting(
       group.owner, group.name, group.bidding_url.value_or(GURL()),
@@ -649,8 +697,8 @@ std::string HashedKAnonKeyForAdNameReporting(
     const blink::InterestGroup::Ad& ad,
     base::optional_ref<const std::string>
         selected_buyer_and_seller_reporting_id) {
-  return crypto::SHA256HashString(DEPRECATED_KAnonKeyForAdNameReporting(
-      group, ad, selected_buyer_and_seller_reporting_id));
+  return std::string(base::as_string_view(crypto::hash::Sha256(DEPRECATED_KAnonKeyForAdNameReporting(
+      group, ad, selected_buyer_and_seller_reporting_id))));
 }
 
 std::string HashedKAnonKeyForAdNameReportingWithoutInterestGroup(
@@ -662,9 +710,9 @@ std::string HashedKAnonKeyForAdNameReportingWithoutInterestGroup(
     base::optional_ref<const std::string> buyer_and_seller_reporting_id,
     base::optional_ref<const std::string>
         selected_buyer_and_seller_reporting_id) {
-  return crypto::SHA256HashString(InternalPlainTextKAnonKeyForAdNameReporting(
+  return std::string(base::as_string_view(crypto::hash::Sha256(InternalPlainTextKAnonKeyForAdNameReporting(
       interest_group_owner, interest_group_name, interest_group_bidding_url,
       ad_render_url, buyer_reporting_id, buyer_and_seller_reporting_id,
-      selected_buyer_and_seller_reporting_id));
+      selected_buyer_and_seller_reporting_id))));
 }
 }  // namespace blink

@@ -43,7 +43,11 @@
 #include "net/websockets/websocket_frame.h"  // for WebSocketFrameHeader::OpCode
 #include "net/websockets/websocket_handshake_request_info.h"
 #include "net/websockets/websocket_handshake_response_info.h"
+#include "services/network/local_network_access_checker.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/ip_address_space_util.h"
+#include "services/network/public/cpp/local_network_access_check_result.h"
+#include "services/network/public/mojom/url_loader_network_service_observer.mojom.h"
 #include "services/network/throttling/throttling_controller.h"
 #include "services/network/throttling/throttling_network_interceptor.h"
 #include "services/network/websocket_factory.h"
@@ -54,7 +58,7 @@ namespace {
 
 // What is considered a "small message" for the purposes of small message
 // reassembly.
-constexpr uint64_t kSmallMessageThreshhold = 1 << 16;
+constexpr uint64_t kSmallMessageThreshold = 1 << 16;
 
 // The capacity of the data pipe to use for received messages, in bytes. Optimal
 // value depends on the platform. |2^n - delta| is better than 2^n on Linux. See
@@ -140,8 +144,9 @@ class WebSocket::WebSocketEventHandler final
   // net::WebSocketEventInterface implementation
 
   void OnCreateURLRequest(net::URLRequest* url_request) override;
-  void OnURLRequestConnected(net::URLRequest* request,
-                             const net::TransportInfo& info) override;
+  int OnURLRequestConnected(net::URLRequest* request,
+                            const net::TransportInfo& info,
+                            net::CompletionOnceCallback callback) override;
   void OnAddChannelResponse(
       std::unique_ptr<net::WebSocketHandshakeResponseInfo> response,
       const std::string& selected_subprotocol,
@@ -195,22 +200,95 @@ void WebSocket::WebSocketEventHandler::OnCreateURLRequest(
                            std::make_unique<UnownedPointer>(impl_));
   if (impl_->throttling_profile_id_) {
     impl_->frame_interceptor_ = std::make_unique<WebSocketInterceptor>(
-        url_request->net_log().source().id, impl_->throttling_profile_id_);
+        url_request->net_log().source().id, url_request->url(),
+        impl_->throttling_profile_id_);
   }
 }
 
-void WebSocket::WebSocketEventHandler::OnURLRequestConnected(
+int WebSocket::WebSocketEventHandler::OnURLRequestConnected(
     net::URLRequest* request,
-    const net::TransportInfo& info) {
+    const net::TransportInfo& info,
+    net::CompletionOnceCallback callback) {
+  // Grab Metrics first, then do actual LNA checks.
   if (impl_->url_loader_network_observer_) {
-    mojom::IPAddressSpace ip_address_space =
-        TransportInfoToIPAddressSpace(info);
-    if (ip_address_space == network::mojom::IPAddressSpace::kLocal ||
-        ip_address_space == network::mojom::IPAddressSpace::kPrivate) {
-      impl_->url_loader_network_observer_->OnWebSocketConnectedToPrivateNetwork(
-          ip_address_space);
-    }
+    impl_->url_loader_network_observer_->OnWebSocketConnectedToLocalNetwork(
+        request->url(), TransportInfoToIPAddressSpace(info));
   }
+
+  // Currently this function only does LNA checks, so if those are not enabled,
+  // return net::OK and skip the rest.
+  if (!base::FeatureList::IsEnabled(
+          features::kLocalNetworkAccessChecksWebSockets)) {
+    return net::OK;
+  }
+
+  // required_ip_address_space is always kUnknown as websockets API doesn't have
+  // a targetAddressSpace parameter like fetch() does to bypass mixed content
+  // checks.
+  LocalNetworkAccessChecker checker(
+      request->url(), request->initiator(),
+      /*required_ip_address_space=*/network::mojom::IPAddressSpace::kUnknown,
+      impl_->client_security_state_.get(), impl_->options_);
+
+  LocalNetworkAccessCheckResult check_result = checker.Check(info);
+  std::optional<mojom::CorsError> cors_error =
+      LocalNetworkAccessCheckResultToCorsError(check_result);
+  if (!cors_error.has_value()) {
+    return net::OK;
+  }
+
+  if (impl_->url_loader_network_observer_ &&
+      check_result == LocalNetworkAccessCheckResult::kLNAPermissionRequired) {
+    impl_->url_loader_network_observer_->OnLocalNetworkAccessPermissionRequired(
+        MapTransportTypeToMojomTransportType(info.type),
+        *checker.ResponseAddressSpace(),
+        base::BindOnce(
+            [](base::WeakPtr<WebSocket> weak_self,
+               const net::NetLogWithSource& net_log,
+               const mojom::TransportType transport_type,
+               const mojom::IPAddressSpace address_space,
+               net::CompletionOnceCallback callback,
+               mojom::LocalNetworkAccessResult result) {
+              if (!weak_self) {
+                // Checking the weak ptr not to call the `callback` after
+                // `this` is destructed. This is needed because the
+                // observer's pipe may outlive `this` and the owner
+                // `WebSocket`.
+                return;
+              }
+
+              net_log.AddEvent(
+                  net::NetLogEventType::
+                      LOCAL_NETWORK_ACCESS_PERMISSION_REQUESTED,
+                  [&] {
+                    return base::DictValue()
+                        .Set("address_space",
+                             IPAddressSpaceToStringPiece(address_space))
+                        .Set("transport_type",
+                             TransportTypeToStringPiece(transport_type))
+                        .Set("result",
+                             LocalNetworkAccessResultToStringPiece(result));
+                  });
+              // Note: The WebSocket handshake request is made with cache mode
+              // "no-store", so they are never cached and this code doesn't
+              // need to handle a kRetryDueToCache result. See
+              // https://websockets.spec.whatwg.org/#websocket-opening-handshake
+              std::move(callback).Run(
+                  result == mojom::LocalNetworkAccessResult::kGranted
+                      ? net::OK
+                      : net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS);
+            },
+            impl_->weak_ptr_factory_.GetWeakPtr(), request->net_log(),
+            MapTransportTypeToMojomTransportType(info.type),
+            *checker.ResponseAddressSpace(), std::move(callback)
+
+                ));
+    return net::ERR_IO_PENDING;
+  }
+
+  // Otherwise, if there was a Local Network Access CORS error, block by
+  // default.
+  return net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS;
 }
 
 void WebSocket::WebSocketEventHandler::OnAddChannelResponse(
@@ -424,11 +502,11 @@ WebSocket::WebSocket(
     WebSocketFactory* factory,
     const GURL& url,
     const std::vector<std::string>& requested_protocols,
-    const net::SiteForCookies& site_for_cookies,
     net::StorageAccessApiStatus storage_access_api_status,
     const net::IsolationInfo& isolation_info,
     std::vector<mojom::HttpHeaderPtr> additional_headers,
     const url::Origin& origin,
+    network::mojom::ClientSecurityStatePtr client_security_state,
     uint32_t options,
     net::NetworkTrafficAnnotationTag traffic_annotation,
     HasRawHeadersAccess has_raw_headers_access,
@@ -451,7 +529,7 @@ WebSocket::WebSocket(
       options_(options),
       traffic_annotation_(traffic_annotation),
       origin_(std::move(origin)),
-      site_for_cookies_(site_for_cookies),
+      client_security_state_(std::move(client_security_state)),
       isolation_info_(isolation_info),
       has_raw_headers_access_(has_raw_headers_access),
       writable_watcher_(FROM_HERE,
@@ -478,19 +556,18 @@ WebSocket::WebSocket(
   }
   handshake_client_.set_disconnect_handler(base::BindOnce(
       &WebSocket::OnConnectionError, base::Unretained(this), FROM_HERE));
+
   if (delay_.is_positive()) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&WebSocket::AddChannel, weak_ptr_factory_.GetWeakPtr(),
-                       url, requested_protocols, site_for_cookies,
-                       storage_access_api_status, isolation_info,
-                       std::move(additional_headers)),
+                       url, requested_protocols, storage_access_api_status,
+                       isolation_info, std::move(additional_headers)),
         delay_);
     return;
   }
-  AddChannel(url, requested_protocols, site_for_cookies,
-             storage_access_api_status, isolation_info,
-             std::move(additional_headers));
+  AddChannel(url, requested_protocols, storage_access_api_status,
+             isolation_info, std::move(additional_headers));
 }
 
 WebSocket::~WebSocket() {
@@ -519,7 +596,7 @@ void WebSocket::SendMessage(mojom::WebSocketMessageType type,
   }
   DCHECK(IsKnownEnumValue(type));
 
-  const bool do_not_fragment = data_length <= kSmallMessageThreshhold;
+  const bool do_not_fragment = data_length <= kSmallMessageThreshold;
 
   pending_send_data_frames_.emplace(type, data_length, do_not_fragment);
 
@@ -564,7 +641,7 @@ bool WebSocket::AllowCookies(const GURL& url) const {
     return true;
   }
   return net::StaticCookiePolicy(policy).CanAccessCookies(
-             url, site_for_cookies_) == net::OK;
+             url, isolation_info_.site_for_cookies()) == net::OK;
 }
 
 bool WebSocket::RevokeIfNonceMatches(const base::UnguessableToken& nonce) {
@@ -604,10 +681,11 @@ int WebSocket::OnHeadersReceived(
     net::CompletionOnceCallback callback,
     const net::HttpResponseHeaders* original_response_headers,
     scoped_refptr<net::HttpResponseHeaders>* override_response_headers,
-    std::optional<GURL>* preserve_fragment_on_redirect_url) {
+    std::optional<GURL>* preserve_fragment_on_redirect_url,
+    const std::optional<net::SSLInfo>& ssl_info) {
   if (header_client_) {
     header_client_->OnHeadersReceived(
-        original_response_headers->raw_headers(), net::IPEndPoint(),
+        original_response_headers->raw_headers(), net::IPEndPoint(), ssl_info,
         base::BindOnce(&WebSocket::OnHeadersReceivedComplete,
                        weak_ptr_factory_.GetWeakPtr(), std::move(callback),
                        override_response_headers,
@@ -636,15 +714,13 @@ void WebSocket::OnConnectionError(const base::Location& set_from) {
 void WebSocket::AddChannel(
     const GURL& socket_url,
     const std::vector<std::string>& requested_protocols,
-    const net::SiteForCookies& site_for_cookies,
     net::StorageAccessApiStatus storage_access_api_status,
     const net::IsolationInfo& isolation_info,
     std::vector<mojom::HttpHeaderPtr> additional_headers) {
   DVLOG(3) << "WebSocket::AddChannel @" << reinterpret_cast<void*>(this)
            << " socket_url=\"" << socket_url << "\" requested_protocols=\""
            << base::JoinString(requested_protocols, ", ") << "\" origin=\""
-           << origin_ << "\" site_for_cookies=\""
-           << site_for_cookies.ToDebugString()
+           << origin_ << "\" isolation_info=\"" << isolation_info.DebugString()
            << "\" storage_access_api_status="
            << static_cast<int>(storage_access_api_status);
 
@@ -669,9 +745,8 @@ void WebSocket::AddChannel(
     }
   }
   channel_->SendAddChannelRequest(socket_url, requested_protocols, origin_,
-                                  site_for_cookies, storage_access_api_status,
-                                  isolation_info, headers_to_pass,
-                                  traffic_annotation_);
+                                  storage_access_api_status, isolation_info,
+                                  headers_to_pass, traffic_annotation_);
 }
 
 void WebSocket::OnWritable(MojoResult result,

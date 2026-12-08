@@ -6,7 +6,6 @@ import 'chrome://shimless-rma/shimless_rma.js';
 
 import {CrButtonElement} from 'chrome://resources/ash/common/cr_elements/cr_button/cr_button.js';
 import {CrDialogElement} from 'chrome://resources/ash/common/cr_elements/cr_dialog/cr_dialog.js';
-import {loadTimeData} from 'chrome://resources/ash/common/load_time_data.m.js';
 import {strictQuery} from 'chrome://resources/ash/common/typescript_utils/strict_query.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {FakeShimlessRmaService} from 'chrome://shimless-rma/fake_shimless_rma_service.js';
@@ -56,7 +55,6 @@ suite('shimless3pDiagTest', function() {
     hasDisabledAllButtons = false;
     isAllButtonsDisabled = false;
 
-    loadTimeData.overrideValues({'3pDiagnosticsEnabled': true});
     service.setGet3pDiagnosticsProviderResult(providerName);
     service.setInstallable3pDiagnosticsAppPath(null);
     service.setInstallLastFound3pDiagnosticsApp(null);
@@ -147,18 +145,6 @@ suite('shimless3pDiagTest', function() {
     assert(component);
   });
 
-  // Verify 3p diag is disabled by flag.
-  test('3pDiagIsDisabledByFlag', async () => {
-    loadTimeData.overrideValues({'3pDiagnosticsEnabled': false});
-    await initialize();
-
-    assert(component);
-    component.launch3pDiagnostics();
-
-    await flushTasks();
-    assertFalse(hasDisabledAllButtons);
-  });
-
   // If provider is not yet fetched, should not trigger the launch.
   test('ProviderIsNotYetFetched', async () => {
     // Set a delay to simulate the provider is not yet fetched. We don't
@@ -197,16 +183,16 @@ suite('shimless3pDiagTest', function() {
     await flushTasks();
     assertTrue(isDialogOpen('#shimless3pDiagErrorDialog'));
     assertEquals(
-         'Google diagnostics app is not installed',
+        'Google diagnostics app is not installed',
         strictQuery(
             '#shimless3pDiagErrorDialogTitle', component.shadowRoot,
             HTMLElement)
-            .textContent!.trim());
+            .textContent.trim());
     assertEquals(
         'Check with the device manufacturer',
         strictQuery(
             '#shimless3pDiagErrorDialogBody', component.shadowRoot, HTMLElement)
-            .textContent!.trim());
+            .textContent.trim());
 
     await clickButton('#shimless3pDiagErrorDialogButton');
     assertFalse(isDialogOpen('#shimless3pDiagErrorDialog'));
@@ -230,12 +216,12 @@ suite('shimless3pDiagTest', function() {
         strictQuery(
             '#shimless3pDiagErrorDialogTitle', component.shadowRoot,
             HTMLElement)
-            .textContent!.trim());
+            .textContent.trim());
     assertEquals(
         'Try installing the app again',
         strictQuery(
             '#shimless3pDiagErrorDialogBody', component.shadowRoot, HTMLElement)
-            .textContent!.trim());
+            .textContent.trim());
 
     await clickButton('#shimless3pDiagErrorDialogButton');
     assertFalse(isDialogOpen('#shimless3pDiagErrorDialog'));
@@ -348,13 +334,13 @@ suite('shimless3pDiagTest', function() {
         strictQuery(
             '#shimless3pDiagFindInstallableDialogTitle', component.shadowRoot,
             HTMLElement)
-            .textContent!.trim());
+            .textContent.trim());
     assertEquals(
         'There is an installable app at /fake/installable.swbn',
         strictQuery(
             '#shimless3pDiagFindInstallableDialogBody', component.shadowRoot,
             HTMLElement)
-            .textContent!.trim());
+            .textContent.trim());
 
     await clickButton('#shimless3pDiagFindInstallableDialogSkipButton');
     await flushTasks();
@@ -364,12 +350,12 @@ suite('shimless3pDiagTest', function() {
         strictQuery(
             '#shimless3pDiagErrorDialogTitle', component.shadowRoot,
             HTMLElement)
-            .textContent!.trim());
+            .textContent.trim());
     assertEquals(
         'Check with the device manufacturer',
         strictQuery(
             '#shimless3pDiagErrorDialogBody', component.shadowRoot, HTMLElement)
-            .textContent!.trim());
+            .textContent.trim());
 
     await clickButton('#shimless3pDiagErrorDialogButton');
     assertFalse(isDialogOpen('#shimless3pDiagErrorDialog'));
@@ -442,13 +428,13 @@ suite('shimless3pDiagTest', function() {
           strictQuery(
               '#shimless3pDiagErrorDialogTitle', component.shadowRoot,
               HTMLElement)
-              .textContent!.trim());
+              .textContent.trim());
       assertEquals(
           'Check with the device manufacturer',
           strictQuery(
               '#shimless3pDiagErrorDialogBody', component.shadowRoot,
               HTMLElement)
-              .textContent!.trim());
+              .textContent.trim());
 
       await clickButton('#shimless3pDiagErrorDialogButton');
       assertFalse(isDialogOpen('#shimless3pDiagErrorDialog'));
@@ -492,13 +478,13 @@ suite('shimless3pDiagTest', function() {
           strictQuery(
               '#shimless3pDiagReviewPermissionDialogTitle',
               component.shadowRoot, HTMLElement)
-              .textContent!.trim());
+              .textContent.trim());
       assertDeepEquals(
           ['It can:', 'Run diagnostics test', 'Get device info', ''],
           strictQuery(
               '#shimless3pDiagReviewPermissionDialogMessage span',
               component.shadowRoot, HTMLElement)
-              .textContent!.split('\n')
+              .textContent.split('\n')
               .map(line => line.trim()));
 
       assert(dialogAction instanceof Function);

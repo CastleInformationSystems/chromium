@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/css/font_face_set.h"
 
+#include "base/task/single_thread_task_runner.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_font_face_set_load_status.h"
 #include "third_party/blink/renderer/core/css/font_face_cache.h"
@@ -12,6 +13,7 @@
 #include "third_party/blink/renderer/platform/fonts/font.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
 
@@ -28,8 +30,8 @@ void FontFaceSet::HandlePendingEventsAndPromisesSoon() {
       pending_task_queued_ = true;
       context->GetTaskRunner(TaskType::kFontLoading)
           ->PostTask(FROM_HERE,
-                     WTF::BindOnce(&FontFaceSet::HandlePendingEventsAndPromises,
-                                   WrapPersistent(this)));
+                     BindOnce(&FontFaceSet::HandlePendingEventsAndPromises,
+                              WrapPersistent(this)));
     }
   }
 }
@@ -202,11 +204,11 @@ ScriptPromise<IDLSequence<FontFace>> FontFaceSet::load(
         script_state,
         MakeGarbageCollected<DOMException>(
             DOMExceptionCode::kSyntaxError,
-            "Could not resolve '" + font_string + "' as a font."));
+            StrCat({"Could not resolve '", font_string, "' as a font."})));
   }
 
   FontFaceCache* font_face_cache = GetFontSelector()->GetFontFaceCache();
-  FontFaceArray* faces = MakeGarbageCollected<FontFaceArray>();
+  FontFaceArray faces = FontFaceArray();
   for (const FontFamily* f = &font->GetFontDescription().Family(); f;
        f = f->Next()) {
     if (f->FamilyIsGeneric()) {
@@ -215,12 +217,12 @@ ScriptPromise<IDLSequence<FontFace>> FontFaceSet::load(
     CSSSegmentedFontFace* segmented_font_face =
         font_face_cache->Get(font->GetFontDescription(), f->FamilyName());
     if (segmented_font_face) {
-      segmented_font_face->Match(text, faces);
+      segmented_font_face->Match(text, &faces);
     }
   }
 
   auto* resolver =
-      MakeGarbageCollected<LoadFontPromiseResolver>(faces, script_state);
+      MakeGarbageCollected<LoadFontPromiseResolver>(&faces, script_state);
   auto promise = resolver->Promise();
   // After this, resolver->promise() may return null.
   resolver->LoadFonts();
@@ -238,7 +240,7 @@ bool FontFaceSet::check(const String& font_string,
   if (!font) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kSyntaxError,
-        "Could not resolve '" + font_string + "' as a font.");
+        StrCat({"Could not resolve '", font_string, "' as a font."}));
     return false;
   }
 
@@ -322,8 +324,7 @@ void FontFaceSet::LoadFontPromiseResolver::Trace(Visitor* visitor) const {
 }
 
 bool FontFaceSet::IterationSource::FetchNextItem(ScriptState*,
-                                                 FontFace*& value,
-                                                 ExceptionState&) {
+                                                 FontFace*& value) {
   if (font_faces_.size() <= index_) {
     return false;
   }
@@ -332,8 +333,7 @@ bool FontFaceSet::IterationSource::FetchNextItem(ScriptState*,
 }
 
 FontFaceSetIterable::IterationSource* FontFaceSet::CreateIterationSource(
-    ScriptState*,
-    ExceptionState&) {
+    ScriptState*) {
   // Setlike should iterate each item in insertion order, and items should
   // be keep on up to date. But since blink does not have a way to hook up CSS
   // modification, take a snapshot here, and make it ordered as follows.

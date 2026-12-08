@@ -5,18 +5,22 @@
 #include "chrome/browser/ui/views/send_tab_to_self/send_tab_to_self_toolbar_bubble_view.h"
 
 #include "base/feature_list.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
-#include "chrome/browser/send_tab_to_self/receiving_ui_handler_registry.h"
+#include "chrome/browser/send_tab_to_self/send_tab_to_self_client_service.h"
+#include "chrome/browser/send_tab_to_self/send_tab_to_self_client_service_factory.h"
+#include "chrome/browser/send_tab_to_self/send_tab_to_self_util.h"
 #include "chrome/browser/sync/send_tab_to_self_sync_service_factory.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/send_tab_to_self/send_tab_to_self_toolbar_icon_controller.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/send_tab_to_self/send_tab_to_self_toolbar_icon_view.h"
-#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_controller.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/send_tab_to_self/features.h"
@@ -31,17 +35,19 @@
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/layout/flex_layout_types.h"
+#include "url/origin.h"
 
 namespace send_tab_to_self {
 
 // static
 SendTabToSelfToolbarBubbleView* SendTabToSelfToolbarBubbleView::CreateBubble(
-    const Browser* browser,
-    View* parent,
+    BrowserWindowInterface& browser,
+    views::BubbleAnchor anchor,
     const SendTabToSelfEntry& entry,
-    base::OnceCallback<void(NavigateParams*)> navigate_callback) {
+    base::OnceCallback<base::WeakPtr<content::NavigationHandle>(
+        NavigateParams*)> navigate_callback) {
   SendTabToSelfToolbarBubbleView* bubble_view =
-      new SendTabToSelfToolbarBubbleView(browser, parent, entry,
+      new SendTabToSelfToolbarBubbleView(browser, anchor, entry,
                                          std::move(navigate_callback));
   // The widget is owned by the views system.
   views::Widget* widget =
@@ -53,12 +59,12 @@ SendTabToSelfToolbarBubbleView* SendTabToSelfToolbarBubbleView::CreateBubble(
 SendTabToSelfToolbarBubbleView::~SendTabToSelfToolbarBubbleView() = default;
 
 SendTabToSelfToolbarBubbleView::SendTabToSelfToolbarBubbleView(
-    const Browser* browser,
-    View* parent,
+    BrowserWindowInterface& browser,
+    views::BubbleAnchor anchor,
     const SendTabToSelfEntry& entry,
-    base::OnceCallback<void(NavigateParams*)> navigate_callback)
-    : views::BubbleDialogDelegateView(parent, views::BubbleBorder::TOP_RIGHT),
-      toolbar_button_(parent),
+    base::OnceCallback<base::WeakPtr<content::NavigationHandle>(
+        NavigateParams*)> navigate_callback)
+    : views::BubbleDialogDelegateView(anchor, views::BubbleBorder::TOP_RIGHT),
       navigate_callback_(std::move(navigate_callback)),
       browser_(browser),
       title_(entry.GetTitle()),
@@ -134,13 +140,26 @@ SendTabToSelfToolbarBubbleView::SendTabToSelfToolbarBubbleView(
 
 void SendTabToSelfToolbarBubbleView::OpenInNewTab() {
   opened_ = true;
-  NavigateParams params(browser_->profile(), url_, ui::PAGE_TRANSITION_LINK);
+  NavigateParams params(browser_->GetProfile(), url_, ui::PAGE_TRANSITION_LINK);
   params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
-  params.window_action = NavigateParams::SHOW_WINDOW;
-  std::move(navigate_callback_).Run(&params);
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
+  base::WeakPtr<content::NavigationHandle> handle =
+      std::move(navigate_callback_).Run(&params);
+
+  if (handle &&
+      base::FeatureList::IsEnabled(kSendTabToSelfPropagateFormFields)) {
+    const SendTabToSelfEntry* entry =
+        SendTabToSelfSyncServiceFactory::GetForProfile(browser_->GetProfile())
+            ->GetSendTabToSelfModel()
+            ->GetEntryByGUID(guid_);
+    if (entry) {
+      FillWebContents(params.navigated_or_inserted_contents,
+                      url::Origin::Create(url_), entry->GetPageContext());
+    }
+  }
 
   GetWidget()->Close();
-  LogNotificationOpened();
+  send_tab_to_self::RecordNotificationOpened();
 }
 
 void SendTabToSelfToolbarBubbleView::Timeout() {
@@ -150,21 +169,20 @@ void SendTabToSelfToolbarBubbleView::Timeout() {
 
 void SendTabToSelfToolbarBubbleView::Hide() {
   if (!opened_) {
-    LogNotificationDismissed();
+    send_tab_to_self::RecordNotificationDismissed();
   }
-  send_tab_to_self::ReceivingUiHandlerRegistry::GetInstance()
-      ->GetToolbarButtonControllerForProfile(browser_->profile())
+  SendTabToSelfClientServiceFactory::GetForProfile(browser_->GetProfile())
+      ->GetReceivingUiHandler()
       ->DismissEntries(std::vector<std::string>({guid_}));
-  auto* container = BrowserView::GetBrowserViewForBrowser(browser_)
-                        ->toolbar()
-                        ->pinned_toolbar_actions_container();
-  container->ShowActionEphemerallyInToolbar(kActionSendTabToSelf, false);
+  PinnedToolbarActionsController* controller =
+      browser_->GetFeatures().pinned_toolbar_actions_controller();
+  controller->ShowActionEphemerallyInToolbar(kActionSendTabToSelf, false);
 }
 
 void SendTabToSelfToolbarBubbleView::ReplaceEntry(
     const SendTabToSelfEntry& new_entry) {
   auto* model =
-      SendTabToSelfSyncServiceFactory::GetForProfile(browser_->profile())
+      SendTabToSelfSyncServiceFactory::GetForProfile(browser_->GetProfile())
           ->GetSendTabToSelfModel();
   model->DismissEntry(guid_);
 
@@ -175,18 +193,6 @@ void SendTabToSelfToolbarBubbleView::ReplaceEntry(
       IDS_TOOLBAR_BUTTON_SEND_TAB_TO_SELF_FROM_DEVICE,
       base::UTF8ToUTF16(new_entry.GetDeviceName())));
   guid_ = new_entry.GetGUID();
-}
-
-void SendTabToSelfToolbarBubbleView::LogNotificationOpened() {
-  send_tab_to_self::ReceivingUiHandlerRegistry::GetInstance()
-      ->GetToolbarButtonControllerForProfile(browser_->profile())
-      ->LogNotificationOpened();
-}
-
-void SendTabToSelfToolbarBubbleView::LogNotificationDismissed() {
-  send_tab_to_self::ReceivingUiHandlerRegistry::GetInstance()
-      ->GetToolbarButtonControllerForProfile(browser_->profile())
-      ->LogNotificationDismissed();
 }
 
 BEGIN_METADATA(SendTabToSelfToolbarBubbleView)

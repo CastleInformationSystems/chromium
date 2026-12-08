@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/callback.h"
 #include "base/run_loop.h"
 #include "base/test/bind.h"
@@ -87,6 +88,7 @@ class Requester : public ServiceEndpointRequest::Delegate {
   // ServiceEndpointRequest::Delegate overrides:
 
   void OnServiceEndpointsUpdated() override {
+    ++on_updated_call_count_;
     if (on_updated_callback_) {
       std::move(on_updated_callback_).Run();
     }
@@ -157,13 +159,15 @@ class Requester : public ServiceEndpointRequest::Delegate {
     return finished_endpoints_;
   }
 
+  size_t on_updated_call_count() const { return on_updated_call_count_; }
+
  private:
   void SetFinishedResult(int rv) {
     CHECK(!finished_result_);
     finished_result_ = rv;
 
     if (request_) {
-      finished_endpoints_ = request_->GetEndpointResults();
+      finished_endpoints_ = base::ToVector(request_->GetEndpointResults());
     }
   }
 
@@ -171,6 +175,8 @@ class Requester : public ServiceEndpointRequest::Delegate {
 
   std::optional<int> finished_result_;
   std::vector<ServiceEndpoint> finished_endpoints_;
+
+  size_t on_updated_call_count_ = 0;
 
   base::OnceClosure wait_for_finished_callback_;
   base::OnceClosure on_updated_callback_;
@@ -291,6 +297,25 @@ class HostResolverServiceEndpointRequestTest
     SetDnsRules(std::move(rules));
   }
 
+  // Adds A, AAAA, and HTTPS records for `host` without delay.
+  void UseHttpsNonDelayedDnsRules(const std::string& host) {
+    MockDnsClientRuleList rules;
+    AddDnsRule(&rules, host, dns_protocol::kTypeA,
+               MockDnsClientRule::ResultType::kOk, /*delay=*/false);
+    AddDnsRule(&rules, host, dns_protocol::kTypeAAAA,
+               MockDnsClientRule::ResultType::kOk, /*delay=*/false);
+
+    std::vector<DnsResourceRecord> records = {
+        BuildTestHttpsServiceRecord(host, /*priority=*/1, /*service_name=*/".",
+                                    /*params=*/{})};
+    rules.emplace_back(host, dns_protocol::kTypeHttps,
+                       /*secure=*/false,
+                       MockDnsClientRule::Result(BuildTestDnsResponse(
+                           host, dns_protocol::kTypeHttps, records)),
+                       /*delay=*/false);
+    SetDnsRules(std::move(rules));
+  }
+
   void UseHttpsDelayedDnsRules(const std::string& host) {
     MockDnsClientRuleList rules;
     AddDnsRule(&rules, host, dns_protocol::kTypeA,
@@ -309,18 +334,22 @@ class HostResolverServiceEndpointRequestTest
     SetDnsRules(std::move(rules));
   }
 
-  std::unique_ptr<ServiceEndpointRequest> CreateRequest(
-      std::string_view host,
-      ResolveHostParameters parameters = ResolveHostParameters()) {
-    return resolver_->CreateServiceEndpointRequest(
-        url::SchemeHostPort(GURL(host)), NetworkAnonymizationKey(),
-        NetLogWithSource(), std::move(parameters), resolve_context_.get());
-  }
-
   Requester CreateRequester(
       std::string_view host,
       ResolveHostParameters parameters = ResolveHostParameters()) {
-    return Requester(CreateRequest(host, std::move(parameters)));
+    return Requester(resolver_->CreateServiceEndpointRequest(
+        HostResolver::Host(url::SchemeHostPort(GURL(host))),
+        NetworkAnonymizationKey(), net_log_with_source_, std::move(parameters),
+        resolve_context_.get()));
+  }
+
+  Requester CreateSchemelessRequester(
+      HostPortPair host_port_pair,
+      ResolveHostParameters parameters = ResolveHostParameters()) {
+    return Requester(resolver_->CreateServiceEndpointRequest(
+        HostResolver::Host(std::move(host_port_pair)),
+        NetworkAnonymizationKey(), net_log_with_source_, std::move(parameters),
+        resolve_context_.get()));
   }
 
   LegacyRequester CreateLegacyRequester(std::string_view host) {
@@ -340,6 +369,11 @@ class HostResolverServiceEndpointRequestTest
     PopulateCache(key, std::move(endpoints));
   }
 
+  void AdvanceTickClockToExpirePopulatedCacheEntries() {
+    // PopulateCache() uses kDefaultTtl for TTL.
+    FastForwardBy(kDefaultTtl);
+  }
+
  private:
   base::test::ScopedFeatureList feature_list_;
 
@@ -352,6 +386,11 @@ class HostResolverServiceEndpointRequestTest
   // examine recorded events since we may change events and we don't provide
   // stable event recordings.
   RecordingNetLogObserver net_log_observer_;
+
+  // Use an actual NetLogWithSource instance so that we can see NetLog events
+  // when `--log-net-log` is specified.
+  NetLogWithSource net_log_with_source_{
+      NetLogWithSource::Make(NetLog::Get(), NetLogSourceType::NONE)};
 };
 
 TEST_F(HostResolverServiceEndpointRequestTest, NameNotResolved) {
@@ -394,12 +433,69 @@ TEST_F(HostResolverServiceEndpointRequestTest, KillDnsTask) {
   requester.WaitForOnUpdated();
 
   // Simulate the case when the preference or policy has disabled the insecure
-  // DNS client causing AbortInsecureDnsTasks.
+  // DNS client causing AbortInsecureDnsTasks. The request falls back to
+  // SystemTask, which doesn't resolve the destination.
   resolver_->SetInsecureDnsClientEnabled(
       /*enabled=*/false, /*additional_dns_types_enabled=*/false);
   ASSERT_TRUE(requester.request()->GetEndpointResults().empty());
   ASSERT_TRUE(requester.request()->GetDnsAliasResults().empty());
-  ASSERT_TRUE(requester.request()->EndpointsCryptoReady());
+  ASSERT_FALSE(requester.request()->EndpointsCryptoReady());
+
+  requester.WaitForFinished();
+  EXPECT_THAT(requester.finished_result(),
+              Optional(IsError(ERR_NAME_NOT_RESOLVED)));
+  ASSERT_TRUE(requester.request()->GetEndpointResults().empty());
+  ASSERT_TRUE(requester.request()->GetDnsAliasResults().empty());
+  ASSERT_FALSE(requester.request()->EndpointsCryptoReady());
+}
+
+// Test that When an HostResolverManager::Job associated with a request kills
+// an insecure DnsTask and falls back to a secure DnsTask, the request
+// maintains intermediate endpoint results from the secure DnsTask.
+TEST_F(HostResolverServiceEndpointRequestTest, KillDnsTaskFallbackSecure) {
+  // Set to kAutomatic to attempt an insecure DnsTask first then falls back to
+  // a secure DnsTask.
+  set_secure_dns_mode(SecureDnsMode::kAutomatic);
+
+  MockDnsClientRuleList rules;
+  AddDnsRule(&rules, "host", dns_protocol::kTypeA,
+             MockDnsClientRule::ResultType::kOk, /*delay=*/false);
+  AddDnsRule(&rules, "host", dns_protocol::kTypeAAAA,
+             MockDnsClientRule::ResultType::kOk, /*delay=*/true);
+  AddSecureDnsRule(&rules, "host", dns_protocol::kTypeA,
+                   MockDnsClientRule::ResultType::kOk, /*delay=*/false);
+  AddSecureDnsRule(&rules, "host", dns_protocol::kTypeAAAA,
+                   MockDnsClientRule::ResultType::kOk, /*delay=*/true);
+  SetDnsRules(std::move(rules));
+
+  proc_->SignalMultiple(1u);
+
+  ResolveHostParameters parameters;
+  // Set HostResolverSource to DNS to disable SystemTask.
+  parameters.source = HostResolverSource::DNS;
+  Requester requester = CreateRequester("https://host", std::move(parameters));
+  int rv = requester.Start();
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+  requester.WaitForOnUpdated();
+
+  // Simulate the case when the preference or policy has disabled the insecure
+  // DNS client causing AbortInsecureDnsTasks, triggering secure DNS task as
+  // fallback.
+  resolver_->SetInsecureDnsClientEnabled(
+      /*enabled=*/false, /*additional_dns_types_enabled=*/false);
+
+  EXPECT_THAT(requester.request()->GetEndpointResults(),
+              ElementsAre(ExpectServiceEndpoint(
+                  ElementsAre(MakeIPEndPoint("127.0.0.1", 443)),
+                  /*ipv6_endpoints_matcher=*/IsEmpty())));
+
+  mock_dns_client_->CompleteDelayedTransactions();
+
+  EXPECT_THAT(*requester.finished_result(), IsOk());
+  EXPECT_THAT(requester.request()->GetEndpointResults(),
+              ElementsAre(ExpectServiceEndpoint(
+                  ElementsAre(MakeIPEndPoint("127.0.0.1", 443)),
+                  ElementsAre(MakeIPEndPoint("::1", 443)))));
 }
 
 TEST_F(HostResolverServiceEndpointRequestTest, Ok) {
@@ -688,7 +784,7 @@ TEST_F(HostResolverServiceEndpointRequestTest, HttpsSlow) {
               ElementsAre(MakeIPEndPoint("::1", 443)),
               ConnectionEndpointMetadata(
                   /*supported_protocol_alpns=*/{"http/1.1"},
-                  /*ech_config_list=*/{}, std::string("https_slow_ok"))),
+                  /*ech_config_list=*/{}, std::string("https_slow_ok"), {})),
           // Non-SVCB endpoints.
           ExpectServiceEndpoint(ElementsAre(MakeIPEndPoint("127.0.0.1", 443)),
                                 ElementsAre(MakeIPEndPoint("::1", 443)))));
@@ -1217,7 +1313,7 @@ TEST_F(HostResolverServiceEndpointRequestTest, StaleOnlyAllowedAsIntermediate) {
   std::vector<IPEndPoint> stale_endpoints = {stale_endpoint1, stale_endpoint2};
 
   PopulateCacheForUrl("https://4slow_ok", stale_endpoints);
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
 
   ResolveHostParameters parameters;
   parameters.cache_usage = HostResolver::ResolveHostParameters::CacheUsage::
@@ -1243,6 +1339,39 @@ TEST_F(HostResolverServiceEndpointRequestTest, StaleOnlyAllowedAsIntermediate) {
   EXPECT_FALSE(requester.request()->GetStaleInfo());
 }
 
+TEST_F(HostResolverServiceEndpointRequestTest,
+       StaleDisallowedAsIntermediateForNetworkChange) {
+  UseIpv4DelayedDnsRules("4slow_ok");
+  IPEndPoint fresh_endpoint1 = MakeIPEndPoint("127.0.0.1", 443);
+  IPEndPoint fresh_endpoint2 = MakeIPEndPoint("::1", 443);
+
+  IPEndPoint stale_endpoint1 = MakeIPEndPoint("192.0.2.1", 443);
+  IPEndPoint stale_endpoint2 = MakeIPEndPoint("2001:db8::1", 443);
+  std::vector<IPEndPoint> stale_endpoints = {stale_endpoint1, stale_endpoint2};
+
+  PopulateCacheForUrl("https://4slow_ok", stale_endpoints);
+  // This simulates a network change.
+  MakeCacheStale();
+
+  ResolveHostParameters parameters;
+  parameters.cache_usage = HostResolver::ResolveHostParameters::CacheUsage::
+      STALE_ALLOWED_WHILE_REFRESHING;
+  Requester requester =
+      CreateRequester("https://4slow_ok", std::move(parameters));
+  int rv = requester.Start();
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  mock_dns_client_->CompleteDelayedTransactions();
+  requester.WaitForFinished();
+  EXPECT_THAT(requester.finished_result(), Optional(IsOk()));
+  EXPECT_THAT(requester.finished_endpoints(),
+              ElementsAre(ExpectServiceEndpoint(ElementsAre(fresh_endpoint1),
+                                                ElementsAre(fresh_endpoint2))));
+  EXPECT_FALSE(requester.request()->GetStaleInfo());
+  // There should be no update callback call.
+  EXPECT_EQ(requester.on_updated_call_count(), 0u);
+}
+
 TEST_F(HostResolverServiceEndpointRequestTest, StaleAllowed) {
   UseIpv4DelayedDnsRules("4slow_ok");
 
@@ -1251,7 +1380,7 @@ TEST_F(HostResolverServiceEndpointRequestTest, StaleAllowed) {
   std::vector<IPEndPoint> stale_endpoints = {stale_endpoint1, stale_endpoint2};
 
   PopulateCacheForUrl("https://4slow_ok", stale_endpoints);
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
 
   ResolveHostParameters parameters;
   parameters.cache_usage =
@@ -1302,7 +1431,7 @@ TEST_F(HostResolverServiceEndpointRequestTest, StaleAllowedLocalOnly) {
   std::vector<IPEndPoint> stale_endpoints = {stale_endpoint1, stale_endpoint2};
 
   PopulateCacheForUrl("https://ok", stale_endpoints);
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
 
   ResolveHostParameters parameters;
   parameters.cache_usage =
@@ -1326,7 +1455,7 @@ TEST_F(HostResolverServiceEndpointRequestTest,
   std::vector<IPEndPoint> stale_endpoints = {stale_endpoint1, stale_endpoint2};
 
   PopulateCacheForUrl("https://ok", stale_endpoints);
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
 
   ResolveHostParameters parameters;
   parameters.cache_usage = HostResolver::ResolveHostParameters::CacheUsage::
@@ -1349,7 +1478,7 @@ TEST_F(HostResolverServiceEndpointRequestTest, AllowStaleWhileRefreshing) {
   std::vector<IPEndPoint> stale_endpoints = {stale_endpoint1, stale_endpoint2};
 
   PopulateCacheForUrl("https://ok", stale_endpoints);
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
 
   ResolveHostParameters parameters;
   parameters.cache_usage = HostResolver::ResolveHostParameters::CacheUsage::
@@ -1389,7 +1518,7 @@ TEST_F(HostResolverServiceEndpointRequestTest,
   std::vector<IPEndPoint> stale_endpoints = {stale_endpoint1, stale_endpoint2};
 
   PopulateCacheForUrl("https://4slow_ok", stale_endpoints);
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
 
   ResolveHostParameters parameters;
   parameters.cache_usage = HostResolver::ResolveHostParameters::CacheUsage::
@@ -1442,7 +1571,7 @@ TEST_F(HostResolverServiceEndpointRequestTest,
   std::vector<IPEndPoint> stale_endpoints = {stale_endpoint1, stale_endpoint2};
 
   PopulateCacheForUrl("https://6slow_ok", stale_endpoints);
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
 
   ResolveHostParameters parameters;
   parameters.cache_usage = HostResolver::ResolveHostParameters::CacheUsage::
@@ -1489,7 +1618,7 @@ TEST_F(HostResolverServiceEndpointRequestTest, StaleAllowedHostsFresh) {
   SetDnsRules(std::move(rules));
 
   PopulateCacheForUrl("https://ok", {stale_endpoint});
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
 
   ResolveHostParameters parameters;
   parameters.cache_usage =
@@ -1522,7 +1651,7 @@ TEST_F(HostResolverServiceEndpointRequestTest,
   SetDnsRules(std::move(rules));
 
   PopulateCacheForUrl("https://ok", {stale_endpoint}, /*secure=*/true);
-  MakeCacheStale();
+  AdvanceTickClockToExpirePopulatedCacheEntries();
   PopulateCacheForUrl("https://ok", {fresh_endpoint}, /*secure=*/false);
 
   mock_dns_client_->set_preset_endpoint(
@@ -1539,6 +1668,62 @@ TEST_F(HostResolverServiceEndpointRequestTest,
               ElementsAre(ExpectServiceEndpoint(ElementsAre(fresh_endpoint),
                                                 IsEmpty())));
   ASSERT_FALSE(requester.request()->IsStaleWhileRefresing());
+}
+
+TEST_F(HostResolverServiceEndpointRequestTest, NoSchemeHttpsNotQueried) {
+  const std::string kHost = "no_scheme_https_not_queried";
+  UseHttpsNonDelayedDnsRules(kHost);
+
+  Requester requester = CreateSchemelessRequester(HostPortPair(kHost, 443));
+  int rv = requester.Start();
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+  // There should be only two jobs: A and AAAA.
+  EXPECT_EQ(2u, resolver_->num_running_dispatcher_jobs_for_tests());
+
+  requester.WaitForFinished();
+  EXPECT_THAT(*requester.finished_result(), IsOk());
+  EXPECT_THAT(requester.finished_endpoints(),
+              ElementsAre(ExpectServiceEndpoint(
+                  ElementsAre(MakeIPEndPoint("127.0.0.1", 443)),
+                  ElementsAre(MakeIPEndPoint("::1", 443)),
+                  // No metadata since HTTPS was not queried.
+                  ConnectionEndpointMetadata())));
+}
+
+// Regression test for crbug.com/484967086.
+// Tests to ensure reentrant cancellation of a ServiceEndpointRequest
+// during an abort-all event (e.g., network change) doesn't cause a dangling
+// pointer in the job's request list due to an early return in CompleteRequests.
+TEST_F(HostResolverServiceEndpointRequestTest, ReentrantCancelDuringAbortAll) {
+  const std::string kHostA = "hosta";
+  const std::string kHostB = "hostb";
+
+  UseIpv4DelayedDnsRules(kHostA);
+  UseIpv4DelayedDnsRules(kHostB);
+
+  // Start two requests.
+  Requester requester_a = CreateRequester("https://hosta");
+  Requester requester_b = CreateRequester("https://hostb");
+
+  EXPECT_THAT(requester_a.Start(), IsError(ERR_IO_PENDING));
+  EXPECT_THAT(requester_b.Start(), IsError(ERR_IO_PENDING));
+
+  // When requester_a finishes (which will happen during Abort), it cancels
+  // requester_b.
+  requester_a.SetOnFinishedCallback(
+      base::BindLambdaForTesting([&]() { requester_b.CancelRequest(); }));
+
+  // Trigger a network change notification, which will trigger Job aborts.
+  NetworkChangeNotifier::NotifyObserversOfIPAddressChangeForTests();
+
+  requester_a.WaitForFinished();
+  EXPECT_THAT(*requester_a.finished_result(), IsError(ERR_NAME_NOT_RESOLVED));
+
+  // requester_b should be cancelled without result.
+  ASSERT_FALSE(requester_b.finished_result().has_value());
+  ASSERT_FALSE(requester_b.request());
+
+  proc_->SignalMultiple(2u);
 }
 
 }  // namespace net

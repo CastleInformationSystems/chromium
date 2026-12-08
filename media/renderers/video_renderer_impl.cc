@@ -26,6 +26,7 @@
 #include "media/base/pipeline_status.h"
 #include "media/base/renderer_client.h"
 #include "media/base/video_frame.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace media {
 
@@ -49,13 +50,13 @@ VideoRendererImpl::VideoRendererImpl(
     const CreateVideoDecodersCB& create_video_decoders_cb,
     bool drop_frames,
     MediaLog* media_log,
-    std::unique_ptr<GpuMemoryBufferVideoFramePool> gmb_pool,
+    std::unique_ptr<MappableSharedImageVideoFramePool> mappable_si_pool,
     MediaPlayerLoggingID media_player_id)
     : task_runner_(media_task_runner),
       sink_(sink),
       sink_started_(false),
       client_(nullptr),
-      gpu_memory_buffer_pool_(std::move(gmb_pool)),
+      mappable_shared_image_pool_(std::move(mappable_si_pool)),
       media_log_(media_log),
       player_id_(media_player_id),
       low_delay_(false),
@@ -115,8 +116,9 @@ void VideoRendererImpl::Flush(base::OnceClosure callback) {
 
   // Reset |video_decoder_stream_| and drop any pending read callbacks from it.
   pending_read_ = false;
-  if (gpu_memory_buffer_pool_)
-    gpu_memory_buffer_pool_->Abort();
+  if (mappable_shared_image_pool_) {
+    mappable_shared_image_pool_->Abort();
+  }
   cancel_on_flush_weak_factory_.InvalidateWeakPtrs();
   paint_first_frame_cb_.Cancel();
   video_decoder_stream_->Reset(
@@ -161,8 +163,8 @@ void VideoRendererImpl::Initialize(
     const TimeSource::WallClockTimeCB& wall_clock_time_cb,
     PipelineStatusCallback init_cb) {
   DCHECK(task_runner_->RunsTasksInCurrentSequence());
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("media", "VideoRendererImpl::Initialize",
-                                    TRACE_ID_LOCAL(this));
+  TRACE_EVENT_BEGIN("media", "VideoRendererImpl::Initialize",
+                    perfetto::Track::FromPointer(this));
 
   base::AutoLock auto_lock(lock_);
   DCHECK(stream);
@@ -182,11 +184,11 @@ void VideoRendererImpl::Initialize(
       &VideoRendererImpl::OnConfigChange, weak_factory_.GetWeakPtr()));
   video_decoder_stream_->set_fallback_observer(base::BindRepeating(
       &VideoRendererImpl::OnFallback, weak_factory_.GetWeakPtr()));
-  if (gpu_memory_buffer_pool_) {
+  if (mappable_shared_image_pool_) {
     video_decoder_stream_->SetPrepareCB(base::BindRepeating(
-        &GpuMemoryBufferVideoFramePool::MaybeCreateHardwareFrame,
+        &MappableSharedImageVideoFramePool::MaybeCreateHardwareFrame,
         // Safe since VideoDecoderStream won't issue calls after destruction.
-        base::Unretained(gpu_memory_buffer_pool_.get())));
+        base::Unretained(mappable_shared_image_pool_.get())));
   }
 
   low_delay_ = stream->liveness() == StreamLiveness::kLive;
@@ -227,6 +229,18 @@ scoped_refptr<VideoFrame> VideoRendererImpl::Render(
   TRACE_EVENT_BEGIN1("media", "VideoRendererImpl::Render", "id", player_id_);
   base::AutoLock auto_lock(lock_);
   DCHECK_EQ(state_, kPlaying);
+
+  const bool background_rendering =
+      rendering_mode == RenderingMode::kBackground;
+
+  // Only skip signaling have nothing for a previous background rendering if any
+  // frames have been decoded since the last Render() call.
+  // HaveEnoughData_Locked() will abort the transition if any frames come in
+  // after this current render.
+  const bool skip_have_nothing_for_background_rendering =
+      background_rendering || (was_background_rendering_ &&
+                               last_frame_ready_time_ >= last_render_time_);
+
   last_render_time_ = tick_clock_->NowTicks();
 
   size_t frames_dropped = 0;
@@ -237,17 +251,14 @@ scoped_refptr<VideoFrame> VideoRendererImpl::Render(
   // we've had a proper startup sequence.
   DCHECK(result);
 
-  const bool background_rendering =
-      rendering_mode == RenderingMode::kBackground;
-
   // Declare HAVE_NOTHING if we reach a state where we can't progress playback
   // any further.  We don't want to do this if we've already done so, reached
   // end of stream, or have frames available.  We also don't want to do this in
   // background rendering mode, as the frames aren't visible anyways.
   MaybeFireEndedCallback_Locked(true);
   if (buffering_state_ == BUFFERING_HAVE_ENOUGH && !received_end_of_stream_ &&
-      !algorithm_->effective_frames_queued() && !background_rendering &&
-      !was_background_rendering_) {
+      !algorithm_->effective_frames_queued() &&
+      !skip_have_nothing_for_background_rendering) {
     // Do not set |buffering_state_| here as the lock in FrameReady() may be
     // held already and it fire the state changes in the wrong order.
     DVLOG(3) << __func__ << " posted TransitionToHaveNothing.";
@@ -314,16 +325,15 @@ void VideoRendererImpl::OnVideoDecoderStreamInitialized(bool success) {
 
 void VideoRendererImpl::FinishInitialization(PipelineStatus status) {
   DCHECK(init_cb_);
-  TRACE_EVENT_NESTABLE_ASYNC_END1("media", "VideoRendererImpl::Initialize",
-                                  TRACE_ID_LOCAL(this), "status",
-                                  PipelineStatusToString(status));
+  TRACE_EVENT_END("media", perfetto::Track::FromPointer(this), "status",
+                  PipelineStatusToString(status));
   std::move(init_cb_).Run(status);
 }
 
 void VideoRendererImpl::FinishFlush() {
   DCHECK(flush_cb_);
-  TRACE_EVENT_NESTABLE_ASYNC_END0("media", "VideoRendererImpl::Flush",
-                                  TRACE_ID_LOCAL(this));
+  TRACE_EVENT_END("media", /*"VideoRendererImpl::Flush"*/
+                  perfetto::Track::FromPointer(this));
   std::move(flush_cb_).Run();
 }
 
@@ -365,6 +375,12 @@ void VideoRendererImpl::OnBufferingStateChange(BufferingState buffering_state) {
           buffering_state, reason});
 
   client_->OnBufferingStateChange(buffering_state, reason);
+
+  if (buffering_state == BUFFERING_HAVE_ENOUGH &&
+      buffering_state_ == BUFFERING_HAVE_ENOUGH && time_progressing_ &&
+      !sink_started_) {
+    OnTimeProgressing();
+  }
 }
 
 void VideoRendererImpl::OnWaiting(WaitingReason reason) {

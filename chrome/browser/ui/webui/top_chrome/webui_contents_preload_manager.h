@@ -7,12 +7,14 @@
 
 #include <optional>
 
+#include "base/memory/memory_pressure_listener.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/webui/top_chrome/per_profile_webui_tracker.h"
 #include "chrome/browser/ui/webui/top_chrome/preload_candidate_selector.h"
+#include "chrome/browser/ui/webui/top_chrome/webui_contents_preload_state.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "url/gurl.h"
@@ -26,7 +28,8 @@ class PerProfileWebUITracker;
 //
 // See comments in TopChromeWebUIConfig for making a WebUI preloadable.
 class WebUIContentsPreloadManager : public ProfileObserver,
-                                    public PerProfileWebUITracker::Observer {
+                                    public PerProfileWebUITracker::Observer,
+                                    public base::MemoryPressureListener {
  public:
   enum class PreloadMode {
     // Preloads on calling `WarmupForBrowser()` and after every WebUI
@@ -80,6 +83,9 @@ class WebUIContentsPreloadManager : public ProfileObserver,
   std::optional<base::TimeTicks> GetRequestTime(
       content::WebContents* web_contents);
 
+  // Sets the timeticks when the specific `web_contents` was requested.
+  void SetRequestTime(content::WebContents* web_contents, base::TimeTicks time);
+
   // Returns true if the given `web_contents` was preloaded.
   bool WasPreloaded(content::WebContents* web_contents) const;
 
@@ -97,6 +103,18 @@ class WebUIContentsPreloadManager : public ProfileObserver,
   friend class WebUIContentsPreloadManagerTestAPI;
   class WebUIControllerEmbedderStub;
   class PendingPreload;
+
+  // Used in telemetry to record the reason of preloading.
+  enum class PreloadReason {
+    // Preloading triggered by calling `WarmupForBrowser()`.
+    kBrowserWarmup = 0,
+    // Preloading triggered by destroy of WebUIs tracked by
+    // `PerProfileWebUITracker`.
+    kWebUIDestroyed = 1,
+    // Preloading triggered by request of WebUIs, i.e. `Request()` is called.
+    kWebUIRequested = 2,
+    kMaxValue = kWebUIRequested,
+  };
 
   std::vector<GURL> GetAllPreloadableWebUIURLs();
 
@@ -116,7 +134,9 @@ class WebUIContentsPreloadManager : public ProfileObserver,
   // If the preloaded contents has a different browser context, replace it
   // with a new contents under the given `browser_context`.
   // If under heavy memory pressure, no preloaded contents will be created.
-  void MaybePreloadForBrowserContext(content::BrowserContext* browser_context);
+  void MaybePreloadForBrowserContext(
+      content::BrowserContext* browser_context,
+      PreloadReason preload_reason);
 
   // Schedule a preload. This calls MaybePreloadForBrowserContext() at a later
   // time.
@@ -132,6 +152,7 @@ class WebUIContentsPreloadManager : public ProfileObserver,
   void MaybePreloadForBrowserContextLater(
       content::BrowserContext* browser_context,
       content::WebContents* busy_web_contents_to_watch,
+      PreloadReason preload_reason,
       base::TimeDelta deadline = base::Seconds(3));
 
   // Sets the current preloaded WebContents and performs necessary bookkepping.
@@ -150,6 +171,8 @@ class WebUIContentsPreloadManager : public ProfileObserver,
   bool ShouldPreloadForBrowserContext(
       content::BrowserContext* browser_context) const;
 
+  bool IsDelayPreloadEnabled() const;
+
   // Cleans up preloaded contents on browser context shutdown.
   void OnBrowserContextShutdown(content::BrowserContext* browser_context);
 
@@ -161,11 +184,21 @@ class WebUIContentsPreloadManager : public ProfileObserver,
   void OnWebContentsPrimaryPageChanged(
       content::WebContents* web_contents) override;
 
+  // base::MemoryPressureListener:
+  // Note: This class only cares about querying the current level, so no need
+  // to actually react on memory pressure level change.
+  void OnMemoryPressure(
+      base::MemoryPressureLevel memory_pressure_level) override {}
+
   PreloadMode preload_mode_ = PreloadMode::kPreloadOnMakeContents;
 
   // Disable navigations for views unittests because they don't initialize
   // //content properly.
   bool is_navigation_disabled_for_test_ = false;
+
+  // Used in tests to disable delay preload.
+  // If not delayed, preloading waits for non-empty paint or a deadline.
+  bool is_delay_preload_disabled_for_test_ = false;
 
   // Used to prevent the preload re-entrance due to destroying the old preload
   // contents.
@@ -191,6 +224,9 @@ class WebUIContentsPreloadManager : public ProfileObserver,
 
   // Observation of destroy of preload content's profile.
   base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
+
+  base::MemoryPressureListenerRegistration
+      memory_pressure_listener_registration_;
 };
 
 #endif  // CHROME_BROWSER_UI_WEBUI_TOP_CHROME_WEBUI_CONTENTS_PRELOAD_MANAGER_H_

@@ -556,18 +556,9 @@ int TcpSocketIoCompletionPortWin::HandleReadRequest(
 
       SCOPED_CRASH_KEY_NUMBER("TcpSocketIOCP", "ReadIfReadyError", wsa_error);
 
-      NOTREACHED(base::NotFatalUntil::M135)
-          << "ReadIfReady(). Synchronous WSARecv on socket failed "
-          << "with error: " << wsa_error
-          << " after zero byte overlapped WSARecv reported data.";
-
-      bytes_read = 0;
-
-      // If the non overlapped WSARecv call above failed to return any data, we
-      // need to handle this as an immediate completion of the zero byte
-      // overlapped WSARecv call above.
-      // See handle_immediate_completion() for details.
-      return handle_immediate_completion(bytes_read, wsa_error);
+      NOTREACHED() << "ReadIfReady(). Synchronous WSARecv on socket failed "
+                   << "with error: " << wsa_error
+                   << " after zero byte overlapped WSARecv reported data.";
     } else {
       wsa_error = ::WSAGetLastError();
     }
@@ -629,7 +620,7 @@ void TcpSocketIoCompletionPortWin::CoreImpl::Detach() {
 }
 
 HANDLE TcpSocketIoCompletionPortWin::CoreImpl::GetConnectEvent() {
-  if (!connect_event_.IsValid()) {
+  if (!connect_event_.is_valid()) {
     // Lazy-initialize the event.
     connect_event_.Set(::WSACreateEvent());
     ::WSAEventSelect(socket_->socket_, connect_event_.get(), FD_CONNECT);
@@ -638,7 +629,7 @@ HANDLE TcpSocketIoCompletionPortWin::CoreImpl::GetConnectEvent() {
 }
 
 void TcpSocketIoCompletionPortWin::CoreImpl::WatchForConnect() {
-  CHECK(connect_event_.IsValid());
+  CHECK(connect_event_.is_valid());
   connect_watcher_.StartWatchingOnce(connect_event_.get(), this);
 }
 
@@ -680,7 +671,7 @@ void TcpSocketIoCompletionPortWin::CoreImpl::OnIOCompleted(
 
 void TcpSocketIoCompletionPortWin::CoreImpl::
     StopWatchingAndCloseConnectEvent() {
-  if (connect_event_.IsValid()) {
+  if (connect_event_.is_valid()) {
     connect_watcher_.StopWatching();
     connect_event_.Close();
   }

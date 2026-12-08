@@ -18,9 +18,8 @@
 #include "ash/constants/ash_pref_names.h"
 #include "ash/public/cpp/accelerator_actions.h"
 #include "ash/public/cpp/accelerators_util.h"
-#include "ash/public/mojom/accelerator_configuration.mojom-shared.h"
+#include "ash/public/cpp/capture_mode/capture_mode_api.h"
 #include "ash/public/mojom/accelerator_configuration.mojom.h"
-#include "ash/public/mojom/accelerator_info.mojom-forward.h"
 #include "ash/public/mojom/accelerator_info.mojom-shared.h"
 #include "ash/public/mojom/accelerator_keys.mojom.h"
 #include "ash/quick_insert/quick_insert_controller.h"
@@ -29,12 +28,12 @@
 #include "ash/webui/shortcut_customization_ui/backend/accelerator_layout_table.h"
 #include "ash/webui/shortcut_customization_ui/mojom/shortcut_customization.mojom.h"
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/containers/flat_map.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/prefs/pref_member.h"
 #include "mojo/public/cpp/bindings/clone_traits.h"
@@ -235,7 +234,7 @@ bool IsAcceleratorHidden(AcceleratorActionId action_id,
   const auto& iter = GetHiddenAcceleratorMap().find(action_id);
   if (iter != GetHiddenAcceleratorMap().end()) {
     const std::vector<ui::Accelerator>& hidden_accelerators = iter->second;
-    if (base::Contains(hidden_accelerators, accelerator)) {
+    if (std::ranges::contains(hidden_accelerators, accelerator)) {
       return true;
     }
   }
@@ -363,7 +362,7 @@ std::optional<AcceleratorConfigResult> ValidateAccelerator(
   }
 
   // Case: Reserved keys cannot be part of a custom accelerator.
-  if (base::Contains(kReservedKeys, accelerator.key_code())) {
+  if (std::ranges::contains(kReservedKeys, accelerator.key_code())) {
     VLOG(1) << "Failed to validate accelerator: "
             << accelerator.GetShortcutText() << " with error: "
             << static_cast<int>(AcceleratorConfigResult::kReservedKeyNotAllowed)
@@ -461,6 +460,8 @@ bool ShouldExcludeItem(const AcceleratorLayoutDetails& details) {
       return true;
     case kToggleCameraAllowed:
       return !features::IsToggleCameraShortcutEnabled();
+    case kStartSunfishSession:
+      return !CanShowSunfishOrScannerUi();
   }
 
   return false;
@@ -564,24 +565,12 @@ AcceleratorConfigurationProvider::AcceleratorConfigurationProvider(
     Shell::Get()->accelerator_prefs()->AddObserver(this);
   }
 
-  if (features::IsInputDeviceSettingsSplitEnabled()) {
-    // `InputDeviceSettingsController` provides updates whenever a device is
-    // connected/disconnected or if its settings changed. In any of these cases,
-    // accelerators must be updated.
-    // Observer is removed on destruction of `InputDeviceSettingsController`,
-    // which happens before this class is destroyed.
-    Shell::Get()->input_device_settings_controller()->AddObserver(this);
-  } else {
-    // Observe connected keyboard events.
-    ui::DeviceDataManager::GetInstance()->AddObserver(this);
-
-    send_function_keys_pref_ = std::make_unique<BooleanPrefMember>();
-    send_function_keys_pref_->Init(
-        ash::prefs::kSendFunctionKeys, pref_service,
-        base::BindRepeating(&AcceleratorConfigurationProvider::
-                                ScheduleNotifyAcceleratorsUpdated,
-                            base::Unretained(this)));
-  }
+  // `InputDeviceSettingsController` provides updates whenever a device is
+  // connected/disconnected or if its settings changed. In any of these cases,
+  // accelerators must be updated.
+  // Observer is removed on destruction of `InputDeviceSettingsController`,
+  // which happens before this class is destroyed.
+  Shell::Get()->input_device_settings_controller()->AddObserver(this);
 
   ash_accelerator_configuration_->AddAcceleratorsUpdatedCallback(
       base::BindRepeating(
@@ -625,9 +614,7 @@ AcceleratorConfigurationProvider::~AcceleratorConfigurationProvider() {
   if (Shell::HasInstance()) {
     Shell::Get()->accelerator_controller()->SetPreventProcessingAccelerators(
         /*prevent_processing_accelerators=*/false);
-    if (features::IsInputDeviceSettingsSplitEnabled()) {
-      Shell::Get()->input_device_settings_controller()->RemoveObserver(this);
-    }
+    Shell::Get()->input_device_settings_controller()->RemoveObserver(this);
     if (Shell::Get()->accelerator_prefs()->IsUserEnterpriseManaged()) {
       Shell::Get()->accelerator_prefs()->RemoveObserver(this);
     }
@@ -863,7 +850,8 @@ void AcceleratorConfigurationProvider::AddAccelerator(
   std::optional<AcceleratorConfigResult> error_result = ValidateSourceAndAction(
       source, action_id, ash_accelerator_configuration_);
   if (!error_result.has_value() &&
-      !base::Contains(GetDefaultAcceleratorsForId(action_id), accelerator)) {
+      !std::ranges::contains(GetDefaultAcceleratorsForId(action_id),
+                             accelerator)) {
     error_result = ValidateAccelerator(accelerator);
   }
 
@@ -993,8 +981,8 @@ void AcceleratorConfigurationProvider::ReplaceAccelerator(
   std::optional<AcceleratorConfigResult> error_result = ValidateSourceAndAction(
       source, action_id, ash_accelerator_configuration_);
   if (!error_result.has_value() &&
-      !base::Contains(GetDefaultAcceleratorsForId(action_id),
-                      new_accelerator)) {
+      !std::ranges::contains(GetDefaultAcceleratorsForId(action_id),
+                             new_accelerator)) {
     error_result = ValidateAccelerator(new_accelerator);
   }
 
@@ -1407,7 +1395,8 @@ AcceleratorConfigurationProvider::MaybeHandleNonSearchAccelerator(
     AcceleratorActionId action_id) {
   // Disable non-search accelerator warning when re-adding the default
   // accelerator.
-  if (base::Contains(GetDefaultAcceleratorsForId(action_id), accelerator)) {
+  if (std::ranges::contains(GetDefaultAcceleratorsForId(action_id),
+                            accelerator)) {
     return AcceleratorConflictErrorState::kStandby;
   }
 
@@ -1606,7 +1595,7 @@ void AcceleratorConfigurationProvider::PopulateAshAcceleratorConfig(
         ash_accelerator_configuration_->GetDefaultAcceleratorsForId(
             layout->action_id);
     for (const auto& default_accelerator : default_accelerators) {
-      if (base::Contains(accelerators, default_accelerator)) {
+      if (std::ranges::contains(accelerators, default_accelerator)) {
         continue;
       }
       const bool is_accelerator_locked =

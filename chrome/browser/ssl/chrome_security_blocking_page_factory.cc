@@ -24,7 +24,6 @@
 #include "chrome/browser/ssl/https_upgrades_util.h"
 #include "chrome/browser/ssl/insecure_form/insecure_form_controller_client.h"
 #include "chrome/browser/ssl/ssl_error_controller_client.h"
-#include "chrome/browser/ssl/stateful_ssl_host_state_delegate_factory.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
@@ -32,7 +31,6 @@
 #include "components/security_interstitials/content/content_metrics_helper.h"
 #include "components/security_interstitials/content/settings_page_helper.h"
 #include "components/security_interstitials/content/ssl_blocking_page.h"
-#include "components/security_interstitials/content/stateful_ssl_host_state_delegate.h"
 #include "components/security_interstitials/core/controller_client.h"
 #include "components/security_interstitials/core/metrics_helper.h"
 #include "content/public/browser/web_contents.h"
@@ -62,6 +60,7 @@
 #include "chrome/browser/ui/tab_contents/tab_contents_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/captive_portal/content/captive_portal_tab_helper.h"
+#include "components/tabs/public/tab_interface.h"
 #include "net/base/net_errors.h"
 #include "net/dns/public/secure_dns_mode.h"
 #endif
@@ -150,11 +149,6 @@ ChromeSecurityBlockingPageFactory::CreateSSLPage(
       CreateMetricsHelperAndStartRecording(
           web_contents, request_url,
           overridable ? "ssl_overridable" : "ssl_nonoverridable", overridable));
-
-  StatefulSSLHostStateDelegate* state =
-      StatefulSSLHostStateDelegateFactory::GetForProfile(
-          Profile::FromBrowserContext(web_contents->GetBrowserContext()));
-  state->DidDisplayErrorPage(cert_error);
 
   LogSafeBrowsingSecuritySensitiveAction(
       safe_browsing::SafeBrowsingMetricsCollectorFactory::GetForProfile(
@@ -280,26 +274,44 @@ ChromeSecurityBlockingPageFactory::CreateHttpsOnlyModeBlockingPage(
     content::WebContents* web_contents,
     const GURL& request_url,
     security_interstitials::https_only_mode::HttpInterstitialState
-        interstitial_state) {
+        interstitial_state,
+    std::optional<std::string> url_type_param,
+    security_interstitials::HttpsOnlyModeBlockingPage::MetricsCallback
+        metrics_callback) {
   std::unique_ptr<HttpsOnlyModeControllerClient> client =
-      std::make_unique<HttpsOnlyModeControllerClient>(web_contents,
-                                                      request_url);
+      std::make_unique<HttpsOnlyModeControllerClient>(
+          web_contents, request_url, CreateSettingsPageHelper());
   Profile* profile =
       Profile::FromBrowserContext(web_contents->GetBrowserContext());
-  interstitial_state.enabled_by_advanced_protection =
-      profile &&
-      safe_browsing::AdvancedProtectionStatusManagerFactory::GetForProfile(
-          profile)
-          ->IsUnderAdvancedProtection();
-  // HFM interstitial with Site Engagement heuristic is only shown if the
-  // feature flag is enabled, so update the relevant flag here.
-  interstitial_state.enabled_by_engagement_heuristic =
-      interstitial_state.enabled_by_engagement_heuristic &&
-      base::FeatureList::IsEnabled(features::kHttpsFirstModeV2ForEngagedSites);
+
+  if (url_type_param) {
+    if (*url_type_param == "advanced_protection") {
+      interstitial_state.enabled_by_advanced_protection = true;
+    } else if (*url_type_param == "site_engagement") {
+      interstitial_state.enabled_by_engagement_heuristic = true;
+    } else if (*url_type_param == "typically_secure") {
+      interstitial_state.enabled_by_typically_secure_browsing = true;
+    } else if (*url_type_param == "incognito") {
+      interstitial_state.enabled_by_incognito = true;
+    }
+  } else {
+    interstitial_state.enabled_by_advanced_protection =
+        profile &&
+        safe_browsing::AdvancedProtectionStatusManagerFactory::GetForProfile(
+            profile)
+            ->IsUnderAdvancedProtection();
+    // HFM interstitial with Site Engagement heuristic is only shown if the
+    // feature flag is enabled, so update the relevant flag here.
+    interstitial_state.enabled_by_engagement_heuristic =
+        interstitial_state.enabled_by_engagement_heuristic &&
+        base::FeatureList::IsEnabled(
+            features::kHttpsFirstModeV2ForEngagedSites);
+  }
+
   auto page =
       std::make_unique<security_interstitials::HttpsOnlyModeBlockingPage>(
           web_contents, request_url, std::move(client), interstitial_state,
-          /*use_new_interstitial=*/IsNewHttpsFirstModeInterstitialEnabled());
+          metrics_callback);
   return page;
 }
 
@@ -337,15 +349,9 @@ void OpenLoginTab(Browser* browser,
 }
 
 // static
-void ChromeSecurityBlockingPageFactory::OpenLoginTabForWebContents(
-    content::WebContents* web_contents,
-    bool focus) {
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
-
-  // If the Profile doesn't have a tabbed browser window open, do nothing.
-  if (!browser)
-    return;
-
+void ChromeSecurityBlockingPageFactory::OpenLoginPageForBrowser(
+    base::FunctionRef<Browser*()> get_browser,
+    bool focus_tab) {
   SecureDnsConfig secure_dns_config =
       SystemNetworkContextManager::GetStubResolverConfigReader()
           ->GetSecureDnsConfiguration(
@@ -355,20 +361,34 @@ void ChromeSecurityBlockingPageFactory::OpenLoginTabForWebContents(
   // new popup windows where secure DNS will be disabled.
   if (secure_dns_config.mode() == net::SecureDnsMode::kSecure) {
     // If there is already a captive portal popup window, do not create another.
-    for (auto* contents : AllTabContentses()) {
-      captive_portal::CaptivePortalTabHelper* captive_portal_tab_helper =
+    bool found_login_tab = false;
+    tabs::ForEachTabInterface([&found_login_tab](tabs::TabInterface* tab) {
+      content::WebContents* const contents = tab->GetContents();
+      captive_portal::CaptivePortalTabHelper* const captive_portal_tab_helper =
           captive_portal::CaptivePortalTabHelper::FromWebContents(contents);
       if (captive_portal_tab_helper->IsLoginTab()) {
-        Browser* browser_with_login_tab = chrome::FindBrowserWithTab(contents);
-        browser_with_login_tab->window()->Show();
-        browser_with_login_tab->tab_strip_model()->ActivateTabAt(
-            browser_with_login_tab->tab_strip_model()->GetIndexOfWebContents(
-                contents));
-        return;
+        BrowserWindowInterface* const browser_with_login_tab =
+            tab->GetBrowserWindowInterface();
+        browser_with_login_tab->GetWindow()->Show();
+        TabStripModel* const tab_strip_model =
+            browser_with_login_tab->GetTabStripModel();
+        tab_strip_model->ActivateTabAt(tab_strip_model->GetIndexOfTab(tab));
+        found_login_tab = true;
       }
+      return !found_login_tab;
+    });
+    if (found_login_tab) {
+      return;
     }
+  }
 
-    // Otherwise, create a captive portal popup window.
+  Browser* browser = get_browser();
+  // If the Profile doesn't have a tabbed browser window open, do nothing.
+  if (!browser) {
+    return;
+  }
+  // Create a captive portal popup window.
+  if (secure_dns_config.mode() == net::SecureDnsMode::kSecure) {
     OpenLoginTab(browser, captive_portal::CaptivePortalWindowType::kPopup);
     return;
   }
@@ -383,14 +403,48 @@ void ChromeSecurityBlockingPageFactory::OpenLoginTabForWebContents(
     captive_portal::CaptivePortalTabHelper* captive_portal_tab_helper =
         captive_portal::CaptivePortalTabHelper::FromWebContents(contents);
     if (captive_portal_tab_helper->IsLoginTab()) {
-      if (focus)
+      if (focus_tab) {
         browser->tab_strip_model()->ActivateTabAt(i);
+      }
       return;
     }
   }
 
   // Otherwise, open a login tab.
   OpenLoginTab(browser, captive_portal::CaptivePortalWindowType::kTab);
+}
+
+// static
+void ChromeSecurityBlockingPageFactory::OpenLoginTabForWebContents(
+    content::WebContents* web_contents,
+    bool focus_tab) {
+  OpenLoginPageForBrowser(
+      [&web_contents]() { return chrome::FindBrowserWithTab(web_contents); },
+      focus_tab);
+}
+
+// static
+void ChromeSecurityBlockingPageFactory::
+    OpenLoginPageInAnyTabbedBrowserOrCreateOne(Profile* profile,
+                                               bool focus_tab) {
+  auto lambda = [&profile]() -> Browser* {
+    Browser* browser = chrome::FindTabbedBrowser(profile, false);
+    // Create browser if not exists.
+    if (!browser && Browser::GetCreationStatusForProfile(profile) ==
+                        Browser::CreationStatus::kOk) {
+      Browser::CreateParams params(profile, /*user_gesture=*/true);
+      browser = Browser::Create(params);
+    }
+
+    if (browser && browser->window()) {
+      browser->window()->Activate();
+      return browser;
+    } else {
+      return nullptr;
+    }
+  };
+
+  OpenLoginPageForBrowser(lambda, focus_tab);
 }
 
 #endif  // BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)

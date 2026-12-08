@@ -41,9 +41,10 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
 import org.robolectric.Robolectric;
-import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
+import org.chromium.chrome.R;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.ConfirmationDialogHandler;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.DialogDismissType;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.DismissHandler;
@@ -72,7 +73,7 @@ public class ActionConfirmationDialogUnitTest {
     @Before
     public void setUp() {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
-        activity.setTheme(R.style.Theme_AppCompat);
+        activity.setTheme(R.style.Theme_BrowserUI_DayNight);
         mContext = activity;
         configureDismissType(DialogDismissType.DISMISS_IMMEDIATELY);
     }
@@ -123,10 +124,9 @@ public class ActionConfirmationDialogUnitTest {
         PropertyModel propertyModel = mPropertyModelArgumentCaptor.getValue();
 
         assertEquals("Title", propertyModel.get(ModalDialogProperties.TITLE));
-        assertEquals("Confirm", propertyModel.get(ModalDialogProperties.POSITIVE_BUTTON_TEXT));
         View customView = propertyModel.get(ModalDialogProperties.CUSTOM_VIEW);
         TextView descriptionTextView = customView.findViewById(R.id.description_text_view);
-        assertEquals("Learn more", descriptionTextView.getText());
+        assertEquals("Learn more", descriptionTextView.getText().toString());
     }
 
     @Test
@@ -148,7 +148,7 @@ public class ActionConfirmationDialogUnitTest {
 
         View customView = propertyModel.get(ModalDialogProperties.CUSTOM_VIEW);
         TextView descriptionTextView = customView.findViewById(R.id.description_text_view);
-        assertEquals("Remove 'test@gmail.com'", descriptionTextView.getText());
+        assertEquals("Remove 'test@gmail.com'", descriptionTextView.getText().toString());
     }
 
     @Test
@@ -348,8 +348,6 @@ public class ActionConfirmationDialogUnitTest {
                         /* stopShowing= */ eq(false));
         assertTrue(propertyModel.get(ModalDialogProperties.BLOCK_INPUTS));
         assertFalse(propertyModel.get(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE));
-        assertTrue(propertyModel.get(ModalDialogProperties.POSITIVE_BUTTON_LOADING));
-        assertFalse(propertyModel.get(ModalDialogProperties.NEGATIVE_BUTTON_LOADING));
 
         // Signal the condition is met first.
         mDimissLaterRunnable.run();
@@ -362,7 +360,7 @@ public class ActionConfirmationDialogUnitTest {
         controller.onDismiss(propertyModel, DialogDismissalCause.POSITIVE_BUTTON_CLICKED);
 
         // Flush the timeout task and verify it isn't run.
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         verifyNoMoreInteractions(mModalDialogManager);
     }
 
@@ -392,8 +390,6 @@ public class ActionConfirmationDialogUnitTest {
                         /* stopShowing= */ eq(false));
         assertTrue(propertyModel.get(ModalDialogProperties.BLOCK_INPUTS));
         assertFalse(propertyModel.get(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE));
-        assertFalse(propertyModel.get(ModalDialogProperties.POSITIVE_BUTTON_LOADING));
-        assertTrue(propertyModel.get(ModalDialogProperties.NEGATIVE_BUTTON_LOADING));
 
         // Button spinner min-time first.
         shadowOf(Looper.getMainLooper()).runOneTask();
@@ -406,7 +402,7 @@ public class ActionConfirmationDialogUnitTest {
         controller.onDismiss(propertyModel, DialogDismissalCause.NEGATIVE_BUTTON_CLICKED);
 
         // Flush the timeout task and verify it isn't run.
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         verifyNoMoreInteractions(mModalDialogManager);
     }
 
@@ -436,15 +432,13 @@ public class ActionConfirmationDialogUnitTest {
                         /* stopShowing= */ eq(false));
         assertTrue(propertyModel.get(ModalDialogProperties.BLOCK_INPUTS));
         assertFalse(propertyModel.get(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE));
-        assertFalse(propertyModel.get(ModalDialogProperties.POSITIVE_BUTTON_LOADING));
-        assertTrue(propertyModel.get(ModalDialogProperties.NEGATIVE_BUTTON_LOADING));
 
         // Flush the min-button duration.
         shadowOf(Looper.getMainLooper()).runOneTask();
         verify(mModalDialogManager, never()).dismissDialog(any(), anyInt());
 
         // Flush the timeout task.
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         verify(mModalDialogManager)
                 .dismissDialog(propertyModel, DialogDismissalCause.CLIENT_TIMEOUT);
 

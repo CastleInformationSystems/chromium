@@ -4,15 +4,15 @@
 
 #include "content/browser/hid/hid_service.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <utility>
 
-#include "base/containers/contains.h"
-#include "base/debug/stack_trace.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_hid_delegate_observer.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/content_browser_client.h"
@@ -222,8 +222,8 @@ void HidService::RemoveProtectedReports(device::mojom::HidDeviceInfo& device,
     for (auto& report : collection->input_reports) {
       if ((is_fido && is_fido_allowed) ||
           !device.protected_input_report_ids.has_value() ||
-          !base::Contains(*device.protected_input_report_ids,
-                          report->report_id)) {
+          !std::ranges::contains(*device.protected_input_report_ids,
+                                 report->report_id)) {
         input_reports.push_back(std::move(report));
       }
     }
@@ -231,8 +231,8 @@ void HidService::RemoveProtectedReports(device::mojom::HidDeviceInfo& device,
     for (auto& report : collection->output_reports) {
       if ((is_fido && is_fido_allowed) ||
           !device.protected_output_report_ids.has_value() ||
-          !base::Contains(*device.protected_output_report_ids,
-                          report->report_id)) {
+          !std::ranges::contains(*device.protected_output_report_ids,
+                                 report->report_id)) {
         output_reports.push_back(std::move(report));
       }
     }
@@ -240,8 +240,8 @@ void HidService::RemoveProtectedReports(device::mojom::HidDeviceInfo& device,
     for (auto& report : collection->feature_reports) {
       if ((is_fido && is_fido_allowed) ||
           !device.protected_feature_report_ids.has_value() ||
-          !base::Contains(*device.protected_feature_report_ids,
-                          report->report_id)) {
+          !std::ranges::contains(*device.protected_feature_report_ids,
+                                 report->report_id)) {
         feature_reports.push_back(std::move(report));
       }
     }

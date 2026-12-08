@@ -4,7 +4,10 @@
 
 package org.chromium.chrome.browser.browserservices.ui.splashscreen;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.graphics.PixelFormat;
 import android.os.SystemClock;
 import android.view.View;
@@ -12,11 +15,12 @@ import android.view.ViewGroup;
 import android.view.ViewPropertyAnimator;
 import android.view.ViewTreeObserver;
 
-import androidx.annotation.Nullable;
-
 import org.chromium.base.ObserverList;
 import org.chromium.base.TraceEvent;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.build.annotations.RequiresNonNull;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browserservices.trustedwebactivityui.TwaFinishHandler;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
@@ -33,8 +37,10 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.url.GURL;
 
 import java.lang.reflect.Method;
+import java.util.function.Supplier;
 
 /** Shows and hides splash screen for Webapps, WebAPKs and TWAs. */
+@NullMarked
 public class SplashController extends CustomTabTabObserver
         implements InflationObserver, DestroyObserver {
     private static class SingleShotOnDrawListener implements ViewTreeObserver.OnDrawListener {
@@ -67,16 +73,16 @@ public class SplashController extends CustomTabTabObserver
     private final TabObserverRegistrar mTabObserverRegistrar;
     private final TwaFinishHandler mFinishHandler;
     private final CustomTabActivityTabProvider mTabProvider;
-    private final Supplier<CompositorViewHolder> mCompositorViewHolder;
+    private final Supplier<@Nullable CompositorViewHolder> mCompositorViewHolder;
 
-    private SplashDelegate mDelegate;
+    private @Nullable SplashDelegate mDelegate;
 
     /** View to which the splash screen is added. */
-    private ViewGroup mParentView;
+    private @MonotonicNonNull ViewGroup mParentView;
 
-    @Nullable private View mSplashView;
+    private @Nullable View mSplashView;
 
-    @Nullable private ViewPropertyAnimator mFadeOutAnimator;
+    private @Nullable ViewPropertyAnimator mFadeOutAnimator;
 
     /** The duration of the splash hide animation. */
     private long mSplashHideAnimationDurationMs;
@@ -88,12 +94,12 @@ public class SplashController extends CustomTabTabObserver
     private long mSplashShownTimestamp;
 
     /** Indicates whether translucency should be removed. */
-    private boolean mIsWindowInitiallyTranslucent;
+    private final boolean mIsWindowInitiallyTranslucent;
 
     /** Whether translucency was removed. */
     private boolean mRemovedTranslucency;
 
-    private ObserverList<SplashscreenObserver> mObservers;
+    private final ObserverList<SplashscreenObserver> mObservers;
 
     public SplashController(
             Activity activity,
@@ -101,7 +107,7 @@ public class SplashController extends CustomTabTabObserver
             TabObserverRegistrar tabObserverRegistrar,
             TwaFinishHandler finishHandler,
             CustomTabActivityTabProvider tabProvider,
-            Supplier<CompositorViewHolder> compositorViewHolder,
+            Supplier<@Nullable CompositorViewHolder> compositorViewHolder,
             CustomTabOrientationController customTabOrientationController) {
         mActivity = activity;
         mLifecycleDispatcher = lifecycleDispatcher;
@@ -114,17 +120,36 @@ public class SplashController extends CustomTabTabObserver
         mIsWindowInitiallyTranslucent =
                 BaseCustomTabActivity.isWindowInitiallyTranslucent(activity);
 
-        customTabOrientationController.delayOrientationRequestsIfNeeded(
-                this, mIsWindowInitiallyTranslucent);
-
         mLifecycleDispatcher.register(this);
         mTabObserverRegistrar.registerActivityTabObserver(this);
     }
 
-    public void setConfig(SplashDelegate delegate, long splashHideAnimationDurationMs) {
+    public void setConfigAndShowSplash(
+            SplashDelegate delegate, long splashHideAnimationDurationMs) {
         mDelegate = delegate;
         mSplashHideAnimationDurationMs = splashHideAnimationDurationMs;
-        showSplash();
+        mSplashShownTimestamp = SystemClock.elapsedRealtime();
+        try (TraceEvent te = TraceEvent.scoped("SplashScreen.build")) {
+            mSplashView = mDelegate.buildSplashView();
+        }
+        if (mSplashView == null) {
+            mTabObserverRegistrar.unregisterActivityTabObserver(this);
+            mLifecycleDispatcher.unregister(this);
+            if (mIsWindowInitiallyTranslucent) {
+                removeTranslucency();
+            }
+            return;
+        }
+
+        mParentView = mActivity.findViewById(android.R.id.content);
+        mParentView.addView(mSplashView);
+
+        recordTraceEventsShowedSplash();
+
+        // If the client's activity is opaque, finishing the activities one after another may lead
+        // to bottom activity showing itself in a short flash. The problem can be solved by bottom
+        // activity killing the whole task.
+        mFinishHandler.setShouldAttemptFinishingTask(true);
     }
 
     /**
@@ -134,13 +159,15 @@ public class SplashController extends CustomTabTabObserver
     public void bringSplashBackToFront() {
         if (mSplashView == null) return;
 
+        assumeNonNull(mParentView);
+
         if (mSplashView.getParent() != null) {
             mParentView.removeView(mSplashView);
         }
         mParentView.addView(mSplashView);
     }
 
-    public View getSplashScreenForTests() {
+    public @Nullable View getSplashScreenForTests() {
         return mSplashView;
     }
 
@@ -199,32 +226,8 @@ public class SplashController extends CustomTabTabObserver
         hideSplash(tab, /* loadFailed= */ true);
     }
 
-    private void showSplash() {
-        mSplashShownTimestamp = SystemClock.elapsedRealtime();
-        try (TraceEvent te = TraceEvent.scoped("SplashScreen.build")) {
-            mSplashView = mDelegate.buildSplashView();
-        }
-        if (mSplashView == null) {
-            mTabObserverRegistrar.unregisterActivityTabObserver(this);
-            mLifecycleDispatcher.unregister(this);
-            if (mIsWindowInitiallyTranslucent) {
-                removeTranslucency();
-            }
-            return;
-        }
-
-        mParentView = mActivity.findViewById(android.R.id.content);
-        mParentView.addView(mSplashView);
-
-        recordTraceEventsShowedSplash();
-
-        // If the client's activity is opaque, finishing the activities one after another may lead
-        // to bottom activity showing itself in a short flash. The problem can be solved by bottom
-        // activity killing the whole task.
-        mFinishHandler.setShouldAttemptFinishingTask(true);
-    }
-
     private boolean canHideSplashScreen() {
+        assumeNonNull(mDelegate);
         return !mDelegate.shouldWaitForSubsequentPageLoadToHideSplash();
     }
 
@@ -245,6 +248,7 @@ public class SplashController extends CustomTabTabObserver
             // force an opacity change back to non-opaque.
             mActivity.getWindow().setFormat(PixelFormat.TRANSPARENT);
 
+            assumeNonNull(mParentView);
             mParentView.invalidate();
         }
 
@@ -255,8 +259,7 @@ public class SplashController extends CustomTabTabObserver
         // Delay hiding the splash screen till the compositor has finished drawing the next frame.
         // Without this callback we were seeing a short flash of white between the splash screen and
         // the web content (crbug.com/734500).
-        mCompositorViewHolder
-                .get()
+        assumeNonNull(mCompositorViewHolder.get())
                 .getCompositorView()
                 .surfaceRedrawNeededAsync(
                         () -> {
@@ -281,6 +284,13 @@ public class SplashController extends CustomTabTabObserver
         } catch (ReflectiveOperationException e) {
         }
 
+        // When in desktop windowing mode (where Activities have a border and caption bar), we've
+        // got to update the task description for convertFromTranslucent to take effect. This was
+        // fixed in Android 16, see https://crbug.com/390368429.
+        if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            mActivity.setTaskDescription(new ActivityManager.TaskDescription());
+        }
+
         notifyTranslucencyRemoved();
     }
 
@@ -299,6 +309,8 @@ public class SplashController extends CustomTabTabObserver
             hideSplashNow(tab);
             return;
         }
+
+        assumeNonNull(mSplashView);
         mFadeOutAnimator =
                 mSplashView
                         .animate()
@@ -311,6 +323,9 @@ public class SplashController extends CustomTabTabObserver
     }
 
     private void hideSplashNow(Tab tab) {
+        assumeNonNull(mParentView);
+        assumeNonNull(mSplashView);
+        assumeNonNull(mDelegate);
         mParentView.removeView(mSplashView);
 
         long splashHiddenTimestamp = SystemClock.elapsedRealtime();
@@ -352,6 +367,7 @@ public class SplashController extends CustomTabTabObserver
         mObservers.clear();
     }
 
+    @RequiresNonNull("mParentView")
     private void recordTraceEventsShowedSplash() {
         SingleShotOnDrawListener.install(
                 mParentView,
@@ -364,6 +380,7 @@ public class SplashController extends CustomTabTabObserver
         TraceEvent.startAsync("SplashScreen.hidingAnimation", hashCode());
     }
 
+    @RequiresNonNull("mParentView")
     private void recordTraceEventsFinishedHidingSplash() {
         TraceEvent.finishAsync("SplashScreen.hidingAnimation", hashCode());
         SingleShotOnDrawListener.install(

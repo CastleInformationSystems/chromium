@@ -9,6 +9,7 @@ import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 import 'chrome://resources/cr_elements/cr_expand_button/cr_expand_button.js';
 import 'chrome://resources/cr_elements/cr_shared_style.css.js';
 import '../controls/settings_toggle_button.js';
+import '../settings_page/settings_subpage.js';
 import './privacy_sandbox_interest_item.js';
 
 import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
@@ -17,9 +18,9 @@ import {assert} from 'chrome://resources/js/assert.js';
 import {afterNextRender, PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
 import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
-import {loadTimeData} from '../i18n_setup.js';
 import type {MetricsBrowserProxy} from '../metrics_browser_proxy.js';
 import {MetricsBrowserProxyImpl} from '../metrics_browser_proxy.js';
+import {SettingsViewMixin} from '../settings_page/settings_view_mixin.js';
 
 import type {FledgeState, PrivacySandboxBrowserProxy, PrivacySandboxInterest} from './privacy_sandbox_browser_proxy.js';
 import {PrivacySandboxBrowserProxyImpl} from './privacy_sandbox_browser_proxy.js';
@@ -34,7 +35,7 @@ export interface SettingsPrivacySandboxFledgeSubpageElement {
 const maxFledgeSitesCount: number = 15;
 
 const SettingsPrivacySandboxFledgeSubpageElementBase =
-    I18nMixin(PrefsMixin(PolymerElement));
+    SettingsViewMixin(I18nMixin(PrefsMixin(PolymerElement)));
 
 export class SettingsPrivacySandboxFledgeSubpageElement extends
     SettingsPrivacySandboxFledgeSubpageElementBase {
@@ -48,14 +49,6 @@ export class SettingsPrivacySandboxFledgeSubpageElement extends
 
   static get properties() {
     return {
-      /**
-       * Preferences state.
-       */
-      prefs: {
-        type: Object,
-        notify: true,
-      },
-
       sitesList_: {
         type: Array,
         observer: 'onSitesListChanged_',
@@ -121,17 +114,6 @@ export class SettingsPrivacySandboxFledgeSubpageElement extends
         value: false,
         observer: 'onBlockedSitesExpanded_',
       },
-
-      /**
-       * If true, the Ads API UX Enhancement should be shown.
-       */
-      shouldShowV2_: {
-        type: Boolean,
-        value: () => {
-          return loadTimeData.getBoolean(
-              'isPrivacySandboxAdsApiUxEnhancementsEnabled');
-        },
-      },
     };
   }
 
@@ -139,14 +121,14 @@ export class SettingsPrivacySandboxFledgeSubpageElement extends
     return maxFledgeSitesCount;
   }
 
-  private sitesList_: PrivacySandboxInterest[];
-  private mainSitesList_: PrivacySandboxInterest[];
-  private remainingSitesList_: PrivacySandboxInterest[];
-  private blockedSitesList_: PrivacySandboxInterest[];
-  private isSitesListLoaded_: boolean;
-  private isLearnMoreDialogOpen_: boolean;
-  private seeAllSitesExpanded_: boolean;
-  private blockedSitesExpanded_: boolean;
+  declare private sitesList_: PrivacySandboxInterest[];
+  declare private mainSitesList_: PrivacySandboxInterest[];
+  declare private remainingSitesList_: PrivacySandboxInterest[];
+  declare private blockedSitesList_: PrivacySandboxInterest[];
+  declare private isSitesListLoaded_: boolean;
+  declare private isLearnMoreDialogOpen_: boolean;
+  declare private seeAllSitesExpanded_: boolean;
+  declare private blockedSitesExpanded_: boolean;
   private privacySandboxBrowserProxy_: PrivacySandboxBrowserProxy =
       PrivacySandboxBrowserProxyImpl.getInstance();
   private metricsBrowserProxy_: MetricsBrowserProxy =
@@ -289,6 +271,11 @@ export class SettingsPrivacySandboxFledgeSubpageElement extends
   private onPrivacyPolicyLinkClicked_() {
     this.metricsBrowserProxy_.recordAction(
         'Settings.PrivacySandbox.SiteSuggestedAds.PrivacyPolicyLinkClicked');
+  }
+
+  // SettingsViewMixin implementation.
+  override focusBackButton() {
+    this.shadowRoot!.querySelector('settings-subpage')!.focusBackButton();
   }
 }
 

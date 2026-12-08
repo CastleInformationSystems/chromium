@@ -8,9 +8,9 @@ import androidx.test.InstrumentationRegistry;
 import androidx.test.filters.SmallTest;
 
 import org.hamcrest.Matchers;
-import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -22,6 +22,9 @@ import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.CriteriaNotSatisfiedException;
 import org.chromium.base.test.util.Features;
+import org.chromium.content_public.browser.ContactsDialogHost;
+import org.chromium.content_public.browser.ContactsFetcher;
+import org.chromium.content_public.browser.ContactsPermissionProvider;
 import org.chromium.content_public.browser.ContactsPicker;
 import org.chromium.content_public.browser.ContactsPickerListener;
 import org.chromium.content_public.browser.RenderFrameHost;
@@ -60,6 +63,17 @@ public class ContactsProviderTest {
     @Rule
     public ContentShellActivityTestRule mActivityTestRule = new ContentShellActivityTestRule();
 
+    @BeforeClass
+    public static void setUpClass() {
+        ContactsDialogHost.setPermissionProvider(
+                new ContactsPermissionProvider() {
+                    @Override
+                    public void run(WebContents webContents, Callback callback) {
+                        callback.onAllowed(null);
+                    }
+                });
+    }
+
     @Before
     public void setUp() {
         try {
@@ -68,9 +82,6 @@ public class ContactsProviderTest {
             throw new AssertionError("Couldn't load test page.", t);
         }
     }
-
-    @After
-    public void tearDown() {}
 
     private static String executeJavaScript(
             final RenderFrameHost frame, String js, boolean userGesture) {
@@ -137,7 +148,8 @@ public class ContactsProviderTest {
                                     boolean tels,
                                     boolean addresses,
                                     boolean icons,
-                                    String formattedOrigin) -> {
+                                    String formattedOrigin,
+                                    ContactsFetcher contactsFetcher) -> {
                                 List<ContactsPickerListener.Contact> contacts = new ArrayList();
                                 List<String> contactsNames = new ArrayList();
                                 contactsNames.add("test");

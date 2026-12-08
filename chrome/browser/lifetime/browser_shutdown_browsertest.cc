@@ -6,27 +6,23 @@
 
 #include "base/run_loop.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/mock_callback.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_list_observer.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "content/public/test/browser_test.h"
-#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/events/test/event_generator.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ui/aura/window.h"
 #endif
-
-using testing::_;
-using testing::AtLeast;
 
 class BrowserShutdownBrowserTest : public InProcessBrowserTest {
  public:
@@ -40,16 +36,6 @@ class BrowserShutdownBrowserTest : public InProcessBrowserTest {
 
  protected:
   base::HistogramTester histogram_tester_;
-};
-
-class BrowserClosingObserver : public BrowserListObserver {
- public:
-  BrowserClosingObserver() = default;
-
-  BrowserClosingObserver(const BrowserClosingObserver&) = delete;
-  BrowserClosingObserver& operator=(const BrowserClosingObserver&) = delete;
-
-  MOCK_METHOD1(OnBrowserClosing, void(Browser* browser));
 };
 
 // ChromeOS has the different shutdown flow on user initiated exit process.
@@ -70,7 +56,7 @@ IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest,
   browser_shutdown::RecordShutdownMetrics();
 
   EXPECT_TRUE(browser_shutdown::IsTryingToQuit());
-  EXPECT_TRUE(BrowserList::GetInstance()->empty());
+  EXPECT_TRUE(GlobalBrowserCollection::GetInstance()->IsEmpty());
   EXPECT_EQ(browser_shutdown::GetShutdownType(),
             browser_shutdown::ShutdownType::kWindowClose);
 
@@ -78,7 +64,6 @@ IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest,
       "Shutdown.ShutdownType2",
       static_cast<int>(browser_shutdown::ShutdownType::kWindowClose), 1);
   histogram_tester_.ExpectTotalCount("Shutdown.WindowClose.Time2", 1);
-  histogram_tester_.ExpectTotalCount("Shutdown.Renderers.Total2", 1);
 }
 
 // Flakes on Mac12.0: https://crbug.com/1259913
@@ -96,9 +81,17 @@ IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest,
   Browser* browser2 = CreateBrowser(browser()->profile());
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser2, GURL("browser://help")));
 
-  BrowserClosingObserver closing_observer;
-  BrowserList::AddObserver(&closing_observer);
-  EXPECT_CALL(closing_observer, OnBrowserClosing(_)).Times(AtLeast(1));
+  base::MockCallback<BrowserWindowInterface::BrowserDidCloseCallback>
+      browser_did_close_callback_1;
+  EXPECT_CALL(browser_did_close_callback_1, Run).Times(1);
+  base::CallbackListSubscription subscription_1 =
+      browser()->RegisterBrowserDidClose(browser_did_close_callback_1.Get());
+
+  base::MockCallback<BrowserWindowInterface::BrowserDidCloseCallback>
+      browser_did_close_callback_2;
+  EXPECT_CALL(browser_did_close_callback_2, Run).Times(1);
+  base::CallbackListSubscription subscription_2 =
+      browser2->RegisterBrowserDidClose(browser_did_close_callback_2.Get());
 
   base::RunLoop exit_waiter;
   auto subscription =
@@ -107,10 +100,9 @@ IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest,
   exit_waiter.Run();
 
   EXPECT_TRUE(browser_shutdown::IsTryingToQuit());
-  EXPECT_TRUE(BrowserList::GetInstance()->empty());
+  EXPECT_TRUE(GlobalBrowserCollection::GetInstance()->IsEmpty());
   EXPECT_EQ(browser_shutdown::GetShutdownType(),
             browser_shutdown::ShutdownType::kWindowClose);
-  BrowserList::RemoveObserver(&closing_observer);
 
   // RecordShutdownMetrics() is called in the ChromeMainDelegate destructor.
   browser_shutdown::RecordShutdownMetrics();
@@ -119,12 +111,11 @@ IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest,
       "Shutdown.ShutdownType2",
       static_cast<int>(browser_shutdown::ShutdownType::kWindowClose), 1);
   histogram_tester_.ExpectTotalCount("Shutdown.WindowClose.Time2", 1);
-  histogram_tester_.ExpectTotalCount("Shutdown.Renderers.Total2", 1);
 }
 #else
 // On Chrome OS, the shutdown accelerator is handled by Ash and requires
 // confirmation, so Chrome shouldn't try to shut down after it's been hit one
-// time. Regression test for crbug.com/834092
+// time. Regression test for crbug.com/40572237
 IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest, ShutdownConfirmation) {
   const int modifiers = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
 

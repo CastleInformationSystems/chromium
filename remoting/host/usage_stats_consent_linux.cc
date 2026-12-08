@@ -11,8 +11,9 @@
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/values.h"
+#include "remoting/base/branding.h"
 #include "remoting/base/file_path_util_linux.h"
 #include "remoting/base/is_google_email.h"
 #include "remoting/host/config_file_watcher.h"
@@ -25,8 +26,8 @@ bool GetUsageStatsConsent(bool* allowed, bool* set_by_policy) {
   *allowed = false;
 
   std::string filename = GetHostHash() + ".json";
-  base::FilePath config_path = GetConfigDirectoryPath().Append(filename);
-  std::optional<base::Value::Dict> config(HostConfigFromJsonFile(config_path));
+  base::FilePath config_path = GetConfigDir().Append(filename);
+  std::optional<base::DictValue> config(HostConfigFromJsonFile(config_path));
   if (!config.has_value()) {
     LOG(ERROR) << "No host config file found.";
     return false;
@@ -39,8 +40,8 @@ bool GetUsageStatsConsent(bool* allowed, bool* set_by_policy) {
     *allowed = *usage_stats_consent;
   }
   const std::string* host_owner_ptr = config->FindString(kHostOwnerConfigPath);
-  if (host_owner_ptr) {
-    // Override crash reporting for Google hosts.
+  if (host_owner_ptr && !initialized) {
+    // Opt into crash reporting for Googlers if not set in the config.
     initialized = true;
     *allowed |= IsGoogleEmail(*host_owner_ptr);
   }

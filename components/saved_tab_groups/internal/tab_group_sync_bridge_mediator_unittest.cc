@@ -11,6 +11,7 @@
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/test/task_environment.h"
+#include "components/data_sharing/public/logger.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/saved_tab_groups/internal/saved_tab_group_model.h"
@@ -70,6 +71,13 @@ class TabGroupSyncBridgeMediatorTest : public testing::Test {
         prefs::kDidEnableSharedTabGroupsInLastSession, true);
     ON_CALL(mock_shared_processor_, IsTrackingMetadata)
         .WillByDefault(Return(true));
+    ON_CALL(mock_shared_processor_, GetPossiblyTrimmedRemoteSpecifics(_))
+        .WillByDefault(
+            testing::ReturnRef(sync_pb::EntitySpecifics::default_instance()));
+    ON_CALL(mock_saved_processor_, GetPossiblyTrimmedRemoteSpecifics(_))
+        .WillByDefault(
+            testing::ReturnRef(sync_pb::EntitySpecifics::default_instance()));
+
     InitializeModelAndMediator();
   }
 
@@ -136,7 +144,8 @@ class TabGroupSyncBridgeMediatorTest : public testing::Test {
         .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }))
         .RetiresOnSaturation();
     bridge_mediator_ = std::make_unique<TabGroupSyncBridgeMediator>(
-        model_.get(), &pref_service_, std::move(saved_sync_configuration),
+        model_.get(), &pref_service_, /*logger=*/nullptr,
+        std::move(saved_sync_configuration),
         std::move(shared_sync_configuration));
     run_loop.Run();
   }
@@ -242,7 +251,7 @@ TEST_F(TabGroupSyncBridgeMediatorTest, ShouldResolveDuplicatesOnLoad) {
   SavedTabGroup shared_group_1(u"shared group 1",
                                tab_groups::TabGroupColorId::kBlue, /*urls=*/{},
                                /*position=*/std::nullopt);
-  shared_group_1.SetCollaborationId(CollaborationId(kCollaborationId));
+  shared_group_1.SetCollaborationId(syncer::CollaborationId(kCollaborationId));
   SavedTabGroupTab shared_tab_1(GURL("http://google.com/1"), u"shared tab 1",
                                 shared_group_1.saved_guid(),
                                 /*position=*/std::nullopt);
@@ -255,7 +264,7 @@ TEST_F(TabGroupSyncBridgeMediatorTest, ShouldResolveDuplicatesOnLoad) {
   SavedTabGroup shared_group_2(u"shared group 2",
                                tab_groups::TabGroupColorId::kBlue, /*urls=*/{},
                                /*position=*/std::nullopt);
-  shared_group_2.SetCollaborationId(CollaborationId(kCollaborationId));
+  shared_group_2.SetCollaborationId(syncer::CollaborationId(kCollaborationId));
   SavedTabGroupTab shared_tab_3(GURL("http://google.com/3"), u"shared tab 3",
                                 shared_group_2.saved_guid(),
                                 /*position=*/std::nullopt);

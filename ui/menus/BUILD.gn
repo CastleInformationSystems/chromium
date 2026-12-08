@@ -21,12 +21,20 @@ component("menus") {
     ]
   }
 
+  if (is_android) {
+    sources += [
+      "android/menu_model_bridge.cc",
+      "android/menu_model_bridge.h",
+    ]
+  }
+
   defines = [ "IS_UI_MENUS_IMPL" ]
 
   public_deps = [
     "//base",
     "//ui/actions",
     "//ui/base",
+    "//ui/base/interaction",
   ]
 
   if (is_mac) {
@@ -44,6 +52,10 @@ component("menus") {
       "QuartzCore.framework",
     ]
   }
+
+  if (is_android) {
+    public_deps += [ "//ui/android:menu_model_bridge_jni_headers" ]
+  }
 }
 
 source_set("unit_tests") {
@@ -58,6 +70,7 @@ source_set("unit_tests") {
     ":menus",
     "//testing/gmock",
     "//testing/gtest",
+    "//ui/color",
     "//ui/gfx",
     "//ui/gfx:test_support",
   ]
@@ -68,9 +81,5 @@ source_set("unit_tests") {
       "//ui/base:test_support",
       "//ui/events:test_support",
     ]
-  }
-
-  if (use_blink) {
-    deps += [ "//ui/color" ]
   }
 }

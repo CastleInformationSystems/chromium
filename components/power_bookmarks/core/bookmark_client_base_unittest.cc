@@ -2,11 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "components/power_bookmarks/core/bookmark_client_base.h"
+
 #include <memory>
 #include <set>
 #include <string>
 
-#include "base/containers/contains.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/test/bind.h"
@@ -16,7 +17,6 @@
 #include "base/uuid.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_utils.h"
-#include "components/power_bookmarks/core/bookmark_client_base.h"
 #include "components/power_bookmarks/core/suggested_save_location_provider.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -69,6 +69,13 @@ class TestBookmarkClientImpl : public BookmarkClientBase {
       const bookmarks::BookmarkNode* parent,
       size_t index,
       std::unique_ptr<bookmarks::BookmarkNode> node) override {}
+
+  void SchedulePersistentTimerForDailyMetrics(
+      base::RepeatingClosure metrics_callback) override {}
+
+  void GetEncryptor(
+      base::OnceCallback<void(os_crypt_async::Encryptor encryptor)> callback)
+      override {}
 };
 
 class MockSuggestionProvider : public SuggestedSaveLocationProvider {
@@ -159,7 +166,7 @@ TEST_F(BookmarkClientBaseTest, SuggestedFolder_Rejected) {
   ON_CALL(provider, GetSuggestion)
       .WillByDefault([suggested_folder, url_set](const GURL& url) {
         // Suggest for multiple URLs.
-        return base::Contains(url_set, url) ? suggested_folder : nullptr;
+        return url_set.contains(url) ? suggested_folder : nullptr;
       });
   ON_CALL(provider, GetBackoffTime)
       .WillByDefault(testing::Return(kBackoffTime));
@@ -214,7 +221,7 @@ TEST_F(BookmarkClientBaseTest, SuggestedFolder_RejectionCoolOff) {
   ON_CALL(provider, GetSuggestion)
       .WillByDefault([suggested_folder, url_set](const GURL& url) {
         // Suggest for multiple URLs.
-        return base::Contains(url_set, url) ? suggested_folder : nullptr;
+        return url_set.contains(url) ? suggested_folder : nullptr;
       });
   ON_CALL(provider, GetBackoffTime)
       .WillByDefault(testing::Return(base::Hours(2)));
@@ -276,8 +283,8 @@ TEST_F(BookmarkClientBaseTest, SuggestedFolder_ExplicitSave) {
   // Save another bookmark to the suggested folder explicitly, even though the
   // system wouldn't normally suggest it.
   const GURL normal_bookmark_url1 = GURL("http://example.com/normal_1");
-  bookmarks::AddIfNotBookmarked(model(), normal_bookmark_url1, u"bookmark 1",
-                                suggested_folder);
+  model()->AddNewURL(suggested_folder, suggested_folder->children().size(),
+                     u"bookmark 1", normal_bookmark_url1);
   node = model()->GetMostRecentlyAddedUserNodeForURL(normal_bookmark_url1);
   ASSERT_EQ(node->parent(), suggested_folder);
 

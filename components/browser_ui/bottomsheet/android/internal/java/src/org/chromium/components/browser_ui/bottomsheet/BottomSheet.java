@@ -4,9 +4,12 @@
 
 package org.chromium.components.browser_ui.bottomsheet;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.animation.Animator;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.util.AttributeSet;
@@ -16,39 +19,46 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.FrameLayout;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
+import androidx.annotation.ColorInt;
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
 
 import org.chromium.base.Callback;
 import org.chromium.base.Log;
 import org.chromium.base.MathUtils;
 import org.chromium.base.ObserverList;
 import org.chromium.base.ResettersForTesting;
-import org.chromium.base.supplier.Supplier;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent.HeightMode;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
+import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.widget.animation.CancelAwareAnimatorListener;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.accessibility.AccessibilityState;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.interpolators.Interpolators;
+import org.chromium.ui.util.ColorUtils;
+
+import java.util.function.Supplier;
 
 /**
  * This class defines the bottom sheet that has multiple states and a persistently showing toolbar.
- * Namely, the states are:
- * - PEEK: Only the toolbar is visible at the bottom of the screen.
- * - HALF: The sheet is expanded to consume around half of the screen.
- * - FULL: The sheet is expanded to its full height.
+ * Namely, the states are: - PEEK: Only the toolbar is visible at the bottom of the screen. - HALF:
+ * The sheet is expanded to consume around half of the screen. - FULL: The sheet is expanded to its
+ * full height.
  *
- * All the computation in this file is based off of the bottom of the screen instead of the top
+ * <p>All the computation in this file is based off of the bottom of the screen instead of the top
  * for simplicity. This means that the bottom of the screen is 0 on the Y axis.
  */
+@NullMarked
 class BottomSheet extends FrameLayout
         implements BottomSheetSwipeDetector.SwipeableBottomSheet, View.OnLayoutChangeListener {
     private static final String TAG = "BottomSheet";
@@ -76,10 +86,10 @@ class BottomSheet extends FrameLayout
     private static final float HEIGHT_UNSPECIFIED = -1.0f;
 
     /** A means of reporting an exception/stack without crashing. */
-    private static Callback<Throwable> sExceptionReporter;
+    private static @Nullable Callback<Throwable> sExceptionReporter;
 
     /** A flag to force the small screen state of the bottom sheet. */
-    private static Boolean sIsSmallScreenForTesting;
+    private static @Nullable Boolean sIsSmallScreenForTesting;
 
     /** The list of observers of this sheet. */
     private final ObserverList<BottomSheetObserver> mObservers = new ObserverList<>();
@@ -96,11 +106,14 @@ class BottomSheet extends FrameLayout
     /** The view that contains the sheet. */
     private ViewGroup mSheetContainer;
 
+    /** The view that contains the sheet background color. */
+    private View mSheetBackground;
+
     /** For detecting scroll and fling events on the bottom sheet. */
-    private BottomSheetSwipeDetector mGestureDetector;
+    private final BottomSheetSwipeDetector mGestureDetector;
 
     /** The animator used to move the sheet to a fixed state when released by the user. */
-    private ValueAnimator mSettleAnimator;
+    private @Nullable ValueAnimator mSettleAnimator;
 
     /** The width of the view that contains the bottom sheet. */
     private int mContainerWidth;
@@ -128,7 +141,7 @@ class BottomSheet extends FrameLayout
     @SheetState int mScrollingStartState = SheetState.NONE;
 
     /** A handle to the content being shown by the sheet. */
-    @Nullable protected BottomSheetContent mSheetContent;
+    protected @Nullable BottomSheetContent mSheetContent;
 
     /** A handle to the FrameLayout that holds the content of the bottom sheet. */
     private TouchRestrictingFrameLayout mBottomSheetContentContainer;
@@ -148,7 +161,7 @@ class BottomSheet extends FrameLayout
     /** Whether the sheet is currently open. */
     private boolean mIsSheetOpen;
 
-    /** Whether {@link #destroy()} has been called. **/
+    /** Whether {@link #destroy()} has been called. */
     private boolean mIsDestroyed;
 
     /** The ratio in the range [0, 1] that the browser controls are hidden. */
@@ -164,6 +177,7 @@ class BottomSheet extends FrameLayout
     private int mAppHeaderHeight;
 
     private int mBottomMargin;
+    private @ColorInt int mSheetBgColor;
 
     /**
      * A view used to render a shadow behind the sheet and extends outside the bounds of its parent
@@ -171,7 +185,7 @@ class BottomSheet extends FrameLayout
      */
     public static class ShadowLayerView extends View {
         /** The length of the shadow in any direction. */
-        private int mShadowLength;
+        private final int mShadowLength;
 
         /** Constructor to inflate from XML. */
         public ShadowLayerView(Context context, AttributeSet atts) {
@@ -212,7 +226,7 @@ class BottomSheet extends FrameLayout
         }
 
         float startX = mVisibleViewportRect.left;
-        float endX = getWidth() + mVisibleViewportRect.left;
+        float endX = mContainerWidth + mVisibleViewportRect.left;
         return currentEvent.getRawX() > startX && currentEvent.getRawX() < endX;
     }
 
@@ -226,7 +240,7 @@ class BottomSheet extends FrameLayout
 
         mMinHalfFullDistance =
                 getResources().getDimensionPixelSize(R.dimen.bottom_sheet_min_full_half_distance);
-
+        mSheetBgColor = getNonModalBottomSheetBgColor(context);
         mGestureDetector = new BottomSheetSwipeDetector(context, this);
         mIsTouchEnabled = true;
     }
@@ -305,24 +319,24 @@ class BottomSheet extends FrameLayout
      * @param appHeaderHeight The app header height, in px.
      * @param bottomMargin The extra margin to add to the bottom of sheet container.
      */
+    @Initializer
     public void init(
             Window window,
             KeyboardVisibilityDelegate keyboardDelegate,
             boolean alwaysFullWidth,
-            @NonNull Supplier<Integer> edgeToEdgeBottomInsetSupplier,
+            Supplier<Integer> edgeToEdgeBottomInsetSupplier,
             int appHeaderHeight,
             int bottomMargin) {
         mEdgeToEdgeBottomInsetSupplier = edgeToEdgeBottomInsetSupplier;
         mSheetContainer = (ViewGroup) getParent();
+        mSheetBackground = findViewById(R.id.background);
         onAppHeaderHeightChanged(appHeaderHeight);
         setBottomMargin(bottomMargin);
 
-        mToolbarHolder =
-                (TouchRestrictingFrameLayout) findViewById(R.id.bottom_sheet_toolbar_container);
+        mToolbarHolder = findViewById(R.id.bottom_sheet_toolbar_container);
         mToolbarHolder.setBottomSheet(this);
 
-        mBottomSheetContentContainer =
-                (TouchRestrictingFrameLayout) findViewById(R.id.bottom_sheet_content);
+        mBottomSheetContentContainer = findViewById(R.id.bottom_sheet_content);
         mBottomSheetContentContainer.setBottomSheet(this);
 
         mContainerWidth = mSheetContainer.getWidth();
@@ -561,7 +575,7 @@ class BottomSheet extends FrameLayout
      *
      * @param content The {@link BottomSheetContent} to show, or null if no content should be shown.
      */
-    void showContent(@Nullable final BottomSheetContent content) {
+    void showContent(final @Nullable BottomSheetContent content) {
         // If the desired content is already showing, do nothing.
         if (mSheetContent == content) return;
 
@@ -600,7 +614,8 @@ class BottomSheet extends FrameLayout
      * @param oldView The old view to transition from.
      * @param parent The parent for newView and oldView.
      */
-    private void swapViews(final View newView, final View oldView, final ViewGroup parent) {
+    private void swapViews(
+            final @Nullable View newView, final @Nullable View oldView, final ViewGroup parent) {
         if (oldView != null && oldView.getParent() != null) parent.removeView(oldView);
         if (newView != null && parent != newView.getParent()) parent.addView(newView);
     }
@@ -630,7 +645,7 @@ class BottomSheet extends FrameLayout
         // If the sheet contents are cleared out before #onSheetClosed is called, do not try to
         // retrieve the accessibility string.
         if (getCurrentSheetContent() != null) {
-            announceForAccessibility(
+            updateA11yPaneTitle(
                     getResources()
                             .getString(
                                     getCurrentSheetContent()
@@ -861,7 +876,7 @@ class BottomSheet extends FrameLayout
         return toolbarHeight / (float) mContainerHeight;
     }
 
-    private View getToolbarView() {
+    private @Nullable View getToolbarView() {
         return mSheetContent != null && mSheetContent.getToolbarView() != null
                 ? mSheetContent.getToolbarView()
                 : null;
@@ -872,7 +887,7 @@ class BottomSheet extends FrameLayout
     float getHalfRatio() {
         if (mContainerHeight <= 0 || !isHalfStateEnabled()) return 0;
 
-        float customHalfRatio = mSheetContent.getHalfHeightRatio();
+        float customHalfRatio = assumeNonNull(mSheetContent).getHalfHeightRatio();
         assert customHalfRatio != HeightMode.WRAP_CONTENT
                 : "Half-height cannot be WRAP_CONTENT. This is only supported for full-height.";
 
@@ -907,6 +922,12 @@ class BottomSheet extends FrameLayout
         return mContainerWidth;
     }
 
+    /** Return the background color of the sheet. */
+    @ColorInt
+    int getSheetBackgroundColor() {
+        return mSheetBgColor;
+    }
+
     /**
      * Sends notifications if the sheet is transitioning from the peeking to half expanded state and
      * from the peeking to fully expanded state. The peek to half events are only sent when the
@@ -939,6 +960,7 @@ class BottomSheet extends FrameLayout
                     MathUtils.areFloatsEqual(hiddenFullRatio, 0) ? 0 : hiddenFullRatio;
         }
 
+        updateBackgroundColor();
         for (BottomSheetObserver o : mObservers) {
             o.onSheetOffsetChanged(mLastOffsetRatioSent, getCurrentOffsetPx());
         }
@@ -1012,10 +1034,12 @@ class BottomSheet extends FrameLayout
     /**
      * Set the current state of the bottom sheet. This is for internal use to notify observers of
      * state change events.
+     *
      * @param state The current state of the sheet.
      * @param reason The reason the state is changing if any.
      */
-    private void setInternalCurrentState(@SheetState int state, @StateChangeReason int reason) {
+    @VisibleForTesting
+    void setInternalCurrentState(@SheetState int state, @StateChangeReason int reason) {
         if (state == mCurrentState) return;
 
         // If we somehow got here with null content, force the sheet to close without animation.
@@ -1025,7 +1049,8 @@ class BottomSheet extends FrameLayout
                     new Throwable(
                             "This is not a crash. See https://crbug.com/1126872 for details.");
             PostTask.postTask(
-                    TaskTraits.BEST_EFFORT_MAY_BLOCK, () -> sExceptionReporter.onResult(throwable));
+                    TaskTraits.BEST_EFFORT_MAY_BLOCK,
+                    () -> assumeNonNull(sExceptionReporter).onResult(throwable));
 
             setSheetState(SheetState.HIDDEN, false);
             return;
@@ -1046,12 +1071,13 @@ class BottomSheet extends FrameLayout
         mCurrentState = state;
 
         if (mCurrentState == SheetState.HALF || mCurrentState == SheetState.FULL) {
+            assumeNonNull(getCurrentSheetContent());
             @StringRes
             int resId =
                     mCurrentState == SheetState.FULL
                             ? getCurrentSheetContent().getSheetFullHeightAccessibilityStringId()
                             : getCurrentSheetContent().getSheetHalfHeightAccessibilityStringId();
-            announceForAccessibility(getResources().getString(resId));
+            updateA11yPaneTitle(getResources().getString(resId));
 
             // TalkBack will announce the content description if it has changed, so wait to set the
             // content description until after announcing full/half height.
@@ -1085,8 +1111,7 @@ class BottomSheet extends FrameLayout
     }
 
     /** @return The current sheet content, or null if there is no content. */
-    @Nullable
-    BottomSheetContent getCurrentSheetContent() {
+    @Nullable BottomSheetContent getCurrentSheetContent() {
         return mSheetContent;
     }
 
@@ -1148,7 +1173,7 @@ class BottomSheet extends FrameLayout
         if (mContentDesiredHeight != HEIGHT_UNSPECIFIED) {
             return;
         }
-        mSheetContent
+        assumeNonNull(mSheetContent)
                 .getContentView()
                 .measure(
                         MeasureSpec.makeMeasureSpec(getMaxSheetWidth(), MeasureSpec.EXACTLY),
@@ -1325,7 +1350,7 @@ class BottomSheet extends FrameLayout
      *
      * @param content The new sheet content, or null if the sheet has no content.
      */
-    protected void onSheetContentChanged(@Nullable final BottomSheetContent content) {
+    protected void onSheetContentChanged(final @Nullable BottomSheetContent content) {
         mSheetContent = content;
 
         boolean shouldLongPressMoveSheet =
@@ -1344,7 +1369,8 @@ class BottomSheet extends FrameLayout
                 setSheetState(SheetState.FULL, /* animate= */ true);
             }
         }
-
+        // Update the color before notify the observers, as some might read the sheet bg color.
+        updateBackgroundColor();
         for (BottomSheetObserver o : mObservers) {
             o.onSheetContentChanged(content);
         }
@@ -1415,6 +1441,53 @@ class BottomSheet extends FrameLayout
         mSheetContainer.setLayoutParams(layoutParams);
     }
 
+    void onSheetBackgroundColorOverrideChanged() {
+        updateBackgroundColor();
+        for (BottomSheetObserver o : mObservers) {
+            o.onSheetBackgroundColorOverrideChanged();
+        }
+    }
+
+    @VisibleForTesting
+    void updateBackgroundColor() {
+        if (mSheetContent == null) return;
+
+        if (mSheetContent.hasSolidBackgroundColor()) {
+            int overrideColor = mSheetContent.getSheetBackgroundColorOverride();
+            if (overrideColor != Color.TRANSPARENT) {
+                udpateSheetBgColorTint(overrideColor);
+                return;
+            }
+        }
+
+        int colorNonModal = getNonModalBottomSheetBgColor(getContext());
+        int colorModal = getModalBottomSheetBgColor(getContext());
+
+        // Calculate the color based on the ratio between PEEK / FULL state.
+        float maxOffset = getMaxOffsetPx();
+        float minOffset = getPeekRatio() * mContainerHeight;
+
+        boolean isResizableSheet = isHalfStateEnabled() || isPeekStateEnabled();
+        if (!isResizableSheet || maxOffset <= minOffset || colorModal == colorNonModal) {
+            int newColor = mSheetContent.hasCustomScrimLifecycle() ? colorNonModal : colorModal;
+            udpateSheetBgColorTint(newColor);
+            return;
+        }
+
+        float currentOffset = getCurrentOffsetPx();
+        float colorRatio = Math.max(0, currentOffset - minOffset) / (maxOffset - minOffset);
+        int newColor =
+                ColorUtils.overlayColor(
+                        /* baseColor= */ colorNonModal, /* overlayColor= */ colorModal, colorRatio);
+        udpateSheetBgColorTint(newColor);
+    }
+
+    private void udpateSheetBgColorTint(@ColorInt int newColor) {
+        if (mSheetBgColor == newColor) return;
+        mSheetBgColor = newColor;
+        mSheetBackground.setBackgroundTintList(ColorStateList.valueOf(mSheetBgColor));
+    }
+
     private void ensureContentIsWrapped(boolean animate) {
         if (mCurrentState == SheetState.HIDDEN || mCurrentState == SheetState.PEEK) return;
 
@@ -1426,6 +1499,12 @@ class BottomSheet extends FrameLayout
 
     private void invalidateContentDesiredHeight() {
         mContentDesiredHeight = HEIGHT_UNSPECIFIED;
+    }
+
+    private void updateA11yPaneTitle(CharSequence msg) {
+        // Set the pane title for the container. The bottom sheet view is not always accessible
+        // e.g. when sheet is dismissed.
+        ViewCompat.setAccessibilityPaneTitle(mSheetContainer, msg);
     }
 
     /**
@@ -1446,10 +1525,41 @@ class BottomSheet extends FrameLayout
 
     void setSheetContainerForTesting(ViewGroup sheetContainer) {
         mSheetContainer = sheetContainer;
+        mContainerHeight = sheetContainer.getHeight();
+    }
+
+    void setSheetBackgroundForTesting(View sheetBackground) {
+        mSheetBackground = sheetBackground;
+    }
+
+    void setToolbarHolderForTesting(TouchRestrictingFrameLayout toolbarHolder) {
+        mToolbarHolder = toolbarHolder;
     }
 
     void setEdgeToEdgeBottomInsetSupplierForTesting(
             Supplier<Integer> edgeToEdgeBottomInsetSupplier) {
         mEdgeToEdgeBottomInsetSupplier = edgeToEdgeBottomInsetSupplier;
+    }
+
+    /**
+     * Get the color to use for bottom sheet that's shown on a scrim. The sheet on scrim has
+     * different color based on light / dark theme, since the scrim can cause contrast issue between
+     * the sheet background and the scrim behind.
+     *
+     * @param context The {@link Context} used to retrieve attrs, colors, and dimens.
+     * @return The {@link ColorInt} for the background of a bottom sheet showing on a scrim
+     */
+    private static @ColorInt int getModalBottomSheetBgColor(Context context) {
+        return ContextCompat.getColor(context, R.color.bottom_sheet_bg_color);
+    }
+
+    /**
+     * Get the color to use for non-modal bottom sheet.
+     *
+     * @param context The {@link Context} used to retrieve attrs, colors, and dimens.
+     * @return The {@link ColorInt} for the background of a bottom sheet showing on a scrim
+     */
+    private static @ColorInt int getNonModalBottomSheetBgColor(Context context) {
+        return SemanticColorUtils.getColorSurface(context);
     }
 }

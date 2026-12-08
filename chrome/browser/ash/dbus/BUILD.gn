@@ -4,6 +4,8 @@
 
 import("//build/config/chromebox_for_meetings/buildflags.gni")
 import("//build/config/chromeos/ui_mode.gni")
+import("//build/config/cuttlefish/buildflags.gni")
+import("//build/config/squid/buildflags.gni")
 
 assert(is_chromeos)
 
@@ -45,18 +47,26 @@ static_library("dbus") {
     "proxy_resolution_service_provider.h",
     "screen_lock_service_provider.cc",
     "screen_lock_service_provider.h",
+    "service_util.cc",
+    "service_util.h",
     "smb_fs_service_provider.cc",
     "smb_fs_service_provider.h",
     "virtual_file_request_service_provider.cc",
     "virtual_file_request_service_provider.h",
   ]
 
+  if (is_cuttlefish || is_squid) {
+    sources += [
+      "fjord_oobe_service_provider.cc",
+      "fjord_oobe_service_provider.h",
+    ]
+  }
+
   public_deps = [
     "//base",
     "//chrome/browser:browser_public_dependencies",
     "//chrome/browser/ash/fusebox",
     "//chrome/browser/policy/messaging_layer/storage_selector",
-    "//chrome/browser/resource_coordinator:tab_lifecycle_observer",
     "//chromeos/ash/components/dbus/services",
     "//chromeos/dbus/missive",
     "//components/reporting/proto:record_proto",
@@ -72,12 +82,14 @@ static_library("dbus") {
     "//ash/constants",
     "//ash/webui/shimless_rma",
     "//build/config/chromebox_for_meetings:buildflags",
-    "//chrome/browser:browser_process",
     "//chrome/browser/ash/app_mode",
     "//chrome/browser/ash/arc/fileapi",
     "//chrome/browser/ash/arc/session",
     "//chrome/browser/ash/arc/tracing",
+    "//chrome/browser/ash/bruschetta",
+    "//chrome/browser/ash/certificate_provider",
     "//chrome/browser/ash/crostini",
+    "//chrome/browser/ash/login",
     "//chrome/browser/ash/login/lock",
     "//chrome/browser/ash/net",
     "//chrome/browser/ash/net/rollback_network_config",
@@ -109,13 +121,11 @@ static_library("dbus") {
     "//chromeos/ash/components/dbus/concierge",
     "//chromeos/ash/components/dbus/cros_disks",
     "//chromeos/ash/components/dbus/cryptohome:cryptohome_proto",
-    "//chromeos/ash/components/dbus/cups_proxy",
     "//chromeos/ash/components/dbus/debug_daemon",
     "//chromeos/ash/components/dbus/device_management",
     "//chromeos/ash/components/dbus/dlcservice",
     "//chromeos/ash/components/dbus/easy_unlock",
     "//chromeos/ash/components/dbus/featured",
-    "//chromeos/ash/components/dbus/federated",
     "//chromeos/ash/components/dbus/gnubby",
     "//chromeos/ash/components/dbus/hermes",
     "//chromeos/ash/components/dbus/human_presence",
@@ -192,6 +202,13 @@ static_library("dbus") {
       "//chromeos/ash/components/dbus/chromebox_for_meetings",
     ]
   }
+
+  if (is_cuttlefish) {
+    deps += [
+      "//chrome/browser/ash/login/fjord_oobe",
+      "//chrome/browser/ash/login/fjord_oobe/proto",
+    ]
+  }
 }
 
 action("dbus_service_files") {
@@ -204,6 +221,7 @@ action("dbus_service_files") {
     "org.chromium.DlpFilesPolicyService.conf",
     "org.chromium.DriveFileStreamService.conf",
     "org.chromium.EncryptedReportingUploadService.conf",
+    "org.chromium.FjordOobeService.conf",
     "org.chromium.FuseBoxService.conf",
     "org.chromium.KioskAppService.conf",
     "org.chromium.LibvdaService.conf",
@@ -219,6 +237,7 @@ action("dbus_service_files") {
     "vm/org.chromium.PluginVmService.conf",
     "vm/org.chromium.VmApplicationsService.conf",
     "vm/org.chromium.VmLaunchService.conf",
+    "vm/org.chromium.VmManagementService.conf",
     "vm/org.chromium.VmPermissionService.conf",
     "vm/org.chromium.VmSKForwardingService.conf",
     "vm/org.chromium.VmWlService.conf",
@@ -270,6 +289,8 @@ source_set("unit_tests") {
     "//components/exo",
     "//components/policy/core/common:test_support",
     "//components/reporting/proto:interface_proto",
+    "//components/session_manager/core",
+    "//components/session_manager/core:test_support",
     "//content/test:test_support",
     "//dbus",
     "//mojo/public/cpp/bindings",
@@ -297,6 +318,9 @@ source_set("browser_tests") {
     "//base",
     "//base/test:test_support",
     "//chrome/browser",
+    "//chrome/browser:browser_process",
+    "//chrome/browser/ash/certificate_provider",
+    "//chrome/browser/ash/certificate_provider:test_support",
     "//chrome/browser/ash/login:test_support",
     "//chrome/browser/ash/net",
     "//chrome/browser/profiles:profile",

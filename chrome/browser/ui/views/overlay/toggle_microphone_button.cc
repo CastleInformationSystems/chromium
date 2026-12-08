@@ -36,10 +36,12 @@ void ToggleMicrophoneButton::UpdateImageAndTooltipText() {
     return;
   }
 
-  const auto& icon =
-      is_muted_ ? vector_icons::kMicOffIcon : vector_icons::kMicIcon;
+  const auto& icon = is_muted_ ? vector_icons::kMicOffChromeRefreshIcon
+                               : vector_icons::kMicChromeRefreshIcon;
+
   auto text = is_muted_ ? IDS_PICTURE_IN_PICTURE_UNMUTE_MICROPHONE_TEXT
                         : IDS_PICTURE_IN_PICTURE_MUTE_MICROPHONE_TEXT;
+
   const int icon_size = std::max(0, width() - (2 * kPipWindowIconPadding));
 
   SetImageModel(views::Button::STATE_NORMAL,

@@ -5,10 +5,12 @@
 #ifndef CC_METRICS_EVENT_METRICS_H_
 #define CC_METRICS_EVENT_METRICS_H_
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -64,7 +66,8 @@ class CC_EXPORT EventMetrics {
     kGesturePinchUpdate,
     kInertialGestureScrollUpdate,
     kMouseMoved,
-    kMaxValue = kMouseMoved,
+    kInertialGestureScrollEnd,
+    kMaxValue = kInertialGestureScrollEnd,
   };
 
   // Stages of event dispatch in different processes/threads.
@@ -129,6 +132,10 @@ class CC_EXPORT EventMetrics {
   const char* GetTypeName() const;
   static const char* GetTypeName(EventType type);
 
+  // Whether `EventMetrics` with `type` should be kept around even if handling
+  // the event didn't cause a frame update.
+  static bool ShouldKeepEvenWithoutCausingFrameUpdate(EventType type);
+
   // Returns custom histogram bucketing for the metric. If returns `nullopt`,
   // default bucketing will be used.
   struct HistogramBucketing {
@@ -179,6 +186,11 @@ class CC_EXPORT EventMetrics {
     requires_main_thread_update_ = true;
   }
 
+  bool caused_frame_update() const { return caused_frame_update_; }
+  void set_caused_frame_update(bool caused_frame_update) {
+    caused_frame_update_ = caused_frame_update;
+  }
+
  protected:
   EventMetrics(EventType type,
                base::TimeTicks timestamp,
@@ -196,6 +208,8 @@ class CC_EXPORT EventMetrics {
   // directly correspond to an event, it won't be used in recording trace
   // events.
   EventMetrics(const EventMetrics& other);
+
+  void CoalesceWith(const EventMetrics& newer_event);
 
   // Copy timestamps of dispatch stages (up to and including
   // `last_dispatch_stage`) from `other`.
@@ -225,9 +239,8 @@ class CC_EXPORT EventMetrics {
   // Timestamps of different stages of event dispatch. Timestamps are set as the
   // event moves forward in the pipeline. In the end, some stages might not have
   // a timestamp which means the event did not pass those stages.
-  base::TimeTicks
-      dispatch_stage_timestamps_[static_cast<int>(DispatchStage::kMaxValue) +
-                                 1];
+  std::array<base::TimeTicks, static_cast<int>(DispatchStage::kMaxValue) + 1>
+      dispatch_stage_timestamps_;
 
   // Determines whether a tracing event should be recorded for this object or
   // not. This is `true` by default and set to `false` after a tracing event is
@@ -245,6 +258,10 @@ class CC_EXPORT EventMetrics {
   // have a corresponding input, for example a generated event based on existing
   // event.
   std::optional<TraceId> trace_id_;
+
+  // Whether handling the event caused a frame update. See
+  // `EventsMetricsManager::ScopedMonitor`.
+  bool caused_frame_update_ = true;
 };
 
 class CC_EXPORT ScrollEventMetrics : public EventMetrics {
@@ -257,6 +274,26 @@ class CC_EXPORT ScrollEventMetrics : public EventMetrics {
     kTouchscreen,
     kWheel,
     kMaxValue = kWheel,
+  };
+
+  // A small number of fields from `viz::BeginFrameArgs` about the frame in
+  // which an event was dispatched to avoid copying the whole args (>100 bytes).
+  struct CC_EXPORT DispatchBeginFrameArgs {
+    // See `viz::BeginFrameArgs::frame_time`.
+    base::TimeTicks frame_time;
+
+    // See `viz::BeginFrameArgs::interval`.
+    base::TimeDelta interval;
+
+    // See `viz::BeginFrameArgs::frame_id`.
+    viz::BeginFrameId frame_id;
+
+    // Note: If this was an explicit constructor, it would prevent us from using
+    // designated initializers (e.g.
+    // `{.frame_time = X, .interval = Y, .frame_id = Z}`).
+    static DispatchBeginFrameArgs From(const viz::BeginFrameArgs& args);
+
+    bool operator==(const DispatchBeginFrameArgs&) const = default;
   };
 
   // Returns a new instance if the event is of a type we are interested in.
@@ -326,6 +363,19 @@ class CC_EXPORT ScrollEventMetrics : public EventMetrics {
 
   const viz::BeginFrameArgs& begin_frame_args() const { return args_; }
 
+  void set_dispatch_args(const DispatchBeginFrameArgs& dispatch_args) {
+    dispatch_args_ = dispatch_args;
+  }
+
+  const DispatchBeginFrameArgs& dispatch_args() const { return dispatch_args_; }
+
+  void set_scroll_jank_v4_result_id(std::optional<uint64_t> id) {
+    scroll_jank_v4_result_id_ = id;
+  }
+  std::optional<uint64_t> scroll_jank_v4_result_id() const {
+    return scroll_jank_v4_result_id_;
+  }
+
  protected:
   ScrollEventMetrics(EventType type,
                      ScrollType scroll_type,
@@ -352,6 +402,19 @@ class CC_EXPORT ScrollEventMetrics : public EventMetrics {
   // These may not match those of CompositorFrameReporter for which the event
   // is eventually displayed.
   viz::BeginFrameArgs args_;
+
+  // A small number of fields from `viz::BeginFrameArgs` about the frame in
+  // which this event was dispatched. It's usually the next frame after `args_`.
+  //
+  // These may not match those of CompositorFrameReporter for which the event
+  // is eventually displayed.
+  DispatchBeginFrameArgs dispatch_args_;
+
+  // The ID of the result of the scroll jank V4 metric for the frame in which
+  // this event was first presented. This ID makes it easy to retrieve the
+  // mapping between "EventLatency" and "ScrollJankV4" slices in traces. Only
+  // set for scroll updates and ends.
+  std::optional<uint64_t> scroll_jank_v4_result_id_;
 };
 
 class CC_EXPORT ScrollUpdateEventMetrics : public ScrollEventMetrics {
@@ -427,6 +490,8 @@ class CC_EXPORT ScrollUpdateEventMetrics : public ScrollEventMetrics {
 
   ~ScrollUpdateEventMetrics() override;
 
+  // Note: Synthetic scroll updates (see `is_synthetic_`) should never be
+  // coalesced.
   void CoalesceWith(const ScrollUpdateEventMetrics& newer_scroll_update);
 
   ScrollUpdateEventMetrics* AsScrollUpdate() override;
@@ -451,6 +516,12 @@ class CC_EXPORT ScrollUpdateEventMetrics : public ScrollEventMetrics {
   std::optional<bool> is_janky_scrolled_frame() const {
     return is_janky_scrolled_frame_;
   }
+
+  void set_did_scroll(bool did_scroll) { did_scroll_ = did_scroll; }
+  bool did_scroll() const { return did_scroll_; }
+
+  void set_is_synthetic(bool is_synthetic) { is_synthetic_ = is_synthetic; }
+  bool is_synthetic() const { return is_synthetic_; }
 
  protected:
   ScrollUpdateEventMetrics(EventType type,
@@ -485,6 +556,24 @@ class CC_EXPORT ScrollUpdateEventMetrics : public ScrollEventMetrics {
   int32_t coalesced_event_count_ = 1;
 
   std::optional<bool> is_janky_scrolled_frame_ = std::nullopt;
+
+  // The scroll delta may not be actually applied. Event if it is consumed. This
+  // denotes that a scroll did actually occur.
+  bool did_scroll_ = false;
+
+  // Whether the scroll update is a synthetic event, which was predicted by
+  // Chrome (see `blink::ScrollPredictor::GenerateSyntheticScrollUpdate()`). In
+  // contrast to real scroll updates, metrics cannot blindly "trust" synthetic
+  // scroll updates' input generation timestamps
+  // (`GetDispatchStageTimestamp(DispatchStage::kGenerated)`) and raw scroll
+  // deltas (`delta_`) because the scroll updates didn't originate from
+  // hardware/OS.
+  // TODO(crbug.com/456180776): For now, while we incrementally implement
+  // support for synthetic scroll updates in the scroll jank v4 metric, this
+  // field is only set to true in unit tests. Set this to true in
+  // `blink::ScrollPredictor::GenerateSyntheticScrollUpdate()` once the metric
+  // fully supports synthetic scroll updates.
+  bool is_synthetic_ = false;
 };
 
 class CC_EXPORT PinchEventMetrics : public EventMetrics {
@@ -549,7 +638,8 @@ struct CC_EXPORT EventMetricsSet {
   EventMetricsSet();
   ~EventMetricsSet();
   EventMetricsSet(EventMetrics::List main_thread_event_metrics,
-                  EventMetrics::List impl_thread_event_metrics);
+                  EventMetrics::List impl_thread_event_metrics,
+                  EventMetrics::List raster_thread_event_metrics);
   EventMetricsSet(EventMetricsSet&&);
   EventMetricsSet& operator=(EventMetricsSet&&);
 
@@ -558,6 +648,7 @@ struct CC_EXPORT EventMetricsSet {
 
   EventMetrics::List main_event_metrics;
   EventMetrics::List impl_event_metrics;
+  EventMetrics::List raster_event_metrics;
 };
 
 }  // namespace cc

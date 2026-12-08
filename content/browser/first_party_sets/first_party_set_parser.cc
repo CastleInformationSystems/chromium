@@ -14,9 +14,9 @@
 #include <vector>
 
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
+#include "base/containers/map_util.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
@@ -156,9 +156,20 @@ std::optional<std::string> RemoveTldFromSite(const net::SchemefulSite& site) {
   return serialized.substr(0, serialized.size() - tld_length);
 }
 
+struct ParsedPolicySetsInfoForField {
+  std::vector<SingleSet> sets;
+  base::flat_map<net::SchemefulSite, net::SchemefulSite> aliases;
+};
+
 struct ParsedPolicySetLists {
+  ParsedPolicySetsInfoForField replacements;
+  ParsedPolicySetsInfoForField additions;
+};
+
+struct MergedPolicySetLists {
   std::vector<SingleSet> replacements;
   std::vector<SingleSet> additions;
+  base::flat_map<net::SchemefulSite, net::SchemefulSite> aliases;
 };
 
 class ParseContext {
@@ -200,7 +211,7 @@ class ParseContext {
                                 ParseErrorType::kInvalidDomain);
     }
 
-    bool modified_host = origin.host() != site->GetURL().host();
+    bool modified_host = origin.host() != site->GetURL().GetHost();
     return ValidateSiteResult(std::move(site).value(), modified_host);
   }
 
@@ -223,7 +234,7 @@ class ParseContext {
       return base::unexpected(ParseError(ParseErrorType::kInvalidType, {}));
     }
 
-    const base::Value::Dict& set_declaration = value.GetDict();
+    const base::DictValue& set_declaration = value.GetDict();
 
     // Confirm that the set has a primary, and the primary is a string.
     const base::Value* primary_item =
@@ -244,9 +255,8 @@ class ParseContext {
     const net::SchemefulSite& primary = primary_result.site();
 
     std::vector<std::pair<net::SchemefulSite, net::FirstPartySetEntry>>
-        set_entries(
-            {{primary, net::FirstPartySetEntry(primary, net::SiteType::kPrimary,
-                                               std::nullopt)}});
+        set_entries({{primary, net::FirstPartySetEntry(
+                                   primary, net::SiteType::kPrimary)}});
 
     for (const SubsetDescriptor& descriptor : {
              SubsetDescriptor{
@@ -279,14 +289,15 @@ class ParseContext {
   }
 
   // Returns the parsed sets if successful; otherwise returns the first error.
-  base::expected<std::vector<SingleSet>, ParseError> GetPolicySetsFromList(
-      const base::Value::List* policy_sets,
-      PolicySetType set_type) {
+  base::expected<ParsedPolicySetsInfoForField, ParseError>
+  GetPolicySetsFromList(const base::ListValue* policy_sets,
+                        PolicySetType set_type) {
     if (!policy_sets) {
       return {};
     }
 
     std::vector<SingleSet> parsed_sets;
+    std::vector<std::pair<net::SchemefulSite, net::SchemefulSite>> all_aliases;
     size_t previous_size = warnings_.size();
     for (int i = 0; i < static_cast<int>(policy_sets->size()); i++) {
       base::expected<SetsAndAliases, ParseError> parsed =
@@ -310,6 +321,7 @@ class ParseContext {
         for (const auto& alias : parsed.value().second) {
           alias_entries.emplace_back(alias.first,
                                      set.find(alias.second)->second);
+          all_aliases.emplace_back(alias.first, alias.second);
         }
         set.insert(std::make_move_iterator(alias_entries.begin()),
                    std::make_move_iterator(alias_entries.end()));
@@ -318,7 +330,7 @@ class ParseContext {
       parsed_sets.push_back(std::move(set));
       previous_size = warnings_.size();
     }
-    return parsed_sets;
+    return ParsedPolicySetsInfoForField(parsed_sets, all_aliases);
   }
 
   // Updates the context to include the given set and aliases.
@@ -374,7 +386,7 @@ class ParseContext {
 
   // Removes invalid site entries and fixes up any lingering singletons.
   // Modifies the lists in-place.
-  void PostProcessSetLists(ParsedPolicySetLists& lists) {
+  void PostProcessSetLists(MergedPolicySetLists& lists) {
     if (invalid_keys_.empty()) {
       return;
     }
@@ -389,18 +401,22 @@ class ParseContext {
     for (auto& set : lists.replacements) {
       base::EraseIf(set, is_invalid_entry);
     }
+    base::EraseIf(lists.aliases,
+                  [&](const auto& pair) { return IsInvalidAlias(pair); });
 
     net::FirstPartySetsValidator validator;
     for (const auto& set : lists.additions) {
-      for (const auto& site_entry : set) {
-        validator.Update(site_entry.first, site_entry.second.primary());
+      for (const auto& [site, entry] : set) {
+        validator.Update(site, entry.primary());
       }
     }
     for (const auto& set : lists.replacements) {
-      for (const auto& site_entry : set) {
-        validator.Update(site_entry.first, site_entry.second.primary());
+      for (const auto& [site, entry] : set) {
+        validator.Update(site, entry.primary());
       }
     }
+    // We do not need to perform updates on the aliases explicitly because they
+    // are already included in lists.replacements and lists.additions.
 
     // Since we just removed some keys, we have to double-check that there are
     // no invalid sets (e.g. singletons).
@@ -422,7 +438,7 @@ class ParseContext {
   // subsets in this set, and from all other sets that have previously been
   // parsed.
   base::expected<void, ParseError> ParseSubset(
-      const base::Value::Dict& set_declaration,
+      const base::DictValue& set_declaration,
       const net::SchemefulSite& primary,
       const SubsetDescriptor& descriptor,
       std::vector<std::pair<net::SchemefulSite, net::FirstPartySetEntry>>&
@@ -454,12 +470,7 @@ class ParseContext {
           static_cast<int>(index) < descriptor.size_limit.value()) {
         set_entries.emplace_back(
             site_result.site(),
-            net::FirstPartySetEntry(
-                primary, descriptor.site_type,
-                descriptor.size_limit.has_value()
-                    ? std::make_optional(
-                          net::FirstPartySetEntry::SiteIndex(index))
-                    : std::nullopt));
+            net::FirstPartySetEntry(primary, descriptor.site_type));
       }
       // Continue parsing even after we've reached the size limit (if there is
       // one), in order to surface malformed input domains as errors.
@@ -478,11 +489,10 @@ class ParseContext {
   // Ignores any aliases provided for a representative site that is not in the
   // First-Party Set we're currently parsing/validating.
   base::expected<Aliases, ParseError> ParseCctlds(
-      const base::Value::Dict& set_declaration,
+      const base::DictValue& set_declaration,
       const std::vector<std::pair<net::SchemefulSite, net::FirstPartySetEntry>>&
           set_entries) const {
-    const base::Value::Dict* cctld_dict =
-        set_declaration.FindDict(kCCTLDsField);
+    const base::DictValue* cctld_dict = set_declaration.FindDict(kCCTLDsField);
     if (!cctld_dict) {
       return {};
     }
@@ -490,10 +500,10 @@ class ParseContext {
     std::vector<std::pair<net::SchemefulSite, net::SchemefulSite>> aliases;
     for (const auto [site, site_alias_list] : *cctld_dict) {
       net::SchemefulSite site_as_schemeful_site((GURL(site)));
-      if (!base::Contains(set_entries, site_as_schemeful_site,
-                          [](const auto& site_and_entry) {
-                            return site_and_entry.first;
-                          })) {
+      if (!std::ranges::contains(set_entries, site_as_schemeful_site,
+                                 [](const auto& site_and_entry) {
+                                   return site_and_entry.first;
+                                 })) {
         warnings_.push_back(ParseWarning(
             ParseWarningType::kCctldKeyNotCanonical, {kCCTLDsField, site}));
         continue;
@@ -509,7 +519,7 @@ class ParseContext {
         continue;
       }
 
-      const base::Value::List& site_aliases = site_alias_list.GetList();
+      const base::ListValue& site_aliases = site_alias_list.GetList();
       for (size_t i = 0; i < site_aliases.size(); ++i) {
         const ValidateSiteResult alias_result =
             ParseSiteAndValidate(site_aliases[i], set_entries);
@@ -556,7 +566,7 @@ class ParseContext {
 
     if (result.has_site()) {
       const net::SchemefulSite& site = result.site();
-      if (base::Contains(
+      if (std::ranges::contains(
               set_entries, site,
               &std::pair<net::SchemefulSite, net::FirstPartySetEntry>::first)) {
         if (result.modified_host()) {
@@ -640,12 +650,11 @@ SetsAndAliases ParseSetsFromStreamInternal(std::istream& input,
   int successfully_parsed_sets = 0;
   int nonfatal_errors = 0;
   for (std::string line; std::getline(input, line);) {
-    std::string_view trimmed = base::TrimWhitespaceASCII(line, base::TRIM_ALL);
-    if (trimmed.empty()) {
+    if (std::ranges::all_of(line, &base::IsWhitespace<char>)) {
       continue;
     }
     std::optional<base::Value> maybe_value = base::JSONReader::Read(
-        trimmed, base::JSONParserOptions::JSON_ALLOW_TRAILING_COMMAS);
+        line, base::JSONParserOptions::JSON_ALLOW_TRAILING_COMMAS);
     if (!maybe_value.has_value()) {
       if (emit_metrics) {
         base::UmaHistogramBoolean(
@@ -719,19 +728,25 @@ net::GlobalFirstPartySets FirstPartySetParser::ParseSetsFromStream(
 
 FirstPartySetParser::PolicyParseResult
 FirstPartySetParser::ParseSetsFromEnterprisePolicy(
-    const base::Value::Dict& policy) {
+    const base::DictValue& policy) {
   ParseContext context(/*emit_errors=*/false, /*exempt_from_limits=*/true);
-  auto set_lists = [&]() -> base::expected<ParsedPolicySetLists,
+  auto set_lists = [&]() -> base::expected<MergedPolicySetLists,
                                            FirstPartySetsHandler::ParseError> {
-    ASSIGN_OR_RETURN(std::vector<SingleSet> replacements,
+    ASSIGN_OR_RETURN(ParsedPolicySetsInfoForField replacements,
                      context.GetPolicySetsFromList(
                          policy.FindList(kFirstPartySetPolicyReplacementsField),
                          PolicySetType::kReplacement));
-    ASSIGN_OR_RETURN(std::vector<SingleSet> additions,
+    ASSIGN_OR_RETURN(ParsedPolicySetsInfoForField additions,
                      context.GetPolicySetsFromList(
                          policy.FindList(kFirstPartySetPolicyAdditionsField),
                          PolicySetType::kAddition));
-    return ParsedPolicySetLists(std::move(replacements), std::move(additions));
+
+    base::flat_map<net::SchemefulSite, net::SchemefulSite> aliases =
+        std::move(replacements.aliases);
+    aliases.insert(std::make_move_iterator(additions.aliases.begin()),
+                   std::make_move_iterator(additions.aliases.end()));
+    return MergedPolicySetLists(std::move(replacements).sets,
+                                std::move(additions).sets, std::move(aliases));
   }();
 
   if (set_lists.has_value()) {
@@ -739,9 +754,10 @@ FirstPartySetParser::ParseSetsFromEnterprisePolicy(
   }
 
   return FirstPartySetParser::PolicyParseResult(
-      std::move(set_lists).transform([](ParsedPolicySetLists lists) {
+      std::move(set_lists).transform([](MergedPolicySetLists lists) {
         return FirstPartySetsOverridesPolicy(net::SetsMutation(
-            std::move(lists.replacements), std::move(lists.additions)));
+            std::move(lists.replacements), std::move(lists.additions),
+            std::move(lists.aliases)));
       }),
       context.warnings());
 }

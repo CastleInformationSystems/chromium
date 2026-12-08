@@ -15,10 +15,6 @@
 #include "net/base/net_error_details.h"
 #include "url/gurl.h"
 
-namespace base {
-class Value;
-}  // namespace base
-
 namespace domain_reliability {
 
 // The per-request data that is uploaded to the Domain Reliability collector.
@@ -57,7 +53,7 @@ struct DOMAIN_RELIABILITY_EXPORT DomainReliabilityBeacon {
   // are being uploaded to a same-origin collector.
   // |path_prefixes| are used to include only a known-safe (not PII) prefix of
   // URLs when uploading to a non-same-origin collector.
-  base::Value::Dict ToValue(
+  base::DictValue ToValue(
       base::TimeTicks upload_time,
       base::TimeTicks last_network_change_time,
       const GURL& collector_url,

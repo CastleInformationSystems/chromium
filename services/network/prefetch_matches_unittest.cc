@@ -8,6 +8,7 @@
 #include "base/unguessable_token.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/navigation/preloading_headers.h"
 
 namespace network {
 
@@ -66,40 +67,73 @@ TEST(PrefetchMatchesTest, ReferrerPolicy) {
 TEST(PrefetchMatchesTest, HeadersPurposeDiffers) {
   ResourceRequest prefetch;
   ResourceRequest real;
-  prefetch.headers.AddHeadersFromString(
-      "User-Agent: Mozilla/1.0\r\n"
-      "Purpose: prefetch\r\n"
-      "Referer: https://www.example.com/\r\n");
-  real.headers.AddHeadersFromString(
-      "User-Agent: Mozilla/1.0\r\n"
-      "Referer: https://www.example.com/\r\n");
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                             "Mozilla/1.0");
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                             "https://www.example.com/");
+  prefetch.headers.SetHeader(blink::kPurposeHeaderName,
+                             blink::kSecPurposePrefetchHeaderValue);
+  real.headers.SetHeader(net::HttpRequestHeaders::kUserAgent, "Mozilla/1.0");
+  real.headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                         "https://www.example.com/");
   EXPECT_TRUE(PrefetchMatches(prefetch, real));
 }
 
 TEST(PrefetchMatchesTest, HeadersOrderDoesntMatter) {
   ResourceRequest prefetch;
   ResourceRequest real;
-  prefetch.headers.AddHeadersFromString(
-      "User-Agent: Mozilla/1.0\r\n"
-      "Purpose: prefetch\r\n"
-      "Referer: https://www.example.com/\r\n");
-  real.headers.AddHeadersFromString(
-      "Referer: https://www.example.com/\r\n"
-      "User-Agent: Mozilla/1.0\r\n");
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                             "Mozilla/1.0");
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                             "https://www.example.com/");
+  prefetch.headers.SetHeader(blink::kPurposeHeaderName,
+                             blink::kSecPurposePrefetchHeaderValue);
+  real.headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                         "https://www.example.com/");
+  real.headers.SetHeader(net::HttpRequestHeaders::kUserAgent, "Mozilla/1.0");
   EXPECT_TRUE(PrefetchMatches(prefetch, real));
 }
 
 TEST(PrefetchMatchesTest, HeadersOriginDiffers) {
   ResourceRequest prefetch;
   ResourceRequest real;
-  prefetch.headers.AddHeadersFromString(
-      "User-Agent: Mozilla/1.0\r\n"
-      "Purpose: prefetch\r\n"
-      "Origin: https://www.example.com/\r\n");
-  real.headers.AddHeadersFromString(
-      "User-Agent: Mozilla/1.0\r\n"
-      "Referer: https://www.example.com/\r\n"
-      "Origin: https://www2.example/\r\n");
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                             "Mozilla/1.0");
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kOrigin,
+                             "https://www.example.com/");
+  prefetch.headers.SetHeader(blink::kPurposeHeaderName,
+                             blink::kSecPurposePrefetchHeaderValue);
+  real.headers.SetHeader(net::HttpRequestHeaders::kUserAgent, "Mozilla/1.0");
+  real.headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                         "https://www.example.com/");
+  real.headers.SetHeader(net::HttpRequestHeaders::kOrigin,
+                         "https://www2.example/");
+  EXPECT_FALSE(PrefetchMatches(prefetch, real));
+}
+
+TEST(PrefetchMatchesTest, RealRequestHasExtraHeader) {
+  ResourceRequest prefetch;
+  ResourceRequest real;
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                             "Mozilla/1.0");
+  prefetch.headers.SetHeader(blink::kPurposeHeaderName,
+                             blink::kSecPurposePrefetchHeaderValue);
+  real.headers.SetHeader(net::HttpRequestHeaders::kUserAgent, "Mozilla/1.0");
+  real.headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                         "https://www.example.com/");
+  EXPECT_FALSE(PrefetchMatches(prefetch, real));
+}
+
+TEST(PrefetchMatchesTest, PrefetchRequestHasExtraHeader) {
+  ResourceRequest prefetch;
+  ResourceRequest real;
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                             "Mozilla/1.0");
+  prefetch.headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                             "https://www.example.com/");
+  prefetch.headers.SetHeader(blink::kPurposeHeaderName,
+                             blink::kSecPurposePrefetchHeaderValue);
+  real.headers.SetHeader(net::HttpRequestHeaders::kUserAgent, "Mozilla/1.0");
   EXPECT_FALSE(PrefetchMatches(prefetch, real));
 }
 
@@ -108,13 +142,16 @@ TEST(PrefetchMatchesTest, CorsExemptHeadersPurposeDiffers) {
   ResourceRequest real;
   // The "Purpose" header is not ignored when it is a field other than
   // "headers".
-  prefetch.cors_exempt_headers.AddHeadersFromString(
-      "User-Agent: Mozilla/1.0\r\n"
-      "Purpose: prefetch\r\n"
-      "Referer: https://www.example.com/\r\n");
-  real.cors_exempt_headers.AddHeadersFromString(
-      "User-Agent: Mozilla/1.0\r\n"
-      "Referer: https://www.example.com/\r\n");
+  prefetch.cors_exempt_headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                                         "Mozilla/1.0");
+  prefetch.cors_exempt_headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                                         "https://www.example.com/");
+  prefetch.cors_exempt_headers.SetHeader(blink::kPurposeHeaderName,
+                                         blink::kSecPurposePrefetchHeaderValue);
+  real.cors_exempt_headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                                     "Mozilla/1.0");
+  real.cors_exempt_headers.SetHeader(net::HttpRequestHeaders::kReferer,
+                                     "https://www.example.com/");
   EXPECT_FALSE(PrefetchMatches(prefetch, real));
 }
 
